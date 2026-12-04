@@ -6235,10 +6235,23 @@ static void executeWarp(void *bootstrap, int moveIndex) {
     ROL_Log(@"[ROLAuto Warp] >>> Executing warp to moveIndex %d... <<<", moveIndex);
     
     void *login = getLoginClient(bootstrap);
-    // Nếu cửa sổ NpcQuestWindow (Sebina) đang mở trên màn hình, đóng hẳn UI trước khi Warp (tránh bị Game Engine chặn Warp!)
+    // Nếu cửa sổ NpcQuestWindow (Sebina) hoặc Shop / Vault / PShop đang mở, đóng dứt điểm để Server không từ chối gói tin Warp!
     if (g_npcQuestWindow && NpcQuestWindow_get_Visible && NpcQuestWindow_get_Visible(g_npcQuestWindow)) {
         closeSebinaQuestWindowIfOpen(login);
         return; // Chờ 1 nhịp để Unity tắt NpcQuestWindow rồi mới gửi Warp
+    }
+    if (login && (uintptr_t)login > 0x100000000) {
+        void *shopW = (g_offset_npcShop > 0) ? *(void **)((uintptr_t)bootstrap + g_offset_npcShop) : NULL;
+        bool shopOpenNow = (MuLoginClient_get_ShopOpen && MuLoginClient_get_ShopOpen(login)) ||
+                           (shopW && NpcShopWindow_get_Active && NpcShopWindow_get_Active(shopW));
+        if (shopOpenNow) {
+            if (shopW && NpcShopWindow_OnEscape) @try { NpcShopWindow_OnEscape(shopW); } @catch (id ex) {}
+            if (MuLoginClient_SendShopClose) @try { MuLoginClient_SendShopClose(login); } @catch (id ex) {}
+            if (MuLoginClient_SendNpcTalkClose) @try { MuLoginClient_SendNpcTalkClose(login); } @catch (id ex) {}
+        }
+        if (MuLoginClient_get_PShopBuyOpen && MuLoginClient_get_PShopBuyOpen(login) && MuLoginClient_SendPShopLeave) {
+            @try { MuLoginClient_SendPShopLeave(login); } @catch (id ex) {}
+        }
     }
     int gold = 0;
     if (login && MuLoginClient_get_Gold) {
@@ -6542,10 +6555,17 @@ static inline bool isHeroAtDevias3OrHigher(ROLSettings *cfg) {
     return false;
 }
 
+static inline bool isAutoSupplyFarmer(ROLSettings *cfg);
+
 static inline int getEffectiveArrowTargetQty(ROLSettings *cfg) {
     if (!cfg) return 0;
-    // Mặc định 5 bó tên/đạn nỏ tương ứng với cung/nỏ (tôn trọng số lượng cấu hình / tự nâng theo mốc Lv Farmer)
+    // Mặc định 5 bó tên/đạn nỏ tương ứng với cung/nỏ; giới hạn trần hợp lý (24-28 bó = 6,100-7,140 tên)
+    // cho Auto Farmer để balo 8x8 (64 ô) LUÔN còn trống vùng 2x3 / 2x4 nhặt Đồ Ex, Q150 & mua Bluewing Crossbow!
     int baseQty = (cfg.arrowQuantity > 0 ? cfg.arrowQuantity : 5);
+    if (isAutoSupplyFarmer(cfg)) {
+        int safeBagCap = (cfg.heroLevel >= 135) ? 24 : 28;
+        if (baseQty > safeBagCap) baseQty = safeBagCap;
+    }
     return baseQty;
 }
 
@@ -6644,14 +6664,14 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
     NSString *heroKey = (cfg.characterName.length > 0) ? cfg.characterName : @"default";
     NSString *tierPrefKey = isDK
         ? [NSString stringWithFormat:@"ROL_FarmerSupplyTierV5_DK_%@", heroKey]
-        : [NSString stringWithFormat:@"ROL_FarmerSupplyTierV3_ELF_%@", heroKey];
+        : [NSString stringWithFormat:@"ROL_FarmerSupplyTierV4_ELF_%@", heroKey];
     int lastAppliedTier = [defaults objectForKey:tierPrefKey] ? (int)[defaults integerForKey:tierPrefKey] : -1;
 
     if (!forceApply && lastAppliedTier == tier) {
         return forcedDkHpChanged;
     }
 
-    // Elf cấp thấp (<220): tiết kiệm Zen, tắt HP/MP, mua Cung Tên;
+    // Elf cấp thấp (<220): tiết kiệm Zen, tắt HP/MP, mua Cung Tên (trần 26 bó để luôn chừa ô trống 2x3/2x4 trong túi 8x8!);
     // Dark Knight: < Lv35 dồn Zen mua 2 thanh Serpent Sword & giáp;
     // từ Lv35 trở lên LUÔN BẬT mua 50 bình Máu dự trữ (kèm 10 bình Mana)!
     BOOL targetBuyHp = isDK ? (lvl >= 35) : NO;
@@ -6659,7 +6679,7 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
     BOOL targetBuyMp = isDK ? (lvl >= 35) : NO;
     int targetMpQty = 10;
     BOOL targetBuyArrows = isDK ? NO : YES;
-    int targetArrowQty = isDK ? 0 : ((tier <= 1) ? 20 : ((tier == 2) ? 30 : 40));
+    int targetArrowQty = isDK ? 0 : ((tier <= 1) ? 18 : ((tier == 2) ? 22 : 26));
 
     bool changed = forcedDkHpChanged;
     if (!isDK && lastAppliedTier < 0 && [defaults boolForKey:@"ROL_BuyHpExplicit"]) {
@@ -9513,6 +9533,7 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
             int otherHandSlot = (targetWSlot == 0) ? 1 : 0;
             int newAmmoType = isCrossbowSub(bSub) ? 1 : 0;
 
+            static NSTimeInterval s_lastUpgradeCleanTripAt = 0;
             void *curTargetObj = ((void **)((uintptr_t)invSlots + 0x20))[targetWSlot];
             if (curTargetObj && (uintptr_t)curTargetObj > 0x100000000 && getItemTypeFromByteObj(curTargetObj) >= 0) {
                 int16_t ct = getItemTypeFromByteObj(curTargetObj);
@@ -9524,7 +9545,8 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                     s_quiverEquipPauseUntil = now + 1.2;
                     MuLoginClient_SendItemMove(login, targetWSlot, emptyOldBag);
                     return;
-                } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming) {
+                } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming && (now - s_lastUpgradeCleanTripAt >= 180.0)) {
+                    s_lastUpgradeCleanTripAt = now;
                     ROL_Log(@"[ROLAuto Upgrade] 🧹 Balo kín chỗ tháo vũ khí cũ -> Về Lala dọn rác & thay %s mới!", isCrossbowSub(bSub) ? "Nỏ" : "Cung");
                     beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi để thay Nỏ mới...");
                     return;
@@ -9548,7 +9570,8 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                         s_quiverEquipPauseUntil = now + 1.2;
                         MuLoginClient_SendItemMove(login, otherHandSlot, emptyOtherBag);
                         return;
-                    } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming) {
+                    } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming && (now - s_lastUpgradeCleanTripAt >= 180.0)) {
+                        s_lastUpgradeCleanTripAt = now;
                         ROL_Log(@"[ROLAuto Upgrade] 🧹 Balo thiếu ô 2x4 tháo Cung cũ -> Về Lala bán rác/tên thừa để thay Nỏ mới!");
                         beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi tháo Cung cũ thay Nỏ...");
                         return;
@@ -18180,8 +18203,8 @@ static TileCoord getSupplyNpcCoord(int map) {
 static bool isInsideTownSafezone(int map, TileCoord c) {
     if (map == 0) { // Lorencia (khung tường thành thực tế: 115..151, 112..145)
         return (c.x >= 115 && c.x <= 151 && c.y >= 112 && c.y <= 145);
-    } else if (map == 3) { // Noria safezone covers the central village area (between fences and bridges)
-        return (c.x >= 160 && c.x <= 180 && c.y >= 90 && c.y <= 128);
+    } else if (map == 3) { // Noria safezone: toàn bộ khu trung tâm làng (Lala 173,125 | Vault 172,96 | Goblin 180,102 | Eo 195,124)
+        return (c.x >= 160 && c.x <= 200 && c.y >= 90 && c.y <= 130);
     } else if (map == 2) { // Devias
         return (c.x >= 195 && c.x <= 242 && c.y >= 25 && c.y <= 62);
     } else if (map == 1) { // Dungeon 1 entrance safe area
@@ -20138,6 +20161,8 @@ static inline int chooseSupplyTownForHero(void *self, ROLSettings *cfg, int curM
     return 3;
 }
 
+static NSTimeInterval s_goingToNpcStartAt = 0;
+
 static void beginGoingToSupplyNpc(void *self, ROLSettings *cfg, NSTimeInterval now, NSString *statusOverride) {
     int curMapIdx = self ? getCurrentMapIndex(self) : -1;
     int targetMapIdx = cfg ? getMapIndexFromName(cfg.targetMapName) : 3;
@@ -20148,6 +20173,7 @@ static void beginGoingToSupplyNpc(void *self, ROLSettings *cfg, NSTimeInterval n
     s_supplyLorenciaUseLumenFallback = false;
     s_lalaRuntimeIndex = -1;
     s_buyingStage = 0;
+    s_goingToNpcStartAt = now;
     g_corridorStepIdx = -1;
     if (self) ensureHelperStopped(self);
     if (self && curMapIdx != s_supplyTownMode && (s_supplyTownMode == 3 || gold >= 2000)) {
@@ -20791,12 +20817,19 @@ static std::vector<TileCoord> findSafePath(void *bootstrap, TileCoord start, Til
     }
 
     // Pass 1: Try with Hard Inflation (r_hard = 1 tile obstacle buffer)
+    float directOctile = getOctileHeuristic(start.x, start.y, goal.x, goal.y);
     std::vector<TileCoord> rawPath = runAStarInternal(bootstrap, start, goal, true);
+    bool pass1Reached = (rawPath.size() >= 2 && rawPath.back().x == goal.x && rawPath.back().y == goal.y);
+    bool pass1DetourTooLong = pass1Reached && ((float)rawPath.size() > directOctile * 2.0f + 7.0f);
 
-    // Pass 2: If Pass 1 did not reach exact goal (e.g. narrow 1-2 tile bridge/gate), fallback to exact walkable grid
-    if (rawPath.size() < 2 || rawPath.back().x != goal.x || rawPath.back().y != goal.y) {
+    // Pass 2: Nếu Pass 1 không tới đích HOẶC bị vật cản hẹp (như đài phun nước / cột đèn Noria y=120) ép đi vòng xa gấp >2 lần,
+    // dùng đường đi chính xác trên lưới walkable thực tế (useHardInflation=false) để đi thẳng tới NPC không bao giờ vòng ngược ra ngoài làng!
+    if (!pass1Reached || pass1DetourTooLong) {
         std::vector<TileCoord> fallbackPath = runAStarInternal(bootstrap, start, goal, false);
-        if (fallbackPath.size() >= 2) {
+        bool pass2Reached = (fallbackPath.size() >= 2 && fallbackPath.back().x == goal.x && fallbackPath.back().y == goal.y);
+        if (!pass1Reached && fallbackPath.size() >= 2) {
+            rawPath = fallbackPath;
+        } else if (pass1DetourTooLong && pass2Reached && fallbackPath.size() + 6 < rawPath.size()) {
             rawPath = fallbackPath;
         }
     }
@@ -33062,22 +33095,32 @@ static void hook_GameBootstrap_Update(void *self) {
                                              curGoldP >= s_lastLorenciaPShopGoldSnapshot + 3000000 &&
                                              (now - s_lastLorenciaPShopVisitEndedAt >= 600.0));
                     if (now >= s_nextLorenciaPShopVisitAt || goldJumpedEnough) {
-                        bool hasBagRoomForPShop = (!needBluewingP) || (loginClient && findEmpty2x3BagSlot(loginClient, 0) >= 12);
-                        if (!hasBagRoomForPShop) {
-                            ROL_Log(@"[ROLAuto PShop] 🧹 Cần ô trống 2x3 mua Bluewing Crossbow + Skill -> Về Lala dọn rác trước khi dạo chợ Lorencia!");
-                            beginGoingToSupplyNpc(self, cfg, now, @"🧹 Dọn túi 2x3 trước khi dạo chợ Lorencia...");
+                        static NSTimeInterval s_lastPShopBagCleanTripAt = 0;
+                        bool hasBagRoomForBluewing = (!needBluewingP) || (loginClient && findEmpty2x3BagSlot(loginClient, 0) >= 12);
+                        if (!hasBagRoomForBluewing && !needOrbP) {
+                            int curArrowsP = getRemainingArrowCount(self);
+                            if (curArrowsP > 22 && (now - s_lastPShopBagCleanTripAt >= 300.0)) {
+                                s_lastPShopBagCleanTripAt = now;
+                                s_nextLorenciaPShopVisitAt = now + rolHumanRand(120.0, 220.0);
+                                ROL_Log(@"[ROLAuto PShop] 🧹 Túi đang có %d bó tên chiếm chỗ 2x3 -> Về Lala tỉa bớt tên trước khi dạo chợ Lorencia!", curArrowsP);
+                                beginGoingToSupplyNpc(self, cfg, now, @"🧹 Dọn ô 2x3 trước khi dạo chợ Lorencia...");
+                                goto run_main_fsm;
+                            } else {
+                                // Túi đang chứa Ngọc/vật phẩm quý không bán được -> Hoãn dạo chợ 25 phút để tiếp tục farm bình thường, KHÔNG lặp về Noria!
+                                s_nextLorenciaPShopVisitAt = now + rolHumanRand(1380.0, 1800.0);
+                            }
+                        } else {
+                            s_nextLorenciaPShopVisitAt = now + rolHumanRand(1380.0, 1980.0); // 23-33 phút mới dạo lại nếu chợ chưa ai bán
+                            ensureHelperStopped(self);
+                            g_corridorStepIdx = -1;
+                            g_botState = ROLBotStateBrowsingLorenciaPShops;
+                            g_statusText = @"🛍️ Về chợ Lorencia xem Shop tìm Penetration / Bluewing+Skill...";
+                            ROL_Log(@"[ROLAuto PShop] 🛍️ Elf '%@' (Lv%ld, Zen=%d) về Lorencia dạo Personal Shop tìm %@%@ (< 10M Zen)!",
+                                    cfg.characterName ?: @"Elf", (long)cfg.heroLevel, curGoldP,
+                                    needOrbP ? @"[Orb Penetration] " : @"",
+                                    needBluewingP ? @"[Bluewing Crossbow+Skill]" : @"");
                             goto run_main_fsm;
                         }
-                        s_nextLorenciaPShopVisitAt = now + rolHumanRand(1380.0, 1980.0); // 23-33 phút mới dạo lại nếu chợ chưa ai bán
-                        ensureHelperStopped(self);
-                        g_corridorStepIdx = -1;
-                        g_botState = ROLBotStateBrowsingLorenciaPShops;
-                        g_statusText = @"🛍️ Về chợ Lorencia xem Shop tìm Penetration / Bluewing+Skill...";
-                        ROL_Log(@"[ROLAuto PShop] 🛍️ Elf '%@' (Lv%ld, Zen=%d) về Lorencia dạo Personal Shop tìm %@%@ (< 10M Zen)!",
-                                cfg.characterName ?: @"Elf", (long)cfg.heroLevel, curGoldP,
-                                needOrbP ? @"[Orb Penetration] " : @"",
-                                needBluewingP ? @"[Bluewing Crossbow+Skill]" : @"");
-                        goto run_main_fsm;
                     }
                 }
             }
@@ -34936,6 +34979,22 @@ run_main_fsm:
         
         case ROLBotStateGoingToNPC: {
             int expectedSupplyMap = (s_supplyTownMode == 0) ? 0 : 3;
+            if (s_goingToNpcStartAt <= 0 || (now - s_goingToNpcStartAt > 300.0)) {
+                s_goingToNpcStartAt = now;
+            }
+            // HARD WATCHDOG 35s: Tuyệt đối không để nhân vật đi lòng vòng ở Noria/Lorencia quá 35s mà không lên bãi farm!
+            if (now - s_goingToNpcStartAt >= 35.0) {
+                ROL_Log(@"[ROLAuto Nav Watchdog] ⚠️ Quá 35s chưa tiếp cận được NPC tiếp tế (map=%d, coord=%d,%d) -> Hủy kẹt, lên thẳng bãi farm [%@]!",
+                        getCurrentMapIndex(self), cfg.currentCoord.x, cfg.currentCoord.y, cfg.targetMapName ?: @"Farm");
+                s_goingToNpcStartAt = 0;
+                s_lastSupplyRestockTime = now;
+                g_corridorStepIdx = -1;
+                resetStepSubTarget();
+                s_finalTarget = { -1, -1 };
+                g_botState = ROLBotStateNavigatingToSpot;
+                g_statusText = [NSString stringWithFormat:@"🚀 Lên bãi farm [%@]...", cfg.targetMapName ?: @"Farm"];
+                break;
+            }
             if (now - s_lastWarpTime < 2.0) {
                 g_statusText = (expectedSupplyMap == 0) ? @"Đang tải bản đồ Lorencia..." : @"Đang tải bản đồ Noria...";
                 break;
@@ -35013,6 +35072,7 @@ run_main_fsm:
                 if (player && PlayerController_Halt) PlayerController_Halt(player);
                 if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
                 
+                s_goingToNpcStartAt = 0;
                 g_corridorStepIdx = -1;
                 s_npcApproachLastCoord = { -1, -1 };
                 s_npcApproachStuckSince = 0;
@@ -35080,48 +35140,12 @@ run_main_fsm:
                 break;
             }
             
-            // Di chuyển theo các đoạn thẳng rộng an toàn của g_noriaSupplyRoute
-            if (g_corridorStepIdx < 0 || g_corridorStepIdx >= g_noriaSupplyCount) {
-                int bestIdx = 0, bestDist = 9999;
-                for (int i = 0; i < g_noriaSupplyCount; i++) {
-                    int d = abs(cfg.currentCoord.x - g_noriaSupplyRoute[i].x) + abs(cfg.currentCoord.y - g_noriaSupplyRoute[i].y);
-                    if (d < bestDist) {
-                        bestDist = d;
-                        bestIdx = i;
-                    }
-                }
-                g_corridorStepIdx = bestIdx;
+            // Trong làng Noria: Đi thẳng trực tiếp lên quầy Elf Lala (supplyStand = 173,124 / 174,124)!
+            // Không dùng g_noriaSupplyRoute snap lùi về (175,105) gây chạy tới chạy lui ở trục Nam Noria!
+            TileCoord targetWp = supplyStand;
+            if (cfg.currentCoord.y < 115 && abs(cfg.currentCoord.x - 175) > 6) {
+                targetWp = (TileCoord){ 175, 117 };
             }
-            
-            bool isCornerNpc = isCornerWaypoint(g_noriaSupplyRoute, g_noriaSupplyCount, g_corridorStepIdx);
-            float wpToleranceNpc = isCornerNpc ? 1.2f : 1.8f;
-            
-            TileCoord targetWp = (g_corridorStepIdx < g_noriaSupplyCount - 1) ? g_noriaSupplyRoute[g_corridorStepIdx] : supplyStand;
-            float dxWp = (float)(cfg.currentCoord.x - targetWp.x);
-            float dyWp = (float)(cfg.currentCoord.y - targetWp.y);
-            float distToWp = sqrtf(dxWp * dxWp + dyWp * dyWp);
-            
-            bool shouldAdvanceNpc = (distToWp <= wpToleranceNpc);
-            if (!shouldAdvanceNpc && !isCornerNpc && g_corridorStepIdx > 0 && g_corridorStepIdx < g_noriaSupplyCount) {
-                TileCoord prevW = g_noriaSupplyRoute[g_corridorStepIdx - 1];
-                int dxDir = targetWp.x - prevW.x;
-                int dyDir = targetWp.y - prevW.y;
-                int dotForward = (cfg.currentCoord.x - targetWp.x) * dxDir + (cfg.currentCoord.y - targetWp.y) * dyDir;
-                if (dotForward >= 0 && distToWp <= 2.2f) {
-                    shouldAdvanceNpc = true;
-                }
-            }
-            
-            if (shouldAdvanceNpc) {
-                int oldIdx = g_corridorStepIdx;
-                g_corridorStepIdx++;
-                targetWp = (g_corridorStepIdx < g_noriaSupplyCount) ? g_noriaSupplyRoute[g_corridorStepIdx] : supplyStand;
-                syncServerPosition(self, cfg.currentCoord, targetWp);
-                ROL_Log(@"[ROLAuto NPC] Đã qua mốc [%d] (cách %.1f ô, %s). Tiến tới mốc [%d]: (%d, %d)",
-                        oldIdx, distToWp, isCornerNpc ? "ĐIỂM GẤP KHÚC" : "ĐOẠN THẲNG",
-                        g_corridorStepIdx, targetWp.x, targetWp.y);
-            }
-            
             g_statusText = [NSString stringWithFormat:@"Đang tới %@ (%d, %d)...", supplyLabel, targetWp.x, targetWp.y];
             ensureHelperStopped(self);
             stepTowardsTarget(self, cfg.currentCoord, targetWp);
@@ -35502,7 +35526,17 @@ run_main_fsm:
                         if (isNonSellableEventItem(t, cfg.heroLevel)) continue;
 
                         if (isQuiverItem(t, byteObj)) {
+                            int stage3AmmoType = detectHeroAmmoType(self, (int)cfg.arrowType);
+                            int qSub = t % 512;
+                            bool mismatchQuiver = (stage3AmmoType == 0 && qSub != 15) || (stage3AmmoType == 1 && qSub != 7 && qSub != 16);
+                            if (mismatchQuiver) {
+                                nextJunkSlot = (int)s; // Bán sạch tên khác loại (Arrow khi đeo Nỏ / Bolt khi đeo Cung)
+                                break;
+                            }
                             int maxQuiversToKeep = getEffectiveArrowTargetQty(cfg) + 2;
+                            if (findEmpty2x3BagSlot(login, 0) < 0 && maxQuiversToKeep > 20) {
+                                maxQuiversToKeep = 20; // Tỉa bớt bó tên thừa để giải phóng ngay ô trống 2x3 / 2x4 trong balo!
+                            }
                             if (keptQuivers < maxQuiversToKeep) {
                                 keptQuivers++;
                                 continue;
@@ -35706,10 +35740,11 @@ run_main_fsm:
                 bool allowBuyArrowsNow = (cfg.buyArrows && !isHeroDarkKnightClass(cfg) && isHeroUsingBow(g_bootstrapInstance));
                 int minSafeArrows = MIN(5, targetArrowQty);
                 bool deferExtraArrowsForGear = allowBuyArrowsNow && shouldDeferExtraArrowsForGearShop(g_bootstrapInstance, cfg, currentArrows, targetArrowQty, curGold, now);
+                bool bagNeeds2x3Headroom = (currentArrows >= 18 && login && findEmpty2x3BagSlot(login, 0) < 0);
                 bool needMinArrowsFirst = (allowBuyArrowsNow && currentArrows < minSafeArrows && !s_arrowFullThisVisit);
                 bool needMpNow = (cfg.buyMp && currentMp < targetMpQty && !s_mpFullThisVisit);
                 bool needHpNow = (cfg.buyHp && currentHp < targetHpQty && !s_hpFullThisVisit);
-                bool needMoreArrowsNow = (!deferExtraArrowsForGear && allowBuyArrowsNow && currentArrows < targetArrowQty && !s_arrowFullThisVisit);
+                bool needMoreArrowsNow = (!deferExtraArrowsForGear && !bagNeeds2x3Headroom && allowBuyArrowsNow && currentArrows < targetArrowQty && !s_arrowFullThisVisit);
 
                 if (needMinArrowsFirst || (!needMpNow && !needHpNow && needMoreArrowsNow)) {
                     int ammoType = detectHeroAmmoType(g_bootstrapInstance, (int)cfg.arrowType); // 0 = Arrow (Cung), 1 = Bolt (Nỏ) tự khớp vũ khí đang đeo
@@ -35817,7 +35852,8 @@ run_main_fsm:
                 
                 int curGoldStage6Check = (login && MuLoginClient_get_Gold ? MuLoginClient_get_Gold(login) : 10000);
                 bool deferExtraArrowsFinal = allowArrowFinal && shouldDeferExtraArrowsForGearShop(g_bootstrapInstance, cfg, actualArrowsNow, targetArrowQtyFinal, curGoldStage6Check, now);
-                int effectiveStage6ArrowTarget = deferExtraArrowsFinal ? MIN(5, targetArrowQtyFinal) : targetArrowQtyFinal;
+                bool stage6HitHeadroomCap = (actualArrowsNow >= 18 && login && findEmpty2x3BagSlot(login, 0) < 0);
+                int effectiveStage6ArrowTarget = deferExtraArrowsFinal ? MIN(5, targetArrowQtyFinal) : (stage6HitHeadroomCap ? actualArrowsNow : targetArrowQtyFinal);
 
                 bool boughtNeededHp = (!cfg.buyHp || actualHpNow >= targetHpQtyFinal || s_hpFullThisVisit);
                 bool boughtNeededMp = (!cfg.buyMp || actualMpNow >= targetMpQtyFinal || s_mpFullThisVisit);
