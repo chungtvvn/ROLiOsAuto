@@ -1,0 +1,11 @@
+#!/bin/sh
+export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+if [ "$1" = "remove" ]; then
+    launchctl bootout system/com.blue.rolsysproxy 2>/dev/null || launchctl unload /var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist 2>/dev/null || true
+    launchctl bootout system/com.blue.rolwatchdog 2>/dev/null || launchctl unload /var/jb/Library/LaunchDaemons/com.blue.rolwatchdog.plist 2>/dev/null || true
+    pkill -f "/var/jb/usr/bin/rol_watchdog.sh" 2>/dev/null || true
+    killall -9 ROLControl rol_sysproxy 2>/dev/null || true
+fi
+
+exit 0

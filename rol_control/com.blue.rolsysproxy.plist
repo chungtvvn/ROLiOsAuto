@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.blue.rolsysproxy</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/var/jb/usr/bin/rol_sysproxy</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardErrorPath</key>
+    <string>/private/var/tmp/rol_sysproxy.err</string>
+    <key>StandardOutPath</key>
+    <string>/private/var/tmp/rol_sysproxy.log</string>
+</dict>
+</plist>

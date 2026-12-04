@@ -1,0 +1,50 @@
+{
+  "subnet": "192.168.31",
+  "scanRange": {
+    "start": 2,
+    "end": 254
+  },
+  "clusters": [
+    {
+      "id": "cluster_example_1",
+      "name": "Cluster 1",
+      "customName": "Main Farm Team",
+      "ipGroupKey": "",
+      "exitIp": "",
+      "hostPort": "",
+      "isDirect": false,
+      "devices": [
+        "192.168.31.101",
+        "192.168.31.102"
+      ],
+      "proxy": {
+        "enabled": false,
+        "host": "",
+        "port": 0,
+        "user": "",
+        "pass": "",
+        "scope": "game"
+      },
+      "mule": "MainMuleChar"
+    }
+  ],
+  "deviceProxies": {
+    "192.168.31.101": {
+      "enabled": true,
+      "host": "socks5-example.host.net",
+      "port": 1080,
+      "user": "socks_user",
+      "pass": "socks_pass",
+      "scope": "game"
+    }
+  },
+  "blockedDevices": {},
+  "blockedChars": {},
+  "ignoredDevices": {},
+  "farmerFlags": {},
+  "q150TradeTarget": {
+    "name": "MainMuleChar",
+    "ip": "192.168.31.102",
+    "server": 14
+  }
+}

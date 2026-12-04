@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ROL Farm Cluster Manager - Quản Lý Dàn Máy Farm</title>
+  <link rel="stylesheet" href="style.css">
+  <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <!-- Header Bar -->
+  <header class="navbar">
+    <div class="nav-brand">
+      <div class="logo-icon">⚔️</div>
+      <div>
+        <h1 class="logo-title">ROL CLUSTER MASTER</h1>
+        <p class="logo-sub">Hệ Thống Quản Lý Dàn Máy Farm ROL Tự Động • Port 8888</p>
+      </div>
+    </div>
+    <div class="nav-actions">
+      <div class="badge-online">
+        <span class="pulse-dot"></span>
+        <span id="headerOnlineCount">Đang kết nối...</span>
+      </div>
+      <button class="btn btn-secondary" onclick="triggerSubnetScan()">
+        <span class="icon">🔍</span> Quét Mạng Lan (.0/24)
+      </button>
+      <button class="btn btn-accent" onclick="openRouteManagerModal()">
+        <span class="icon">🗺️</span> Quản Lý Lộ Trình
+      </button>
+      <button class="btn btn-warning" style="background:#f59e0b; color:#000; font-weight:700;" onclick="syncClusterPartyRoute()">
+        <span class="icon">🔄</span> Đồng Bộ Lộ Trình PT
+      </button>
+      <button class="btn btn-secondary" style="background:#0f766e; color:#fff;" onclick="regroupClustersByIp()" title="Tự động gom các máy dùng chung 1 SOCKS5 / IP vào cùng 1 cụm và kiểm tra giới hạn 5 acc/IP">
+        <span class="icon">🔗</span> Gom Cụm Theo IP
+      </button>
+      <button class="btn btn-primary" onclick="openMuleModal()">
+        <span class="icon">📦</span> Gom Đồ / Zen (Mule)
+      </button>
+      <button class="btn btn-accent" style="background: linear-gradient(135deg, #10b981, #059669); color: #fff; font-weight: 700;" onclick="openTransferValuablesModal()">
+        <span class="icon">💎</span> Chuyển Đồ Quý + Ngọc
+      </button>
+      <div class="refresh-toggle">
+        <label>
+          <input type="checkbox" id="autoRefreshCheck" checked onchange="toggleAutoRefresh(this.checked)">
+          <span>Auto 2s</span>
+        </label>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- IP Limit & Clustering Alert Banner -->
+    <section id="ipLimitAlertBanner" style="display: none; margin-bottom: 16px;"></section>
+
+    <!-- Top Aggregate Summary -->
+    <section class="summary-section">
+      <!-- Total Zen Card -->
+      <div class="stat-card gold-card">
+        <div class="stat-icon">💰</div>
+        <div class="stat-content">
+          <div class="stat-label">TỔNG ZEN TOÀN CỤM</div>
+          <div class="stat-val gold-text" id="totalZenCombined">0 Zen</div>
+          <div class="stat-sub">
+            <span>Túi: <b id="totalZenBag">0</b></span> • <span>Kho: <b id="totalZenVault">0</b></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Jewels Vault Card -->
+      <div class="stat-card jewels-card">
+        <div class="stat-icon">💎</div>
+        <div class="stat-content">
+          <div class="stat-label">KHO BÁU NGỌC & NGUYÊN LIỆU ĐÃ NHẶT</div>
+          <div class="jewels-grid">
+            <div class="jewel-pill bless"><span class="j-dot"></span>Bless: <b id="totalBless">0</b></div>
+            <div class="jewel-pill soul"><span class="j-dot"></span>Soul: <b id="totalSoul">0</b></div>
+            <div class="jewel-pill chaos"><span class="j-dot"></span>Chaos: <b id="totalChaos">0</b></div>
+            <div class="jewel-pill life"><span class="j-dot"></span>Life: <b id="totalLife">0</b></div>
+            <div class="jewel-pill creat"><span class="j-dot"></span>Cre: <b id="totalCreation">0</b></div>
+            <div class="jewel-pill harmo"><span class="j-dot"></span>Har: <b id="totalHarmony">0</b></div>
+            <div class="jewel-pill feat"><span class="j-dot"></span>Lông: <b id="totalFeather">0</b></div>
+            <div class="jewel-pill crest"><span class="j-dot"></span>H.Hiệu: <b id="totalCrest">0</b></div>
+            <div class="jewel-pill exc"><span class="j-dot"></span>Đồ Exc: <b id="totalExc">0</b></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Inventory Capacity Card -->
+      <div class="stat-card capacity-card">
+        <div class="stat-icon">🎒</div>
+        <div class="stat-content">
+          <div class="stat-label">DUNG LƯỢNG BALO TỔNG THỂ</div>
+          <div class="stat-val" id="totalSlotSummary">0 / 0 Ô</div>
+          <div class="capacity-bar-container">
+            <div class="capacity-bar" id="totalSlotBar" style="width: 0%"></div>
+          </div>
+          <div class="stat-sub" id="slotDetailSub">Đang kiểm tra ô trống...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Blocked Accounts Excluded Resources Summary -->
+    <section id="blockedResourcesBanner" style="display: none; margin-bottom: 16px;"></section>
+
+    <!-- Quick Bulk Actions & Live Loot Feed -->
+    <section class="toolbar-section" style="margin-bottom: 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+      <!-- Bulk Actions Card -->
+      <div class="stat-card" style="display: flex; flex-direction: column; justify-content: space-between;">
+        <div>
+          <div class="stat-label" style="font-weight: 700; color: #38bdf8; margin-bottom: 8px;">⚡ ĐIỀU KHIỂN ĐỒNG LOẠT 1-CHẠM (BULK CONTROLS)</div>
+          <p style="font-size: 12px; color: #94a3b8; margin: 0 0 12px 0;">Phát lệnh nhanh tới toàn bộ máy trong dàn đang online:</p>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+            <button class="btn btn-secondary" style="font-size: 12px; padding: 6px 12px;" onclick="executeBulkCmd('battery_saver', { mode: '1' })">
+              🌙 Màn Hình Tối (Tiết Kiệm Pin)
+            </button>
+            <button class="btn btn-secondary" style="font-size: 12px; padding: 6px 12px;" onclick="executeBulkCmd('battery_saver', { mode: '2' })">
+              ☀️ Bật Sáng Màn Hình
+            </button>
+            <button class="btn btn-secondary" style="font-size: 12px; padding: 6px 12px;" onclick="executeBulkCmd('repair')">
+              🛠️ Sửa Đồ Khẩn Cấp
+            </button>
+            <button class="btn btn-secondary" style="font-size: 12px; padding: 6px 12px;" onclick="executeBulkCmd('withdraw_zen', { amount: '100000' })">
+              💰 Rút 100K Zen Kho
+            </button>
+          </div>
+          <div style="display: flex; gap: 8px; margin-top: 10px; align-items: center; background: rgba(56, 189, 248, 0.08); padding: 6px 10px; border-radius: 6px; border: 1px solid rgba(56, 189, 248, 0.2);">
+            <span style="font-size: 11.5px; color: #38bdf8; font-weight: 700; white-space: nowrap;">🗺️ Chuyển Bãi Toàn Cụm:</span>
+            <select id="quickBulkPreset" class="form-select sm" style="max-width: 260px; font-size: 11px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; padding: 3px 6px;">
+              <option value="0">🌲 Noria (Lv 1-20)</option>
+              <option value="1">⚔️ Lorencia (Lv 1-25)</option>
+              <option value="14">❄️ Devias 1 (Lv 20-25)</option>
+              <option value="15">❄️ Devias 2 (Lv 25-35)</option>
+              <option value="2">❄️ Devias 3 (Lv 35-79)</option>
+              <option value="3">❄️ Devias 4 (Lv 70-110)</option>
+              <option value="16">❄️ Devias 3+4 Gộp (Lv 80-149)</option>
+              <option value="4">🌊 Atlans 1 (Lv 80-130)</option>
+              <option value="5">🗼 Lost Tower 1 (Lv 90-130)</option>
+              <option value="6">💀 Dungeon 3 (Lv 90-150)</option>
+              <option value="7">🌊 Atlans 2 (Lv 130-180)</option>
+              <option value="8">🗼 Lost Tower 7 (Lv 130-180)</option>
+              <option value="9" selected>🌊 Atlans 3 (Lv 150-220)</option>
+              <option value="10">🏜️ Tarkan 1 (Lv 180-240)</option>
+              <option value="11">🏜️ Tarkan 2 (Lv 220-280)</option>
+              <option value="12">🌿 Aida 1 (Lv 220-320)</option>
+              <option value="13">☁️ Icarus (Lv 260-400)</option>
+            </select>
+            <button class="btn btn-sm btn-primary" style="font-size: 11px; padding: 4px 10px;" onclick="applyQuickBulkPreset()">Chuyển Cả Dàn</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Loot Feed Card -->
+      <div class="stat-card" style="display: flex; flex-direction: column;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <div class="stat-label" style="font-weight: 700; color: #a855f7;">📜 NHẬT KÝ NHẶT ĐỒ REALTIME (LIVE LOOT FEED)</div>
+          <span id="lootFeedCount" style="font-size: 11px; color: #94a3b8; background: rgba(255,255,255,0.06); padding: 2px 6px; border-radius: 4px;">0 chiến lợi phẩm</span>
+        </div>
+        <div id="lootFeedContainer" style="max-height: 110px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 4px;">
+          <div style="font-size: 12px; color: #64748b; font-style: italic;">Đang theo dõi chiến lợi phẩm rơi từ các máy...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Daily Consolidated Group Report (Loot & Same-IP Trade) -->
+    <section id="dailyGroupReportSection" style="margin-bottom: 20px; padding: 16px; display: flex; flex-direction: column; width: 100%; max-width: 100%; box-sizing: border-box; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 14px; overflow: hidden;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+        <div>
+          <div class="stat-label" style="font-weight:700; color:#34d399; font-size:13.5px;">📊 BÁO CÁO HÀNG NGÀY: ĐỒ NHẶT ĐƯỢC & TRADE CÙNG NHÓM IP/SOCKS</div>
+          <div style="font-size:11.5px; color:#94a3b8;">Thống kê Ngọc, Đồ Exc/Thần/+3, Zen nhặt được trong ngày & lịch sử giao dịch về nhân vật nhận cùng nhóm IP (sau Q150).</div>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <input type="date" id="dailyReportDate" class="form-input sm" style="background:#0f172a; color:#f8fafc; border:1px solid #334155; padding:4px 8px; border-radius:6px;" onchange="fetchDailyGroupReport()">
+          <button class="btn btn-sm btn-secondary" onclick="fetchDailyGroupReport()">🔄 Cập Nhật Báo Cáo</button>
+        </div>
+      </div>
+      <div id="dailyGroupReportContainer" style="display:flex; flex-direction:column; gap:10px;">
+        <div style="font-size:12px; color:#64748b;">Đang tải báo cáo hàng ngày...</div>
+      </div>
+    </section>
+
+    <!-- Clusters Container -->
+    <section id="clustersContainer" class="clusters-container">
+      <!-- Dynamic Cluster Sections populated by app.js -->
+    </section>
+  </main>
+
+  <!-- MODAL: Cấu hình Bot / Cụm Farm -->
+  <div class="modal-overlay" id="configModal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="configModalTitle">⚙️ Cấu Hình Auto ROL</h3>
+        <button class="modal-close" onclick="closeModal('configModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="configTargetIps">
+        
+        <!-- Chế độ chiến đấu -->
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Chế Độ Chiến Đấu:</label>
+            <select id="cfgCombatMode" class="form-select">
+              <option value="0">Cắm bãi tại chỗ (Helper Auto)</option>
+              <option value="1">Tuần tra bán kính (Patrol quanh bãi)</option>
+              <option value="2">Tuần tra đa điểm (Waypoints)</option>
+            </select>
+          </div>
+          <div class="form-group col-6">
+            <label>Tầm Bắn / Đánh Hiệu Quả:</label>
+            <select id="cfgAttackRange" class="form-select">
+              <option value="0">Auto theo Class (Elf 4.2, DW 4.5, DK 2.2)</option>
+              <option value="3.5">Ngắn (3.5 ô - Tiếp cận sát)</option>
+              <option value="4.2">Chuẩn Cung Elf (4.2 ô - Tránh hụt tên)</option>
+              <option value="5.0">Tối đa (5.0 ô)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Bán Kính Tuần Tra (ô):</label>
+            <select id="cfgFarmRadius" class="form-select">
+              <option value="3">3 ô</option>
+              <option value="6">6 ô</option>
+              <option value="9">9 ô</option>
+              <option value="12">12 ô</option>
+            </select>
+          </div>
+          <div class="form-group col-6">
+            <label>Tự Động Tăng Stats:</label>
+            <div class="checkbox-row">
+              <input type="checkbox" id="cfgAutoStats">
+              <select id="cfgStatType" class="form-select sm">
+                <option value="0">STR (Sức mạnh)</option>
+                <option value="1">AGI (Nhanh nhẹn)</option>
+                <option value="2">VIT (Thể lực)</option>
+                <option value="3">ENE (Năng lượng)</option>
+                <option value="4">CMD (Mệnh lệnh)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bộ lọc nhặt đồ -->
+        <div class="form-group">
+          <label>Bộ Lọc Nhặt Đồ (Loot Filter):</label>
+          <div class="loot-filter-grid">
+            <label><input type="checkbox" id="cfgLootJewels" checked> 💎 Ngọc & Lông Vũ</label>
+            <label><input type="checkbox" id="cfgLootExc" checked> ✨ Đồ Hoàn Hảo (Exc)</label>
+            <label><input type="checkbox" id="cfgLootAnc" checked> 🏛️ Đồ Thần (Ancient)</label>
+            <label><input type="checkbox" id="cfgLootZen" checked> 💰 Tiền Zen</label>
+            <label><input type="checkbox" id="cfgLootQuest" checked> 📜 Đồ Nhiệm Vụ</label>
+            <label><input type="checkbox" id="cfgLootLuckOpt" checked> 🛡️ Đồ +3 Luck Opt</label>
+          </div>
+        </div>
+
+        <!-- Tự vệ & Party -->
+        <div class="form-group">
+          <label>Bảo Vệ & Đồng Đội:</label>
+          <div class="loot-filter-grid">
+            <label><input type="checkbox" id="cfgNavKillHostile" checked> ⚔️ Diệt quái cản đường khi ra bãi</label>
+            <label><input type="checkbox" id="cfgPartyElfBuff"> 🧚 Elf Tự Buff cho Party (Mặc định TẮT)</label>
+            <label><input type="checkbox" id="cfgIsFarmer" checked> 🌾 Chế độ Farmer (Auto chọn Sv Free & tự nghỉ; tắt = 1 Sv cố định)</label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Danh Sách Thành Viên Cụm Party (cách nhau bởi dấu phẩy):</label>
+          <input type="text" id="cfgPartyMembers" class="form-input" placeholder="Soul1111,SuperVip49">
+        </div>
+
+        <!-- Bãi Tuần Tra Đa Điểm Theo Level (Patrol Presets) -->
+        <div class="form-group" style="background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(14, 165, 233, 0.3); border-radius: 8px; padding: 10px;">
+          <label style="color: #38bdf8; font-weight: 700; margin-bottom: 6px; display: block;">📍 Bãi Tuần Tra Đa Điểm Theo Level (Đường Rộng - Không Kẹt):</label>
+          <div class="form-row">
+            <div class="form-group col-8">
+              <select id="cfgPatrolPreset" class="form-select sm">
+                <option value="0">🌲 Noria Rừng Yêu Tinh (Lv 1-20)</option>
+                <option value="1">⚔️ Lorencia Ngoài Thành (Lv 1-25 - DK/Tân thủ)</option>
+                <option value="14">❄️ Devias 1 Thảo Nguyên Tuyết (Lv 20-25)</option>
+                <option value="15">❄️ Devias 2 Tây-Đông (Lv 25-35)</option>
+                <option value="2">❄️ Devias 3 Cầu Tuyết & Yeti (Lv 35-79)</option>
+                <option value="3">❄️ Devias 4 Đồi Tuyết (Lv 70-110)</option>
+                <option value="16">❄️ Devias 3 + 4 Gộp (Lv 80-149)</option>
+                <option value="4">🌊 Atlans 1 Vùng Biển Cạn (Lv 80-130)</option>
+                <option value="5">🗼 Lost Tower 1 Cửa Tháp (Lv 90-130)</option>
+                <option value="6">💀 Dungeon 3 Sảnh Quái Xà Tinh (Lv 90-150)</option>
+                <option value="7">🌊 Atlans 2 San Hô (Lv 130-180)</option>
+                <option value="8">🗼 Lost Tower 7 Đỉnh Tháp Balrog (Lv 130-180)</option>
+                <option value="9">🌊 Atlans 3 Biển Sâu (Lv 150-220)</option>
+                <option value="10">🏜️ Tarkan 1 Cửa Sa Mạc (Lv 180-240)</option>
+                <option value="11">🏜️ Tarkan 2 Đồi Sắt Lang (Lv 220-280)</option>
+                <option value="12">🌿 Aida 1 Rừng Cây Quỷ (Lv 220-320)</option>
+                <option value="13">☁️ Icarus Cầu Mây (Lv 260-400)</option>
+              </select>
+            </div>
+            <div class="form-group col-4">
+              <button type="button" class="btn btn-sm btn-info" style="width: 100%;" onclick="applyPresetToTargets()">Áp Dụng Bãi</button>
+            </div>
+          </div>
+          <small style="color: #94a3b8; font-size: 11px;">Bot tự động warp tới map tương ứng và nạp sẵn lộ trình tuần tra đa điểm quái đông, đường rộng thoáng không kẹt chướng ngại vật.</small>
+        </div>
+
+        <!-- Elf Hộ Vệ & Buff Ngoài Party (Pocket Buffer) -->
+        <div class="form-group" style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 8px; padding: 10px;">
+          <label style="color: #34d399; font-weight: 700; margin-bottom: 6px; display: block;">🧚 Elf Hộ Vệ & Buff (Không cần Party):</label>
+          <div class="form-row">
+            <div class="form-group col-6">
+              <label><input type="checkbox" id="cfgElfPocket"> Bật chế độ Elf Hộ Vệ</label>
+            </div>
+            <div class="form-group col-6">
+              <input type="text" id="cfgElfTarget" class="form-input sm" placeholder="Tên NV theo sau (VD: Soul1111)">
+            </div>
+          </div>
+          <div class="form-row" style="margin-top: 6px;">
+            <div class="form-group col-6">
+              <label>Khoảng cách bám (ô):</label>
+              <input type="number" id="cfgElfDist" class="form-input sm" value="3" min="1" max="10">
+            </div>
+            <div class="form-group col-6">
+              <label>Chu kỳ xả buff (giây):</label>
+              <input type="number" id="cfgElfInterval" class="form-input sm" value="15" min="5" max="120">
+            </div>
+          </div>
+          <div class="loot-filter-grid" style="margin-top: 6px;">
+            <label><input type="checkbox" id="cfgElfBuffDmg" checked> Buff Công</label>
+            <label><input type="checkbox" id="cfgElfBuffDef" checked> Buff Thủ</label>
+            <label><input type="checkbox" id="cfgElfBuffHeal" checked> Hồi Máu</label>
+          </div>
+        </div>
+
+        <!-- Tự Động Nén Ngọc -->
+        <div class="config-section" style="border-top: 1px dashed #334155; padding-top: 8px; margin-top: 8px;">
+          <h4 style="font-size: 13px; color: #38bdf8; margin-bottom: 6px;">💎 Nén Ngọc Từ Xa (Remote Jewel Mix)</h4>
+          <label><input type="checkbox" id="cfgAutoMixJewels"> Tự động nén Bless & Soul thành cụm 10 viên khi đủ số lượng (tiết kiệm ô túi đồ)</label>
+        </div>
+
+        <!-- Giao Tiếp & Chat Tự Động (Chat Automation) -->
+        <div class="config-section" style="border-top: 1px dashed #334155; padding-top: 8px; margin-top: 8px; background: rgba(56, 189, 248, 0.05); border-radius: 8px; padding: 10px;">
+          <h4 style="font-size: 13px; color: #38bdf8; margin-bottom: 6px;">💬 Giao Tiếp & Chat Tự Động (Chat & Spot Defense)</h4>
+          <div class="form-row">
+            <div class="form-group col-6">
+              <label style="color:#64748b; text-decoration:line-through;"><input type="checkbox" id="cfgCasualChat" disabled> Chat vu vơ (Đã tắt toàn cụm)</label>
+            </div>
+            <div class="form-group col-6">
+              <label style="color:#64748b; text-decoration:line-through;"><input type="checkbox" id="cfgSpotWarning" disabled> Chat cảnh báo (Đã bỏ chống lộ auto)</label>
+            </div>
+          </div>
+          <div class="form-row" style="margin-top: 6px;">
+            <div class="form-group col-6">
+              <label><input type="checkbox" id="cfgTradeBroadcast"> Rao bán đồ định kỳ</label>
+            </div>
+            <div class="form-group col-6">
+              <label>Chu kỳ rao (giây):</label>
+              <input type="number" id="cfgTradeInterval" class="form-input sm" value="180" min="30" max="600">
+            </div>
+          </div>
+          <div class="form-group" style="margin-top: 6px;">
+            <label>Nội dung tin rao bán đồ:</label>
+            <input type="text" id="cfgTradeMsg" class="form-input sm" placeholder="Bán ngọc Chaos, Bless, Soul sll ai mua pm! / Sell Jewels PM me">
+          </div>
+          <div class="form-group" style="margin-top: 8px; display: flex; gap: 6px;">
+            <input type="text" id="cfgQuickChatMsg" class="form-input sm" style="flex: 1;" placeholder="Gửi tin chat ngay lập tức vào game...">
+            <button class="btn btn-sm btn-info" onclick="sendQuickChatFromModal()">Gửi Chat</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('configModal')">Hủy</button>
+        <button class="btn btn-primary" onclick="saveAndApplyConfig()">Lưu & Đồng Bộ Tới Thiết Bị</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Cấu Hình Proxy Riêng Cho Từng Máy -->
+  <div class="modal-overlay" id="deviceProxyModal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="deviceProxyModalTitle">🌐 Cấu Hình Proxy SOCKS5 Cho Máy</h3>
+        <button class="modal-close" onclick="closeModal('deviceProxyModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="deviceProxyIp">
+        <div style="background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; font-size: 13px;">
+          <span style="color:#38bdf8; font-weight:700;">Thiết bị:</span> <span id="deviceProxyTargetName" style="color:#fff; font-weight:600;">---</span>
+        </div>
+
+        <!-- Khối Thông Tin IP Thật vs IP Proxy & Device ID -->
+        <div style="background: rgba(15, 23, 42, 0.6); border: 1px solid #334155; border-radius: 6px; padding: 10px 12px; margin-bottom: 12px; font-size: 12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <span style="color:#94a3b8;">🏠 IP Thật (Mạng Gốc):</span>
+            <strong id="deviceRealIpDisplay" style="color:#38bdf8;">Đang đọc...</strong>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <span style="color:#94a3b8;">🛡️ IP Proxy (Exit IP):</span>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <strong id="deviceProxyIpDisplay" style="color:#34d399;">---</strong>
+              <span id="deviceIpMatchBadge" class="badge-pill" style="display:none; font-size:10px;"></span>
+            </div>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span style="color:#94a3b8;">📱 Device ID:</span>
+            <span id="deviceDeviceIdDisplay" style="font-family:monospace; color:#fbbf24; font-size:11px; max-width:200px; overflow:hidden; text-overflow:ellipsis;" title="">---</span>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; padding-top:8px; border-top:1px dashed #334155;">
+            <button class="btn btn-secondary btn-xs" style="background:#0284c7; color:#fff;" onclick="checkDeviceIp(document.getElementById('deviceProxyIp').value)">🔍 Kiểm Tra IP Thực Tế</button>
+            <button class="btn btn-xs" style="background:#7c3aed; color:#fff; font-weight:700;" onclick="randomizeDeviceDeviceId(document.getElementById('deviceProxyIp').value)">🎲 Đổi Device ID & Xóa Acc Cũ</button>
+          </div>
+        </div>
+        <p class="modal-desc" style="font-size:12px; color:#94a3b8; margin-bottom:12px;">
+          Các thiết bị dùng chung 1 Proxy SOCKS5 (cùng IP) sẽ tự động được gom vào 1 cụm riêng. Game giới hạn tối đa <b style="color:#fbbf24;">5 tài khoản / 1 IP</b> — hệ thống sẽ cảnh báo và chặn thiết bị/tài khoản thứ 6.
+        </p>
+        <div class="form-group" style="margin-bottom:12px;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+            <input type="checkbox" id="deviceProxyEnabled" style="width:16px; height:16px;">
+            <span style="font-weight:700; color:#34d399;">Bật Sử Dụng Proxy Cho Máy Này</span>
+          </label>
+        </div>
+        <div class="form-group" style="margin-bottom:10px;">
+          <label style="font-size:11px; color:#94a3b8;">Dán nhanh dạng host:port:user:pass (Tự tách):</label>
+          <input type="text" id="deviceProxyQuickPaste" class="form-input" placeholder="socks5-01.proxy.mkvn.net:41070:user:pass" oninput="handleDeviceProxyQuickPaste(this.value)">
+        </div>
+        <div class="form-row">
+          <div class="form-group col-8">
+            <label>Địa Chỉ Proxy Host (IP / Domain):</label>
+            <input type="text" id="deviceProxyHost" class="form-input" placeholder="socks5-01.proxy.mkvn.net">
+          </div>
+          <div class="form-group col-4">
+            <label>Port:</label>
+            <input type="number" id="deviceProxyPort" class="form-input" placeholder="1080" value="1080">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Tài Khoản (Tùy chọn):</label>
+            <input type="text" id="deviceProxyUser" class="form-input" placeholder="user">
+          </div>
+          <div class="form-group col-6">
+            <label>Mật Khẩu (Tùy chọn):</label>
+            <input type="password" id="deviceProxyPass" class="form-input" placeholder="pass">
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="display:flex; justify-content:space-between;">
+        <button class="btn btn-secondary" style="background:#dc2626; color:#fff;" onclick="disableDeviceProxy()">Tắt Proxy (Dùng IP Gốc)</button>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-secondary" onclick="closeModal('deviceProxyModal')">Hủy</button>
+          <button class="btn btn-primary" onclick="saveAndApplyDeviceProxy()">Lưu & Áp Dụng Cho Máy</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Quản Lý Proxy Cho Cụm 5 Máy (Dự phòng) -->
+  <div class="modal-overlay" id="proxyModal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="proxyModalTitle">🌐 Cấu Hình Proxy SOCKS5 Cụm</h3>
+        <button class="modal-close" onclick="closeModal('proxyModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="proxyClusterId">
+        <p class="modal-desc">
+          NPH giới hạn tối đa 5 thiết bị trên 1 địa chỉ IP. Cài đặt Proxy SOCKS5 dưới đây sẽ được áp dụng cho toàn bộ 5 thiết bị trong cụm để tránh trùng IP.
+        </p>
+        <div class="form-group">
+          <label>
+            <input type="checkbox" id="proxyEnabled"> Bật Sử Dụng Proxy SOCKS5 Cho Cụm Này
+          </label>
+        </div>
+        <div class="form-row">
+          <div class="form-group col-8">
+            <label>Địa Chỉ Proxy Host (IP / Domain):</label>
+            <input type="text" id="proxyHost" class="form-input" placeholder="104.28.19.123">
+          </div>
+          <div class="form-group col-4">
+            <label>Port:</label>
+            <input type="number" id="proxyPort" class="form-input" placeholder="1080" value="1080">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group col-6">
+            <label>Tài Khoản (Tùy chọn):</label>
+            <input type="text" id="proxyUser" class="form-input" placeholder="user">
+          </div>
+          <div class="form-group col-6">
+            <label>Mật Khẩu (Tùy chọn):</label>
+            <input type="password" id="proxyPass" class="form-input" placeholder="pass">
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('proxyModal')">Hủy</button>
+        <button class="btn btn-primary" onclick="saveAndApplyClusterProxy()">Áp Dụng Cho Cả Cụm 5 Máy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Quản Lý & Ghi Lộ Trình (Route Recorder) -->
+  <div class="modal-overlay" id="routeModal">
+    <div class="modal-box lg">
+      <div class="modal-header">
+        <h3>🗺️ Quản Lý Lộ Trình Di Chuyển & Điểm Ghi Nhớ</h3>
+        <button class="modal-close" onclick="closeModal('routeModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- Route Record Trigger Bar -->
+        <div class="recorder-panel">
+          <div class="rec-status-indicator">
+            <span class="rec-dot" id="recDot"></span>
+            <span id="recStatusText">Trạng thái: Sẵn sàng ghi lộ trình</span>
+          </div>
+          <div class="rec-controls">
+            <select id="recDeviceSelect" class="form-select sm" style="width: 220px;"></select>
+            <input type="text" id="recRouteName" class="form-input sm" placeholder="Tên lộ trình (e.g. Atlans 3 Bãi Vip)" style="width: 220px;">
+            <button class="btn btn-accent btn-sm" id="btnStartRecord" onclick="startRouteRecord()">
+              ⏺ Bắt Đầu Ghi
+            </button>
+            <button class="btn btn-danger btn-sm" id="btnStopRecord" onclick="stopRouteRecord()" disabled>
+              ⏹ Dừng & Lưu
+            </button>
+          </div>
+        </div>
+
+        <!-- Saved Routes Table -->
+        <h4 style="margin: 20px 0 10px 0;">Danh Sách Lộ Trình Đã Lưu Trong Hệ Thống:</h4>
+        <div class="routes-table-container">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Tên Lộ Trình</th>
+                <th>Bản Đồ</th>
+                <th>Điểm Đầu ➔ Đích</th>
+                <th>Số Mốc</th>
+                <th>Thao Tác</th>
+              </tr>
+            </thead>
+            <tbody id="routesTableBody">
+              <tr>
+                <td colspan="5" class="text-center" style="padding: 20px;">Chưa có lộ trình nào được ghi</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('routeModal')">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Gom Đồ & Zen Về Nhân Vật Mule -->
+  <div class="modal-overlay" id="muleModal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>📦 Gom Đồ & Zen Về 1 Nhân Vật (Mule)</h3>
+        <button class="modal-close" onclick="closeModal('muleModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          Chức năng tập trung tài nguyên: Chọn 1 nhân vật trong dàn farm làm Đội Trưởng / Mule. Các bot khác sẽ gửi toàn bộ Zen vào Kho và tập kết tại vị trí chỉ định.
+        </p>
+        <div class="form-group">
+          <label>Chọn Nhân Vật Mule (Người Gom Đồ / Zen):</label>
+          <select id="muleTargetSelect" class="form-select"></select>
+        </div>
+        <div class="form-group">
+          <label>Hành Động Gom Tài Nguyên:</label>
+          <div class="mule-actions-list">
+            <button class="btn btn-secondary" style="width: 100%; margin-bottom: 8px;" onclick="triggerConsolidateVaultZen()">
+              🏦 Yêu Cầu Tất Cả Các Máy Cất Toàn Bộ Zen Vào Kho
+            </button>
+            <button class="btn btn-secondary" style="width: 100%; margin-bottom: 8px; background: #0284c7; color: #fff;" onclick="triggerConsolidateWithdrawZen()">
+              🏦 Yêu Cầu Toàn Dàn Farm Rút 1M Zen Từ Kho
+            </button>
+            <button class="btn btn-secondary" style="width: 100%; margin-bottom: 8px; background: #10b981; color: #fff;" onclick="triggerClusterMixJewels()">
+              💎 Yêu Cầu Tất Cả Các Máy Tự Nén Ngọc (Mix Bless & Soul >= 10)
+            </button>
+            <button class="btn btn-primary" style="width: 100%;" onclick="triggerMuleRally()">
+              🛡️ Tập Hợp Tất Cả Máy Về Vùng An Toàn Của Mule
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('muleModal')">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Chuyển Đồ Quý + Ngọc Cho 1 Nhân Vật Đích -->
+  <div class="modal-overlay" id="transferValuablesModal">
+    <div class="modal-box" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3>💎 Chuyển Đồ Quý + Ngọc Về 1 Nhân Vật Đích</h3>
+        <button class="modal-close" onclick="closeModal('transferValuablesModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc" style="line-height: 1.5;">
+          <b>Quy trình tự động:</b><br>
+          1. Nhân vật gửi chuyển sang <b>Server của nhân vật đích</b>.<br>
+          2. Cả 2 về <b>Noria</b> — nhân vật gửi rút hết <b>Đồ Quý + Ngọc</b> (Kho + Túi) trade sang nhân vật đích.<br>
+          3. Sau khi giao dịch xong, <b>cả 2 nhân vật tự quay về đúng Server & trạng thái cũ</b>! (Ngoài ra, farmer vừa xong <b>Q150 có Đồ Quý</b> sẽ tự động chuyển về nhân vật đã lưu.)
+        </p>
+        <div class="form-group">
+          <label>🎯 Chọn Nhân Vật Đích (Nhận Đồ Quý + Ngọc &amp; Q150 — cần xong Q150 &amp; Lv ≥ 150):</label>
+          <select id="transferTargetSelect" class="form-select"></select>
+        </div>
+        <div class="form-group">
+          <label>📤 Chọn Nguồn Gửi (Nhân Vật Chuyển Đi):</label>
+          <select id="transferSenderScope" class="form-select"></select>
+        </div>
+        <div id="transferPreviewInfo" style="font-size: 12px; color: #94a3b8; background: rgba(15,23,42,0.7); border: 1px solid #334155; border-radius: 6px; padding: 8px 10px; margin-bottom: 12px;"></div>
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <button class="btn btn-primary" style="width:100%; background: linear-gradient(135deg, #10b981, #059669); font-weight:700;" onclick="executeTransferValuables()">
+            🚀 Bắt Đầu Chuyển Đồ Quý + Ngọc (Xong Cả 2 Về Trạng Thái Cũ)
+          </button>
+          <button class="btn btn-secondary" style="width:100%; background:#0284c7; color:#fff; font-weight:700;" onclick="saveSelectedQ150Target()">
+            🎯 Lưu Làm Nhân Vật Nhận Tự Động Khi Xong Q150
+          </button>
+          <button class="btn btn-secondary" style="width:100%; background:#475569; color:#fff;" onclick="stopTransferReceiverStandby()">
+            ⏹️ Kết Thúc Trực Nhận (Cho Nhân Vật Đích Quay Lại Trạng Thái Cũ)
+          </button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeModal('transferValuablesModal')">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Điều Khiển Màn Hình Từ Xa (Remote View & Touch) -->
+  <div class="modal-overlay" id="remoteControlModal">
+    <div class="modal-box" style="max-width: 680px;">
+      <div class="modal-header">
+        <h3 id="remoteModalTitle">📱 MÀN HÌNH & ĐIỀU KHIỂN TỪ XA</h3>
+        <button class="modal-close" onclick="closeRemoteModal()">✕</button>
+      </div>
+      <div class="modal-body" style="padding: 12px;">
+        <input type="hidden" id="remoteTargetIp">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <div>
+            <span id="remoteCharBadge" style="font-weight:700; color:#38bdf8;">SuperVip49</span>
+            <span style="color:#94a3b8; font-size:12px; margin-left:8px;" id="remoteIpBadge">IP: 192.168.31.170</span>
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button class="btn btn-sm btn-info" id="btnRemoteLive" onclick="toggleRemoteLive()">🔴 Bật Live (1s)</button>
+            <button class="btn btn-sm btn-secondary" onclick="refreshRemoteScreen()">🔄 Chụp Lại</button>
+            <button class="btn btn-sm btn-warning" onclick="remoteWake()">⚡ Đánh Thức</button>
+          </div>
+        </div>
+
+        <!-- Màn hình cảm ứng -->
+        <div style="position:relative; width:100%; max-width:640px; margin:0 auto; background:#000; border-radius:10px; overflow:hidden; border:2px solid #334155; cursor:crosshair; user-select:none;" id="remoteScreenWrap" onclick="onRemoteScreenClick(event)">
+          <img id="remoteScreenImg" src="" alt="Màn hình game" style="width:100%; height:auto; display:block; aspect-ratio:16/9; object-fit:contain;">
+          <div id="remoteTapRipple" style="position:absolute; width:28px; height:28px; margin-left:-14px; margin-top:-14px; border-radius:50%; background:rgba(56,189,248,0.7); border:2px solid #fff; pointer-events:none; display:none; transition:opacity 0.3s; transform:scale(1);"></div>
+        </div>
+        <div style="font-size:11px; color:#94a3b8; text-align:center; margin-top:4px;">
+          💡 Chạm trực tiếp lên ảnh để bấm • Hỗ trợ bàn phím W/A/S/D hoặc ⬅️⬆️⬇️➡️ để đi • Phím Space để bật/tắt MU Helper
+        </div>
+
+        <!-- Phím điều hướng & phím tắt chức năng -->
+        <div style="display:grid; grid-template-columns: 140px 1fr; gap:12px; margin-top:10px;">
+          <!-- D-Pad -->
+          <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; background:#1e293b; padding:8px; border-radius:8px;">
+            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px; font-weight:600;">D-PAD DI CHUYỂN</div>
+            <button class="btn btn-secondary btn-xs" style="width:42px; height:32px; margin-bottom:2px;" onclick="remoteDpadDir('up')">⬆️</button>
+            <div style="display:flex; gap:4px; margin-bottom:2px;">
+              <button class="btn btn-secondary btn-xs" style="width:42px; height:32px;" onclick="remoteDpadDir('left')">⬅️</button>
+              <button class="btn btn-secondary btn-xs" style="width:42px; height:32px;" onclick="remoteDpadDir('down')">⬇️</button>
+              <button class="btn btn-secondary btn-xs" style="width:42px; height:32px;" onclick="remoteDpadDir('right')">➡️</button>
+            </div>
+          </div>
+
+          <!-- Quick Actions Grid -->
+          <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:6px; align-content:center;">
+            <button class="btn btn-accent btn-sm" onclick="remoteTapPos(0.93, 0.45, 'MU Helper')">🎯 MU Helper</button>
+            <button class="btn btn-secondary btn-sm" onclick="remoteTapPos(0.95, 0.08, 'Bản Đồ Nhỏ')">🗺️ Bản Đồ</button>
+            <button class="btn btn-secondary btn-sm" onclick="remoteTapPos(0.88, 0.08, 'Túi Đồ')">🎒 Túi Đồ</button>
+            <button class="btn btn-secondary btn-sm" onclick="remoteTapPos(0.08, 0.08, 'Avatar NV')">👤 Nhân Vật</button>
+            <button class="btn btn-secondary btn-sm" onclick="remoteTapPos(0.50, 0.50, 'Tâm Màn Hình')">🎯 Tâm Giữa</button>
+            <button class="btn btn-danger btn-sm" onclick="remoteTownNoria()">🏰 Về Noria</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeRemoteModal()">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js?v=20261203"></script>
+</body>
+</html>

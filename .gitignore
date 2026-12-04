@@ -1,0 +1,41 @@
+# OS & Editor
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Large Binaries, Game Assets & Packages
+*.ipa
+*.deb
+UnityFramework
+global-metadata.dat
+control.tar.gz
+data.tar.lzma
+debian-binary
+/control
+il2cpp/
+map_data/
+docs/
+scratch/
+
+# Theos & Tweak Build Artifacts / Backups
+tweak/.theos/
+tweak/packages/
+tweak/*.bak*
+tweak/*_bak*
+tweak/*.perfect_bak
+tweak/Tweak.xm.bak*
+tweak/layout/Applications/
+tweak/layout/usr/bin/rol_sysproxy
+
+# ROLControl Build Output
+rol_control/build/
+
+# Cluster Manager Dependencies, Live Configs, State & Logs
+cluster_manager/node_modules/
+cluster_manager/cluster_config.json
+cluster_manager/daily_reports.json
+cluster_manager/cluster_routes.json
+cluster_manager/*.log
+cluster_manager/*.bak*
+*.log

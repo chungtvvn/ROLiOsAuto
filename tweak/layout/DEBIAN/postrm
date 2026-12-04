@@ -1,0 +1,12 @@
+#!/bin/sh
+export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+if [ "$1" = "remove" ]; then
+    if [ -x /var/jb/usr/bin/uicache ]; then
+        /var/jb/usr/bin/uicache -u /var/jb/Applications/ROLControl.app >/dev/null 2>&1 || true
+    elif [ -x /usr/bin/uicache ]; then
+        /usr/bin/uicache -u /var/jb/Applications/ROLControl.app >/dev/null 2>&1 || true
+    fi
+fi
+
+exit 0

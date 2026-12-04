@@ -1,0 +1,71 @@
+{
+  "general": {
+    "game_bundle_id": "app.realmoflegends.game",
+    "char_class": "ELF",
+    "enable_auto_revive": true,
+    "enable_auto_buy_supplies": true,
+    "enable_auto_navigate_spot": true,
+    "enable_beginner_mode_under_20": true
+  },
+  "beginner_mode": {
+    "enabled": true,
+    "max_level": 20,
+    "default_mode": "patrol",
+    "default_map": "Lorencia",
+    "patrol_circuits": {
+      "Lorencia": [
+        { "x": 135, "y": 115, "name": "South Gate Bridge" },
+        { "x": 146, "y": 100, "name": "Southeast Spiders" },
+        { "x": 133, "y": 85, "name": "Main Spider Plains" },
+        { "x": 118, "y": 92, "name": "Southwest Dragons" },
+        { "x": 124, "y": 112, "name": "Return to Gate" }
+      ],
+      "Noria": [
+        { "x": 175, "y": 115, "name": "East Gate" },
+        { "x": 192, "y": 108, "name": "Goblin Camp" },
+        { "x": 202, "y": 122, "name": "Beetle Field" },
+        { "x": 188, "y": 136, "name": "Shadow Tree Loop" },
+        { "x": 172, "y": 126, "name": "Return to Bridge" }
+      ]
+    }
+  },
+  "grind_spot": {
+    "map": "Lorencia",
+    "target_x": 133,
+    "target_y": 85,
+    "tolerance_steps": 3
+  },
+  "safe_zones": {
+    "Lorencia": { "x": 125, "y": 125 },
+    "Noria": { "x": 175, "y": 115 },
+    "Devias": { "x": 215, "y": 45 }
+  },
+  "npc_merchants": {
+    "Lorencia": {
+      "potion_merchant": { "name": "Amy", "x": 125, "y": 134, "goods": ["hp_potion", "mp_potion", "arrows"] },
+      "blacksmith": { "name": "Hanzo", "x": 116, "y": 141, "goods": ["repair"] }
+    },
+    "Noria": {
+      "potion_merchant": { "name": "Elf Lala", "x": 173, "y": 124, "goods": ["hp_potion", "mp_potion", "arrows"] },
+      "craftsman": { "name": "Craftsman", "x": 172, "y": 125, "goods": ["repair"] }
+    },
+    "Devias": {
+      "potion_merchant": { "name": "Merchant", "x": 225, "y": 25, "goods": ["hp_potion", "mp_potion"] }
+    }
+  },
+  "shopping_rules": {
+    "hp_threshold_percent": 20,
+    "buy_hp_potions": 60,
+    "buy_mp_potions": 40,
+    "buy_arrow_bundles": 3
+  },
+  "ui_mapping": {
+    "screen_width": 1334,
+    "screen_height": 750,
+    "center_x": 667,
+    "center_y": 375,
+    "revive_button": { "x": 667, "y": 480 },
+    "auto_combat_button": { "x": 1160, "y": 564 },
+    "town_portal_item": { "x": 1020, "y": 67 }
+  }
+}
