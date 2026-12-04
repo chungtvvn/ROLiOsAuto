@@ -761,6 +761,8 @@ static void writeInGameSignalFiles(BOOL inGame) {
     NSString *docPath = getPersistentInGameSignalPath();
     dispatch_async(ROL_GetSignalIoQueue(), ^{
         [val writeToFile:docPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [val writeToFile:@"/var/mobile/Library/Preferences/rol_in_game" atomically:NO encoding:NSUTF8StringEncoding error:nil];
+        chmod("/var/mobile/Library/Preferences/rol_in_game", 0666);
         [val writeToFile:@"/private/var/tmp/rol_in_game" atomically:NO encoding:NSUTF8StringEncoding error:nil];
         chmod("/private/var/tmp/rol_in_game", 0666);
     });
@@ -7342,6 +7344,19 @@ static void* (*UnityCamera_get_main)(void) = NULL;
 static void (*UnityCamera_set_allowHDR)(void *cam, bool val) = NULL;
 static void (*UnityCamera_set_allowMSAA)(void *cam, bool val) = NULL;
 static void (*UnityCamera_set_useOcclusionCulling)(void *cam, bool val) = NULL;
+static int (*UnityCamera_get_cullingMask)(void *cam) = NULL;
+static void (*UnityCamera_set_cullingMask)(void *cam, int mask) = NULL;
+static int (*UnityCamera_get_clearFlags)(void *cam) = NULL;
+static void (*UnityCamera_set_clearFlags)(void *cam, int flags) = NULL;
+static volatile NSTimeInterval g_lastRemoteScreenReqTime = 0;
+static volatile double g_lowRamShieldUntilMono = 0;
+static volatile double g_mainThreadLastPongGlobalMono = 0;
+static volatile bool g_forceWake3dCameraNow = false;
+static volatile bool g_a9Zero3dGpuActive = false;
+static void *s_a9SavedCamPtr = NULL;
+static int s_a9SavedCullingMask = -1;
+static int s_a9SavedClearFlags = 1;
+static void updateA9Zero3dGpuShield(bool forceRestoreNow);
 static void (*UnityQualitySettings_set_vSyncCount)(int count) = NULL;
 static void (*UnityQualitySettings_set_shadows)(int mode) = NULL;
 static void (*UnityQualitySettings_set_softParticles)(bool val) = NULL;
@@ -7358,10 +7373,12 @@ static void (*UnityApplication_set_targetFrameRate)(int fps) = NULL;
 // UnityResources_UnloadUnusedAssets & SystemGC_Collect đã được khai báo phía trên (cùng bộ teardownOldGameBootstrap)
 
 static inline void writeUltraSmoothDaemonFlag(BOOL enabled) {
-    const char *s = enabled ? "1\n" : "0\n";
+    NSString *ns = enabled ? @"1\n" : @"0\n";
+    [ns writeToFile:@"/var/mobile/Library/Preferences/rol_ultra_smooth_enabled" atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    chmod("/var/mobile/Library/Preferences/rol_ultra_smooth_enabled", 0666);
     FILE *f = fopen("/private/var/tmp/rol_ultra_smooth_enabled", "w");
     if (f) {
-        fputs(s, f);
+        fputs(enabled ? "1\n" : "0\n", f);
         fclose(f);
         chmod("/private/var/tmp/rol_ultra_smooth_enabled", 0666);
     }
@@ -7372,21 +7389,31 @@ static inline void writeAutoDimDaemonFlag(BOOL active) {
     int val = active ? 1 : 0;
     if (s_lastAutoDimWritten == val) return;
     s_lastAutoDimWritten = val;
-    FILE *f = fopen("/private/var/tmp/rol_auto_dim_active", "w");
-    if (f) {
-        fputs(val ? "1\n" : "0\n", f);
-        fclose(f);
-        chmod("/private/var/tmp/rol_auto_dim_active", 0666);
-    }
+    NSString *ns = val ? @"1\n" : @"0\n";
+    dispatch_async(ROL_GetSignalIoQueue(), ^{
+        [ns writeToFile:@"/var/mobile/Library/Preferences/rol_auto_dim_active" atomically:NO encoding:NSUTF8StringEncoding error:nil];
+        chmod("/var/mobile/Library/Preferences/rol_auto_dim_active", 0666);
+        FILE *f = fopen("/private/var/tmp/rol_auto_dim_active", "w");
+        if (f) {
+            fputs(val ? "1\n" : "0\n", f);
+            fclose(f);
+            chmod("/private/var/tmp/rol_auto_dim_active", 0666);
+        }
+    });
 }
 
 static void requestSystemRamPurgeAsync() {
-    FILE *f = fopen("/private/var/tmp/rol_clear_ram.req", "w");
-    if (f) {
-        fprintf(f, "%ld\n", (long)[[NSDate date] timeIntervalSince1970]);
-        fclose(f);
-        chmod("/private/var/tmp/rol_clear_ram.req", 0666);
-    }
+    NSString *tsStr = [NSString stringWithFormat:@"%ld\n", (long)[[NSDate date] timeIntervalSince1970]];
+    dispatch_async(ROL_GetSignalIoQueue(), ^{
+        [tsStr writeToFile:@"/var/mobile/Library/Preferences/rol_clear_ram.req" atomically:NO encoding:NSUTF8StringEncoding error:nil];
+        chmod("/var/mobile/Library/Preferences/rol_clear_ram.req", 0666);
+        FILE *f = fopen("/private/var/tmp/rol_clear_ram.req", "w");
+        if (f) {
+            fputs([tsStr UTF8String], f);
+            fclose(f);
+            chmod("/private/var/tmp/rol_clear_ram.req", 0666);
+        }
+    });
 }
 
 static void setScreenDimmed(bool dim) {
@@ -7490,10 +7517,10 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
         }
 
         // 2. Khi tạm dừng Auto (!cfg.isBotRunning): trả ngay về 60 FPS để thao tác tay (Warp, nhặt đồ, di chuyển) mượt như game gốc;
-        //    khi bật Auto: giữ mức FPS tiết kiệm ổn định (20 FPS trên 2GB/A9, 30 FPS trên máy >=3GB).
+        //    khi bật Auto: giữ mức FPS tiết kiệm ổn định (12 FPS khi khiên Zero-3D-GPU đang bật trên 2GB/A9, 16 FPS khi màn sáng trên 2GB/A9, 30 FPS trên máy >=3GB).
         if (!bsOn && UnityApplication_set_targetFrameRate) {
             static int s_lastAppliedFps = -1;
-            int targetFps = (!cfg.isBotRunning) ? 60 : (g_isLegacyLowRamDevice ? 20 : 30);
+            int targetFps = (!cfg.isBotRunning) ? 60 : (g_isLegacyLowRamDevice ? (g_a9Zero3dGpuActive ? 12 : 16) : 30);
             if (s_lastAppliedFps != targetFps) {
                 s_lastAppliedFps = targetFps;
                 UnityApplication_set_targetFrameRate(targetFps);
@@ -14713,8 +14740,9 @@ static NSData *captureScreenNow() {
         CGFloat h = bounds.size.height;
         if (w <= 0 || h <= 0) return nil;
 
-        // Kích thước 0.75x: Cân bằng sắc nét và dung lượng nhẹ (~35KB JPEG)
-        CGSize targetSize = CGSizeMake(floorf(w * 0.75f), floorf(h * 0.75f));
+        // Trên máy 2GB/A9 (iPhone 6s): hạ tỉ lệ ảnh chụp từ xa xuống 0.50x để giảm >55% bộ nhớ đệm IOSurface/CoreGraphics và tránh BIF0 page fault
+        CGFloat capScale = g_isLegacyLowRamDevice ? 0.50f : 0.75f;
+        CGSize targetSize = CGSizeMake(floorf(w * capScale), floorf(h * capScale));
         UIGraphicsBeginImageContextWithOptions(targetSize, NO, 1.0f);
         [win drawViewHierarchyInRect:CGRectMake(0, 0, targetSize.width, targetSize.height) afterScreenUpdates:NO];
 
@@ -14761,13 +14789,23 @@ static NSData *captureScreenNow() {
 
 static NSData *getLatestScreenshotJpeg() {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    bool wasZero3d = g_a9Zero3dGpuActive;
+    g_lastRemoteScreenReqTime = now;
+    g_forceWake3dCameraNow = true;
+
+    double minCacheTtl = g_isLegacyLowRamDevice ? 1.50 : 0.25;
     pthread_mutex_lock(&s_screenshotLock);
-    if (s_lastScreenshotJpeg && (now - s_lastScreenshotTimestamp < 0.25)) {
+    if (s_lastScreenshotJpeg && (now - s_lastScreenshotTimestamp < minCacheTtl)) {
         NSData *cached = s_lastScreenshotJpeg;
         pthread_mutex_unlock(&s_screenshotLock);
         return cached;
     }
     pthread_mutex_unlock(&s_screenshotLock);
+
+    // Nếu vừa đánh thức Camera 3D trên máy 2GB/A9 từ luồng HTTP nền -> chờ 1 khung hình (110ms) để Unity vẽ lại cảnh 3D sạch sẽ
+    if (wasZero3d && ![NSThread isMainThread]) {
+        usleep(110000);
+    }
 
     __block NSData *captured = nil;
     if ([NSThread isMainThread]) {
@@ -14781,7 +14819,7 @@ static NSData *getLatestScreenshotJpeg() {
     pthread_mutex_lock(&s_screenshotLock);
     if (captured) {
         s_lastScreenshotJpeg = captured;
-        s_lastScreenshotTimestamp = now;
+        s_lastScreenshotTimestamp = [NSDate timeIntervalSinceReferenceDate];
     }
     NSData *res = s_lastScreenshotJpeg;
     pthread_mutex_unlock(&s_screenshotLock);
@@ -14829,14 +14867,53 @@ static void ensureHidDigitizerReady() {
 }
 
 static uint32_t s_touchInjectGen = 0;
+static UITouch *s_activeSynthTouch = nil;
+static __weak UIView *s_activeSynthView = nil;
+static uint32_t s_activeSynthSeq = 0;
+static volatile NSTimeInterval s_synthTouchBusyUntil = 0;
+
+// Giải phóng ngay lập tức mọi UITouch giả lập đang dở dang (chống kẹt UITouchPhaseBegan vĩnh viễn trong UnityView làm liệt cảm ứng tay!)
+static void cancelActiveSyntheticTouchOnMain(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            cancelActiveSyntheticTouchOnMain();
+        });
+        return;
+    }
+    s_activeSynthSeq++;
+    if (s_activeSynthTouch) {
+        UITouch *t = s_activeSynthTouch;
+        UIView *v = s_activeSynthView;
+        s_activeSynthTouch = nil;
+        s_activeSynthView = nil;
+        @try {
+            [t setValue:@([NSProcessInfo processInfo].systemUptime) forKey:@"timestamp"];
+            [t setValue:@(UITouchPhaseCancelled) forKey:@"phase"];
+            if (v && [v respondsToSelector:@selector(touchesCancelled:withEvent:)]) {
+                [v touchesCancelled:[NSSet setWithObject:t] withEvent:nil];
+            } else if (v && [v respondsToSelector:@selector(touchesEnded:withEvent:)]) {
+                [t setValue:@(UITouchPhaseEnded) forKey:@"phase"];
+                [v touchesEnded:[NSSet setWithObject:t] withEvent:nil];
+            }
+        } @catch (id ex) {}
+    }
+    s_synthTouchBusyUntil = 0;
+    s_isInjectingTouch = false;
+}
 
 static void armInjectedTouchGuard(double durationSec) {
     s_isInjectingTouch = true;
     uint32_t gen = ++s_touchInjectGen;
+    NSTimeInterval nowT = [NSDate timeIntervalSinceReferenceDate];
+    s_synthTouchBusyUntil = nowT + MAX(0.18, durationSec + 0.12);
     double clearAfter = MAX(0.30, durationSec + 0.45);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(clearAfter * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (s_touchInjectGen == gen) {
-            s_isInjectingTouch = false;
+            if (s_activeSynthTouch) {
+                cancelActiveSyntheticTouchOnMain();
+            } else {
+                s_isInjectingTouch = false;
+            }
         }
     });
 }
@@ -14845,6 +14922,11 @@ static void injectHumanTouch(float u, float v, NSString *action, bool allowWakeB
     if (u < 0.0f) u = 0.0f; if (u > 1.0f) u = 1.0f;
     if (v < 0.0f) v = 0.0f; if (v > 1.0f) v = 1.0f;
 
+    // Tránh chồng lấp cử chỉ giả lập khi cử chỉ cũ chưa kết thúc (trừ khi là lệnh điều khiển từ xa chủ động)
+    if (!allowWakeBatterySaver && (s_activeSynthTouch != nil || [NSDate timeIntervalSinceReferenceDate] < s_synthTouchBusyUntil)) {
+        return;
+    }
+
     ROLHumanPersona persona = getHumanPersona([ROLSettings shared]);
     double holdDur = (double)persona.tapHoldBaseSec * rolHumanRand(0.75, 1.38);
     if (holdDur < 0.042) holdDur = 0.042;
@@ -14852,14 +14934,22 @@ static void injectHumanTouch(float u, float v, NSString *action, bool allowWakeB
     armInjectedTouchGuard(holdDur);
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (allowWakeBatterySaver && BatterySaver_Exit && BatterySaver_get_Active && BatterySaver_get_Active()) {
-            BatterySaver_Exit();
-            setScreenDimmed(false);
-            ROL_Log(@"[ROLRemote] ⚡ Đã đánh thức màn hình khỏi Tiết Kiệm Pin để thực hiện thao tác Remote!");
-        } else if (!allowWakeBatterySaver && (BatterySaver_get_Active && BatterySaver_get_Active())) {
-            // Chỉ bỏ qua khi game đang bật lớp phủ BatterySaver gốc; khi chỉ giảm độ sáng (s_multiPointBrightnessDimmed)
-            // vẫn phát touch giả lập an toàn (hook_UIWindow_sendEvent bỏ qua khi s_isInjectingTouch=true nên không làm sáng màn hình).
+        if (allowWakeBatterySaver) {
+            g_forceWake3dCameraNow = true;
+            if (BatterySaver_Exit && BatterySaver_get_Active && BatterySaver_get_Active()) {
+                BatterySaver_Exit();
+                setScreenDimmed(false);
+                ROL_Log(@"[ROLRemote] ⚡ Đã đánh thức màn hình khỏi Tiết Kiệm Pin để thực hiện thao tác Remote!");
+            }
+        } else if ((BatterySaver_get_Active && BatterySaver_get_Active()) || g_a9Zero3dGpuActive) {
+            s_synthTouchBusyUntil = 0;
+            s_isInjectingTouch = false;
             return;
+        }
+
+        if (s_activeSynthTouch) {
+            cancelActiveSyntheticTouchOnMain();
+            s_isInjectingTouch = true;
         }
 
         UIWindow *win = [UIApplication sharedApplication].keyWindow;
@@ -14876,8 +14966,6 @@ static void injectHumanTouch(float u, float v, NSString *action, bool allowWakeB
         float liftDriftY = (float)rolHumanRand(-persona.tremorAmpPt, persona.tremorAmpPt);
         CGPoint endPt = CGPointMake(fminf(w - 1.0f, fmaxf(1.0f, (float)pt.x + liftDriftX)),
                                     fminf(h - 1.0f, fmaxf(1.0f, (float)pt.y + liftDriftY)));
-        float endU = (float)endPt.x / w;
-        float endV = (float)endPt.y / h;
 
         UIView *hitView = [win hitTest:pt withEvent:nil];
         if (!hitView) hitView = win;
@@ -14902,6 +14990,7 @@ static void injectHumanTouch(float u, float v, NSString *action, bool allowWakeB
         }
 
         @try {
+            uint32_t mySeq = ++s_activeSynthSeq;
             UITouch *touch = [[UITouch alloc] init];
             [touch setValue:[NSValue valueWithCGPoint:pt] forKey:@"locationInWindow"];
             [touch setValue:[NSValue valueWithCGPoint:pt] forKey:@"previousLocationInWindow"];
@@ -14911,6 +15000,8 @@ static void injectHumanTouch(float u, float v, NSString *action, bool allowWakeB
             [touch setValue:@([NSProcessInfo processInfo].systemUptime) forKey:@"timestamp"];
 
             NSSet *touches = [NSSet setWithObject:touch];
+            s_activeSynthTouch = touch;
+            s_activeSynthView = hitView;
 
             [touch setValue:@(UITouchPhaseBegan) forKey:@"phase"];
             if ([hitView respondsToSelector:@selector(touchesBegan:withEvent:)]) {
@@ -14918,35 +15009,23 @@ static void injectHumanTouch(float u, float v, NSString *action, bool allowWakeB
             }
 
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(holdDur * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [touch setValue:[NSValue valueWithCGPoint:endPt] forKey:@"locationInWindow"];
-                [touch setValue:[NSValue valueWithCGPoint:pt] forKey:@"previousLocationInWindow"];
-                [touch setValue:@(UITouchPhaseEnded) forKey:@"phase"];
-                [touch setValue:@([NSProcessInfo processInfo].systemUptime) forKey:@"timestamp"];
-                if ([hitView respondsToSelector:@selector(touchesEnded:withEvent:)]) {
-                    [hitView touchesEnded:touches withEvent:nil];
-                }
+                if (s_activeSynthSeq != mySeq || s_activeSynthTouch != touch) return;
+                s_activeSynthTouch = nil;
+                s_activeSynthView = nil;
+                @try {
+                    [touch setValue:[NSValue valueWithCGPoint:endPt] forKey:@"locationInWindow"];
+                    [touch setValue:[NSValue valueWithCGPoint:pt] forKey:@"previousLocationInWindow"];
+                    [touch setValue:@(UITouchPhaseEnded) forKey:@"phase"];
+                    [touch setValue:@([NSProcessInfo processInfo].systemUptime) forKey:@"timestamp"];
+                    if ([hitView respondsToSelector:@selector(touchesEnded:withEvent:)]) {
+                        [hitView touchesEnded:touches withEvent:nil];
+                    }
+                } @catch (id exEnd) {}
             });
         } @catch (id ex) {
+            s_activeSynthTouch = nil;
+            s_activeSynthView = nil;
             ROL_Log(@"[ROLRemote] ⚠️ Lỗi UIKit Touch: %@", ex);
-        }
-
-        ensureHidDigitizerReady();
-        if (s_hidClient && s_fnCreateDigitizer && s_fnDispatchEvent) {
-            uint64_t nowTime = mach_absolute_time();
-            float downPressure = fminf(0.95f, fmaxf(0.30f, persona.thumbPressureBase + (float)rolHumanRand(-0.14, 0.16)));
-            IOHIDEventRef evDown = s_fnCreateDigitizer(kCFAllocatorDefault, nowTime, 1, 1, 0x03, u, v, 0, downPressure, 0, true, true, 0);
-            if (evDown) {
-                s_fnDispatchEvent(s_hidClient, evDown);
-                CFRelease(evDown);
-            }
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(holdDur * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                uint64_t upTime = mach_absolute_time();
-                IOHIDEventRef evUp = s_fnCreateDigitizer(kCFAllocatorDefault, upTime, 1, 1, 0x03, endU, endV, 0, 0.0f, 0, false, false, 0);
-                if (evUp) {
-                    s_fnDispatchEvent(s_hidClient, evUp);
-                    CFRelease(evUp);
-                }
-            });
         }
     });
 }
@@ -14957,15 +15036,29 @@ static void injectHumanSwipe(float u1, float v1, float u2, float v2, NSString *t
     if (u2 < 0.0f) u2 = 0.0f; if (u2 > 1.0f) u2 = 1.0f;
     if (v2 < 0.0f) v2 = 0.0f; if (v2 > 1.0f) v2 = 1.0f;
 
+    if (!allowWakeBatterySaver && (s_activeSynthTouch != nil || [NSDate timeIntervalSinceReferenceDate] < s_synthTouchBusyUntil)) {
+        return;
+    }
+
     ROLHumanPersona persona = getHumanPersona([ROLSettings shared]);
     armInjectedTouchGuard(0.65);
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (allowWakeBatterySaver && BatterySaver_Exit && BatterySaver_get_Active && BatterySaver_get_Active()) {
-            BatterySaver_Exit();
-            setScreenDimmed(false);
-        } else if (!allowWakeBatterySaver && (BatterySaver_get_Active && BatterySaver_get_Active())) {
+        if (allowWakeBatterySaver) {
+            g_forceWake3dCameraNow = true;
+            if (BatterySaver_Exit && BatterySaver_get_Active && BatterySaver_get_Active()) {
+                BatterySaver_Exit();
+                setScreenDimmed(false);
+            }
+        } else if ((BatterySaver_get_Active && BatterySaver_get_Active()) || g_a9Zero3dGpuActive) {
+            s_synthTouchBusyUntil = 0;
+            s_isInjectingTouch = false;
             return;
+        }
+
+        if (s_activeSynthTouch) {
+            cancelActiveSyntheticTouchOnMain();
+            s_isInjectingTouch = true;
         }
 
         UIWindow *win = [UIApplication sharedApplication].keyWindow;
@@ -14982,6 +15075,7 @@ static void injectHumanSwipe(float u1, float v1, float u2, float v2, NSString *t
         float dy = (float)(p2.y - p0.y);
         float distPt = hypotf(dx, dy);
         if (distPt < 4.0f) {
+            s_synthTouchBusyUntil = 0;
             injectHumanTouch(u1, v1, tag ?: @"short_tap", allowWakeBatterySaver);
             return;
         }
@@ -14996,7 +15090,7 @@ static void injectHumanSwipe(float u1, float v1, float u2, float v2, NSString *t
 
         int steps = (int)lroundf(distPt / 16.0f) + (int)arc4random_uniform(3);
         if (steps < 5) steps = 5;
-        if (steps > 13) steps = 13;
+        if (steps > (g_isLegacyLowRamDevice ? 7 : 13)) steps = (g_isLegacyLowRamDevice ? 7 : 13);
 
         double totalDur = (double)distPt / ((double)persona.swipeSpeedPtPerSec * rolHumanRand(0.80, 1.25));
         if (totalDur < 0.11) totalDur = 0.11;
@@ -15011,7 +15105,6 @@ static void injectHumanSwipe(float u1, float v1, float u2, float v2, NSString *t
 
         for (int i = 1; i <= steps; i++) {
             float uRaw = (float)i / (float)steps;
-            // Đường cong S-curve mượt (nhanh dần giữa đoạn, hãm nhẹ cuối ngón tay)
             float t = uRaw * uRaw * (3.0f - 2.0f * uRaw);
             float oneMinusT = 1.0f - t;
             float bx = oneMinusT * oneMinusT * (float)p0.x + 2.0f * oneMinusT * t * (float)pc.x + t * t * (float)p2.x;
@@ -15046,6 +15139,7 @@ static void injectHumanSwipe(float u1, float v1, float u2, float v2, NSString *t
         }
 
         @try {
+            uint32_t mySeq = ++s_activeSynthSeq;
             UITouch *touch = [[UITouch alloc] init];
             [touch setValue:[NSValue valueWithCGPoint:p0] forKey:@"locationInWindow"];
             [touch setValue:[NSValue valueWithCGPoint:p0] forKey:@"previousLocationInWindow"];
@@ -15055,17 +15149,12 @@ static void injectHumanSwipe(float u1, float v1, float u2, float v2, NSString *t
             [touch setValue:@([NSProcessInfo processInfo].systemUptime) forKey:@"timestamp"];
 
             NSSet *touches = [NSSet setWithObject:touch];
+            s_activeSynthTouch = touch;
+            s_activeSynthView = hitView;
 
             [touch setValue:@(UITouchPhaseBegan) forKey:@"phase"];
             if ([hitView respondsToSelector:@selector(touchesBegan:withEvent:)]) {
                 [hitView touchesBegan:touches withEvent:nil];
-            }
-
-            ensureHidDigitizerReady();
-            float basePressure = fminf(0.86f, fmaxf(0.32f, persona.thumbPressureBase * 0.88f + (float)rolHumanRand(-0.10, 0.10)));
-            if (s_hidClient && s_fnCreateDigitizer && s_fnDispatchEvent) {
-                IOHIDEventRef e0 = s_fnCreateDigitizer(kCFAllocatorDefault, mach_absolute_time(), 1, 1, 0x03, u1, v1, 0, basePressure, 0, true, true, 0);
-                if (e0) { s_fnDispatchEvent(s_hidClient, e0); CFRelease(e0); }
             }
 
             for (int i = 1; i <= steps; i++) {
@@ -15073,11 +15162,13 @@ static void injectHumanSwipe(float u1, float v1, float u2, float v2, NSString *t
                 CGPoint curPt = pts[(NSUInteger)i].CGPointValue;
                 CGPoint prevPt = pts[(NSUInteger)(i - 1)].CGPointValue;
                 bool isEnd = (i == steps);
-                float curU = (float)curPt.x / w;
-                float curV = (float)curPt.y / h;
-                float stepPressure = isEnd ? 0.0f : (basePressure + 0.22f * sinf(((float)i / (float)steps) * (float)M_PI));
 
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    if (s_activeSynthSeq != mySeq || s_activeSynthTouch != touch) return;
+                    if (isEnd) {
+                        s_activeSynthTouch = nil;
+                        s_activeSynthView = nil;
+                    }
                     @try {
                         [touch setValue:[NSValue valueWithCGPoint:curPt] forKey:@"locationInWindow"];
                         [touch setValue:[NSValue valueWithCGPoint:prevPt] forKey:@"previousLocationInWindow"];
@@ -15092,16 +15183,16 @@ static void injectHumanSwipe(float u1, float v1, float u2, float v2, NSString *t
                                 [hitView touchesMoved:touches withEvent:nil];
                             }
                         }
-                    } @catch (id ex2) {}
-
-                    if (s_hidClient && s_fnCreateDigitizer && s_fnDispatchEvent) {
-                        uint32_t mask = isEnd ? 0x03 : 0x04;
-                        IOHIDEventRef ev = s_fnCreateDigitizer(kCFAllocatorDefault, mach_absolute_time(), 1, 1, mask, curU, curV, 0, stepPressure, 0, !isEnd, !isEnd, 0);
-                        if (ev) { s_fnDispatchEvent(s_hidClient, ev); CFRelease(ev); }
+                    } @catch (id ex2) {
+                        s_activeSynthTouch = nil;
+                        s_activeSynthView = nil;
                     }
                 });
             }
-        } @catch (id ex) {}
+        } @catch (id ex) {
+            s_activeSynthTouch = nil;
+            s_activeSynthView = nil;
+        }
     });
 }
 
@@ -15122,7 +15213,8 @@ static void injectRemoteSwipe(float u1, float v1, float u2, float v2) {
 //   4 = target-switch / focus tap (khi khóa mục tiêu quái mới)
 static void emitCorrelatedHumanInput(int actionKind, float dirX, float dirY) {
     if (isUserManuallyInteracting()) return;
-    if (BatterySaver_get_Active && BatterySaver_get_Active()) return;
+    if ((BatterySaver_get_Active && BatterySaver_get_Active()) || g_a9Zero3dGpuActive) return;
+    if (s_activeSynthTouch != nil || [NSDate timeIntervalSinceReferenceDate] < s_synthTouchBusyUntil + 0.08) return;
 
     ROLSettings *cfg = [ROLSettings shared];
     if (!cfg || !cfg.isBotRunning) return;
@@ -22368,6 +22460,9 @@ static void rolReleaseAllBotLocksForManualPlay(void *bootstrap) {
     if (BatterySaver_Exit) {
         @try { BatterySaver_Exit(); } @catch (id ex) {}
     }
+    cancelActiveSyntheticTouchOnMain();
+    g_forceWake3dCameraNow = true;
+    updateA9Zero3dGpuShield(true);
     setScreenDimmed(false);
     applyUltraSmoothEngineAndClearRam(false, false);
     if (UnityApplication_set_targetFrameRate) {
@@ -27880,6 +27975,18 @@ static void hook_UIWindow_sendEvent(UIWindow *self, SEL _cmd, UIEvent *event) {
             uintptr_t ptr = (uintptr_t)t;
             bool onOverlay = isTouchOnTweakOrAlertUI(self, t);
 
+            if (t.phase == UITouchPhaseBegan) {
+                if (s_activeSynthTouch) {
+                    cancelActiveSyntheticTouchOnMain();
+                }
+                g_forceWake3dCameraNow = true;
+                if (s_multiPointBrightnessDimmed || s_partyBrightnessReduced || [UIScreen mainScreen].brightness < 0.05f) {
+                    s_multiPointBrightnessDimmed = false;
+                    s_partyBrightnessReduced = false;
+                    setScreenDimmed(false);
+                }
+            }
+
             if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
                 bool wasGameTouch = hasTrackedActiveGameTouchPtr(ptr);
                 removeActiveGameTouchPtr(ptr);
@@ -31387,6 +31494,95 @@ static void hook_GameBootstrap_OnGUI(void *self) {
     }
 }
 
+// ==============================================================================
+// KHIÊN BẢO VỆ ZERO-3D-GPU CHO MÁY 2GB RAM / APPLE A9 (iPhone 6s / SE1 / iPhone 7)
+// - Nguyên lý: Khi máy 2GB đang chạy Auto rảnh tay (màn hình đã giảm sáng 0% hoặc cạn RAM < 95MB)
+//   và người dùng không chạm màn hình / không mở bảng cấu hình / không xem /screen trực tiếp:
+//   Giữ nguyên Camera.main.enabled = true (không gây lỗi NullReferenceException C#) nhưng chuyển
+//   cullingMask = 0 + clearFlags = SolidColor(2) + 12 FPS.
+//   -> PowerVR GT7600 3D Tile Accelerator (guilty_dm=1) giảm tải về ~0%, triệt tiêu hoàn toàn lỗi
+//      Metal BIF0 page fault (bug_type 284) kể cả khi DK quẩy Cyclone giữa bãi đông ở Devias!
+//   -> Vòng lặp Update() / di chuyển đa điểm / né quái / bơm máu / nhặt đồ vẫn chạy 100% tốc độ CPU!
+//   -> Ngay khoảnh khắc người chơi chạm màn hình, tạm dừng Auto hoặc mở Live Screen, khôi phục tức thì!
+// ==============================================================================
+static void updateA9Zero3dGpuShield(bool forceRestoreNow) {
+    if (!g_isLegacyLowRamDevice) return;
+    if (!UnityCamera_get_main || !UnityCamera_set_cullingMask) return;
+
+    ROLSettings *cfg = [ROLSettings shared];
+    NSTimeInterval nowRef = [NSDate timeIntervalSinceReferenceDate];
+    double nowMono = CACurrentMediaTime();
+
+    bool panelVisible = (g_floatingBall && g_floatingBall.panel && !g_floatingBall.panel.hidden && g_floatingBall.panel.alpha > 0.05f);
+    bool userRecentlyTouched = (s_activeGameTouchCount > 0) ||
+                               (s_lastRealUserTouchTime > 0 && (nowRef - s_lastRealUserTouchTime < 15.0)) ||
+                               (s_lastUserManualInteractionTime > 0 && (nowRef - s_lastUserManualInteractionTime < 15.0));
+    bool remoteViewing = (g_lastRemoteScreenReqTime > 0 && (nowRef - g_lastRemoteScreenReqTime < 15.0));
+    bool lowRamEmergency = (nowMono < g_lowRamShieldUntilMono);
+    bool unattendedDimFarming = (s_multiPointBrightnessDimmed || s_partyBrightnessReduced ||
+                                 (g_botState == ROLBotStateFarming && s_farmingStartTime > 0 && (nowRef - s_farmingStartTime >= 20.0)));
+
+    if (g_forceWake3dCameraNow) {
+        g_forceWake3dCameraNow = false;
+        forceRestoreNow = true;
+    }
+
+    bool shouldShield = (!forceRestoreNow) &&
+                        s_inGameWorldActive &&
+                        cfg && cfg.isBotRunning &&
+                        !panelVisible &&
+                        !userRecentlyTouched &&
+                        !remoteViewing &&
+                        (unattendedDimFarming || lowRamEmergency);
+
+    @try {
+        void *mainCam = UnityCamera_get_main();
+        if (!mainCam || (uintptr_t)mainCam < 0x100000000) return;
+
+        if (shouldShield) {
+            int curMask = UnityCamera_get_cullingMask ? UnityCamera_get_cullingMask(mainCam) : -1;
+            if (!g_a9Zero3dGpuActive || mainCam != s_a9SavedCamPtr || curMask != 0) {
+                if (curMask != 0) {
+                    s_a9SavedCullingMask = curMask;
+                    if (UnityCamera_get_clearFlags) {
+                        int cf = UnityCamera_get_clearFlags(mainCam);
+                        if (cf >= 1 && cf <= 4) s_a9SavedClearFlags = cf;
+                    }
+                } else if (s_a9SavedCullingMask == 0) {
+                    s_a9SavedCullingMask = -1;
+                }
+                s_a9SavedCamPtr = mainCam;
+                UnityCamera_set_cullingMask(mainCam, 0);
+                if (UnityCamera_set_clearFlags) {
+                    UnityCamera_set_clearFlags(mainCam, 2); // CameraClearFlags.SolidColor
+                }
+                bool wasActive = g_a9Zero3dGpuActive;
+                g_a9Zero3dGpuActive = true;
+                if (UnityApplication_set_targetFrameRate && !(BatterySaver_get_Active && BatterySaver_get_Active())) {
+                    UnityApplication_set_targetFrameRate(12);
+                }
+                if (!wasActive) {
+                    ROL_Log(@"[ROLAuto GPUShield] 🛡️ Bật khiên Zero-3D-GPU cho máy 2GB/A9 (savedMask=0x%x, lowRam=%d, 12FPS) -> Chặn đứng BIF0 page fault!",
+                            (unsigned int)s_a9SavedCullingMask, (int)lowRamEmergency);
+                }
+            }
+        } else if (g_a9Zero3dGpuActive) {
+            int restoreMask = (s_a9SavedCullingMask != 0) ? s_a9SavedCullingMask : -1;
+            UnityCamera_set_cullingMask(mainCam, restoreMask);
+            if (UnityCamera_set_clearFlags && s_a9SavedClearFlags >= 1 && s_a9SavedClearFlags <= 4) {
+                UnityCamera_set_clearFlags(mainCam, s_a9SavedClearFlags);
+            }
+            g_a9Zero3dGpuActive = false;
+            int wakeFps = (!cfg || !cfg.isBotRunning) ? 60 : 16;
+            if (UnityApplication_set_targetFrameRate && !(BatterySaver_get_Active && BatterySaver_get_Active())) {
+                UnityApplication_set_targetFrameRate(wakeFps);
+            }
+            ROL_Log(@"[ROLAuto GPUShield] 💡 Đã khôi phục Camera 3D đầy đủ (mask=0x%x, fps=%d)!",
+                    (unsigned int)restoreMask, wakeFps);
+        }
+    } @catch (id ex) {}
+}
+
 static void hook_GameBootstrap_Update(void *self) {
     if (!self || shouldSuppressStaleBootstrap(self)) {
         return;
@@ -31397,6 +31593,7 @@ static void hook_GameBootstrap_Update(void *self) {
     
     g_unityFrameHeartbeatCounter++;
     g_unityLastFrameMono = CACurrentMediaTime();
+    updateA9Zero3dGpuShield(false);
 
     // Re-check sau orig_GameBootstrap_Update phòng trường hợp trong frame này vừa gọi Logout/BackToServerList!
     if (shouldSuppressStaleBootstrap(self)) {
@@ -31443,9 +31640,18 @@ static void hook_GameBootstrap_Update(void *self) {
         NSString *hb = [NSString stringWithFormat:@"%ld\n", (long)[[NSDate date] timeIntervalSince1970]];
         NSString *hbPath = getPersistentHeartbeatPath();
         NSString *docsDir = getContainerDocumentsPath();
-        // Toàn bộ ghi/xóa file định kỳ 5s chạy trên hàng đợi I/O nền -> không còn khựng khung hình mỗi 5s trên máy yếu
+        double uiLagSec = (g_mainThreadLastPongGlobalMono > 0.0) ? (CACurrentMediaTime() - g_mainThreadLastPongGlobalMono) : 0.0;
+        bool uiMainResponsive = (uiLagSec < 25.0);
+        // Toàn bộ ghi/xóa file định kỳ 5s chạy trên hàng đợi I/O nền -> không còn khựng khung hình mỗi 5s trên máy yếu.
+        // ĐẶC BIỆT: Chỉ cập nhật rol_heartbeat khi CẢ Unity Update LẪN UIKit Main Thread đều phản hồi mượt (<25s)!
         dispatch_async(ROL_GetSignalIoQueue(), ^{
-            [hb writeToFile:hbPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            if (uiMainResponsive) {
+                [hb writeToFile:hbPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                [hb writeToFile:@"/var/mobile/Library/Preferences/rol_heartbeat" atomically:NO encoding:NSUTF8StringEncoding error:nil];
+                chmod("/var/mobile/Library/Preferences/rol_heartbeat", 0666);
+                [hb writeToFile:@"/private/var/tmp/rol_heartbeat" atomically:NO encoding:NSUTF8StringEncoding error:nil];
+                chmod("/private/var/tmp/rol_heartbeat", 0666);
+            }
             unlink([[docsDir stringByAppendingPathComponent:@"rol_login_fail"] UTF8String]);
             unlink("/private/var/tmp/rol_login_fail");
             // Chỉ ghi lại bộ đếm khi khác "0" (tránh ghi flash vô ích mỗi 5s)
@@ -40348,6 +40554,14 @@ static BOOL setup_game_hooks() {
                 if (mMsaa && *(void **)mMsaa) UnityCamera_set_allowMSAA = (void (*)(void *, bool))(*(void **)mMsaa);
                 const MethodInfo *mOcc = p_il2cpp_class_get_method_from_name(camCls, "set_useOcclusionCulling", 1);
                 if (mOcc && *(void **)mOcc) UnityCamera_set_useOcclusionCulling = (void (*)(void *, bool))(*(void **)mOcc);
+                const MethodInfo *mGetMask = p_il2cpp_class_get_method_from_name(camCls, "get_cullingMask", 0);
+                if (mGetMask && *(void **)mGetMask) UnityCamera_get_cullingMask = (int (*)(void *))(*(void **)mGetMask);
+                const MethodInfo *mSetMask = p_il2cpp_class_get_method_from_name(camCls, "set_cullingMask", 1);
+                if (mSetMask && *(void **)mSetMask) UnityCamera_set_cullingMask = (void (*)(void *, int))(*(void **)mSetMask);
+                const MethodInfo *mGetCf = p_il2cpp_class_get_method_from_name(camCls, "get_clearFlags", 0);
+                if (mGetCf && *(void **)mGetCf) UnityCamera_get_clearFlags = (int (*)(void *))(*(void **)mGetCf);
+                const MethodInfo *mSetCf = p_il2cpp_class_get_method_from_name(camCls, "set_clearFlags", 1);
+                if (mSetCf && *(void **)mSetCf) UnityCamera_set_clearFlags = (void (*)(void *, int))(*(void **)mSetCf);
             }
             Il2CppClass *qualCls = p_il2cpp_class_from_name(img, "UnityEngine", "QualitySettings");
             if (qualCls) {
@@ -42213,42 +42427,90 @@ static BOOL setup_game_hooks() {
     ROL_Log(@"[ROLAuto HW] Real RAM = %llu MB (legacy2GB=%d)",
             g_realPhysicalMemoryBytes / (1024ULL * 1024ULL), (int)g_isLegacyLowRamDevice);
 
-    // === WATCHDOG CHỐNG TREO CỨNG MAIN THREAD / METAL GPU (IN-PROCESS) ===
-    // Chạy trên GCD background queue độc lập:
-    // 1) Kiểm tra Unity Update() (g_unityLastFrameMono)
-    // 2) Ping UIKit main_queue mỗi nhịp (s_mainThreadLastPongMono) — nếu treo UIKit/MainThread > 45s -> tự _exit(1) để Watchdog mở lại ngay!
+    // === WATCHDOG CHỐNG TREO CỨNG MAIN THREAD / METAL GPU & BẢO VỆ CẠN RAM TRƯỚC NGƯỠNG JETSAM (IN-PROCESS) ===
+    // Chạy trên GCD background queue độc lập mỗi 8s:
+    // 1) Ping UIKit main_queue ở MỌI pha (cả Login, Loading lẫn In-Game) -> nếu UIKit/CAMetalLayer đơ >= 35s, tự thoát sạch ngay!
+    // 2) Kiểm tra Unity Update() (g_unityLastFrameMono) khi đã vào thế giới game.
+    // 3) Đo bộ nhớ trống thực tế của tiến trình (os_proc_available_memory):
+    //    - Trên máy 2GB/A9: còn < 95 MB -> kích hoạt Khiên Zero-3D-GPU + gọi rol_sysproxy dọn daemon rác.
+    //    - Còn < 35 MB kéo dài 3 nhịp liên tiếp (24s) -> chủ động thoát an toàn TRƯỚC KHI XNU Compressor đơ cứng SpringBoard!
+    typedef size_t (*os_proc_available_memory_fn)(void);
+    static os_proc_available_memory_fn s_fnAvailMem = NULL;
+    s_fnAvailMem = (os_proc_available_memory_fn)dlsym(RTLD_DEFAULT, "os_proc_available_memory");
+
     static volatile double s_mainThreadLastPongMono = 0;
     static volatile double s_mainThreadPingDispatchedAt = 0;
+    static int s_criticalLowMemStreak = 0;
+    static double s_lastBgRamPurgeReqMono = 0;
     dispatch_source_t freezeWatchSrc = dispatch_source_create(
         DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
         dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0)
     );
     if (freezeWatchSrc) {
         dispatch_source_set_timer(freezeWatchSrc,
-            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC)),
-            (uint64_t)(10 * NSEC_PER_SEC), (uint64_t)(2 * NSEC_PER_SEC));
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(16 * NSEC_PER_SEC)),
+            (uint64_t)(8 * NSEC_PER_SEC), (uint64_t)(1 * NSEC_PER_SEC));
         dispatch_source_set_event_handler(freezeWatchSrc, ^{
-            if (!s_inGameWorldActive) {
-                s_mainThreadLastPongMono = 0;
-                s_mainThreadPingDispatchedAt = 0;
-                return;
-            }
             double nowMono = CACurrentMediaTime();
             if (s_mainThreadPingDispatchedAt <= 0.0) {
                 s_mainThreadPingDispatchedAt = nowMono;
                 s_mainThreadLastPongMono = nowMono;
+                g_mainThreadLastPongGlobalMono = nowMono;
             }
             dispatch_async(dispatch_get_main_queue(), ^{
-                s_mainThreadLastPongMono = CACurrentMediaTime();
+                double tPong = CACurrentMediaTime();
+                s_mainThreadLastPongMono = tPong;
+                g_mainThreadLastPongGlobalMono = tPong;
             });
 
+            // Giám sát dung lượng RAM còn trống trước ngưỡng Jetsam (os_proc_available_memory)
+            if (s_fnAvailMem) {
+                size_t availBytes = s_fnAvailMem();
+                size_t availMB = availBytes / (1024ULL * 1024ULL);
+                if (g_isLegacyLowRamDevice && availBytes > 0) {
+                    if (availMB < 95) {
+                        g_lowRamShieldUntilMono = nowMono + 180.0;
+                        [[NSURLCache sharedURLCache] removeAllCachedResponses];
+                        if (nowMono - s_lastBgRamPurgeReqMono >= 240.0) {
+                            s_lastBgRamPurgeReqMono = nowMono;
+                            requestSystemRamPurgeAsync();
+                            ROL_Log(@"[ROLAuto Memory] 🛡️ Máy 2GB còn %zu MB khả dụng (<95MB) -> Bật khiên Zero-3D-GPU & dọn tiến trình nền!", availMB);
+                        }
+                    }
+                    if (availMB < 34) {
+                        s_criticalLowMemStreak++;
+                        if (s_criticalLowMemStreak >= 3) {
+                            ROL_Log(@"[ROLAuto Memory] 🚨 Cạn kiệt RAM sát ngưỡng đơ máy (%zu MB liên tục %d nhịp) -> Thoát sạch để Watchdog nạp mới!",
+                                    availMB, s_criticalLowMemStreak);
+                            writeAutoDimDaemonFlag(NO);
+                            usleep(80000);
+                            _exit(0);
+                        }
+                    } else {
+                        s_criticalLowMemStreak = 0;
+                    }
+                }
+            }
+
+            double uiStalledSec = (s_mainThreadLastPongMono > 0.0) ? (nowMono - s_mainThreadLastPongMono) : 0.0;
+            if (!s_isOAuthActive && uiStalledSec >= 36.0) {
+                ROL_Log(@"[ROLAuto FreezeWatch] 🚨 PHÁT HIỆN ĐƠ UI/METAL MAIN THREAD (ui=%.1fs, inGame=%d) -> Thoát sạch để Watchdog mở lại ngay!",
+                        uiStalledSec, (int)s_inGameWorldActive);
+                writeAutoDimDaemonFlag(NO);
+                usleep(60000);
+                _exit(1);
+            }
+
+            if (!s_inGameWorldActive) return;
             uint64_t ticks = g_unityFrameHeartbeatCounter;
             double lastMono = g_unityLastFrameMono;
             if (ticks < 120 || lastMono <= 0.0) return;
             double stalledSec = nowMono - lastMono;
-            double uiStalledSec = (s_mainThreadLastPongMono > 0.0) ? (nowMono - s_mainThreadLastPongMono) : 0.0;
-            if (stalledSec >= 40.0 || uiStalledSec >= 45.0) {
-                ROL_Log(@"[ROLAuto FreezeWatch] 🚨 PHÁT HIỆN TREO CỨNG THREAD (unity=%.1fs, ui=%.1fs, ticks=%llu) -> Thoát sạch để Watchdog khởi động lại!", stalledSec, uiStalledSec, ticks);
+            if (stalledSec >= 36.0) {
+                ROL_Log(@"[ROLAuto FreezeWatch] 🚨 PHÁT HIỆN ĐƠ UNITY UPDATE (unity=%.1fs, ui=%.1fs, ticks=%llu) -> Thoát sạch để Watchdog khởi động lại!",
+                        stalledSec, uiStalledSec, ticks);
+                writeAutoDimDaemonFlag(NO);
+                usleep(60000);
                 _exit(1);
             }
         });

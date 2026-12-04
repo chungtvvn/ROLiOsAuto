@@ -35,8 +35,14 @@
 
 extern char **environ;
 static const char *kUltraSmoothFlagPath = "/private/var/tmp/rol_ultra_smooth_enabled";
+static const char *kUltraSmoothPrefPath = "/var/mobile/Library/Preferences/rol_ultra_smooth_enabled";
 static const char *kAutoDimFlagPath     = "/private/var/tmp/rol_auto_dim_active";
+static const char *kAutoDimPrefPath     = "/var/mobile/Library/Preferences/rol_auto_dim_active";
 static const char *kClearRamReqPath     = "/private/var/tmp/rol_clear_ram.req";
+static const char *kClearRamPrefPath    = "/var/mobile/Library/Preferences/rol_clear_ram.req";
+static const char *kInGameTmpPath       = "/private/var/tmp/rol_in_game";
+static const char *kInGamePrefPath      = "/var/mobile/Library/Preferences/rol_in_game";
+static volatile int g_activeRelayClients = 0;
 
 static const char *kProxyConfigPath = "/private/var/tmp/rol_proxy_settings.json";
 static const char *kProxyPrefPath   = "/var/mobile/Library/Preferences/rol_proxy_settings.json";
@@ -472,8 +478,15 @@ static void pumpBidirectional(int cfd, int ufd) {
     }
 }
 
+static void *handleClientThreadInner(int cfd);
 static void *handleClientThread(void *arg) {
     int cfd = (int)(intptr_t)arg;
+    handleClientThreadInner(cfd);
+    __sync_fetch_and_sub(&g_activeRelayClients, 1);
+    return NULL;
+}
+
+static void *handleClientThreadInner(int cfd) {
     setSocketTimeouts(cfd, 15);
 
     uint8_t peek = 0;
@@ -680,11 +693,18 @@ static void *relayAcceptLoop(void *arg) {
             if (errno == EINTR) continue;
             break;
         }
+        if (__sync_fetch_and_add(&g_activeRelayClients, 0) >= 48) {
+            close(cfd);
+            continue;
+        }
         pthread_t th;
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&attr, 128 * 1024);
+        __sync_fetch_and_add(&g_activeRelayClients, 1);
         if (pthread_create(&th, &attr, handleClientThread, (void *)(intptr_t)cfd) != 0) {
+            __sync_fetch_and_sub(&g_activeRelayClients, 1);
             close(cfd);
         }
         pthread_attr_destroy(&attr);
@@ -773,12 +793,12 @@ static bool applySystemWifiProxy(bool enable) {
     }
 
     bool modified = false;
+    bool alreadyMatches = false;
     void *currentSet = pCurSet(prefs);
     if (currentSet) {
         CFArrayRef services = pServices(currentSet);
         if (services) {
             CFIndex count = CFArrayGetCount(services);
-            printf("[applySystemWifiProxy] Found %ld services in current set\n", (long)count);
             for (CFIndex i = 0; i < count; i++) {
                 void *svc = (void *)CFArrayGetValueAtIndex(services, i);
                 if (!svc || !pSvcEn(svc)) continue;
@@ -789,13 +809,35 @@ static bool applySystemWifiProxy(bool enable) {
                 bool isWifi = (ifType && CFEqual(ifType, CFSTR("IEEE80211"))) ||
                               (bsdName && CFEqual(bsdName, CFSTR("en0")));
                 if (!isWifi) continue;
-                printf("[applySystemWifiProxy] Found Wi-Fi service index %ld\n", (long)i);
 
                 void *proto = pCopyProto(svc, CFSTR("Proxies"));
                 if (!proto) continue;
 
                 CFDictionaryRef oldCfg = pGetCfg(proto);
-                NSMutableDictionary *newCfg = oldCfg ? [(__bridge NSDictionary *)oldCfg mutableCopy] : [NSMutableDictionary dictionary];
+                NSDictionary *oldDict = (__bridge NSDictionary *)oldCfg;
+                if (enable) {
+                    bool curHttpEn  = [oldDict[@"HTTPEnable"] intValue] == 1;
+                    bool curHttpsEn = [oldDict[@"HTTPSEnable"] intValue] == 1;
+                    bool curSocksEn = [oldDict[@"SOCKSEnable"] intValue] == 0;
+                    bool curHostOk  = [oldDict[@"HTTPProxy"] isEqual:@"127.0.0.1"] && [oldDict[@"HTTPSProxy"] isEqual:@"127.0.0.1"];
+                    bool curPortOk  = [oldDict[@"HTTPPort"] intValue] == kLocalRelayPort && [oldDict[@"HTTPSPort"] intValue] == kLocalRelayPort;
+                    if (curHttpEn && curHttpsEn && curSocksEn && curHostOk && curPortOk) {
+                        alreadyMatches = true;
+                        CFRelease((CFTypeRef)proto);
+                        continue;
+                    }
+                } else {
+                    bool allOff = ([oldDict[@"HTTPEnable"] intValue] == 0) &&
+                                  ([oldDict[@"HTTPSEnable"] intValue] == 0) &&
+                                  ([oldDict[@"SOCKSEnable"] intValue] == 0);
+                    if (allOff) {
+                        alreadyMatches = true;
+                        CFRelease((CFTypeRef)proto);
+                        continue;
+                    }
+                }
+
+                NSMutableDictionary *newCfg = oldDict ? [oldDict mutableCopy] : [NSMutableDictionary dictionary];
 
                 if (enable) {
                     newCfg[@"HTTPEnable"] = @1;
@@ -832,7 +874,7 @@ static bool applySystemWifiProxy(bool enable) {
 
                 if (pSetCfg(proto, (__bridge CFDictionaryRef)newCfg)) {
                     modified = true;
-                    printf("[applySystemWifiProxy] SCNetworkProtocolSetConfiguration succeeded!\n");
+                    printf("[applySystemWifiProxy] SCNetworkProtocolSetConfiguration (enable=%d) succeeded!\n", (int)enable);
                 } else {
                     printf("[applySystemWifiProxy] SCNetworkProtocolSetConfiguration FAILED!\n");
                 }
@@ -843,7 +885,7 @@ static bool applySystemWifiProxy(bool enable) {
         CFRelease((CFTypeRef)currentSet);
     }
 
-    bool ok = false;
+    bool ok = alreadyMatches;
     if (modified) {
         if (pCommit(prefs)) {
             ok = pApply(prefs);
@@ -851,8 +893,6 @@ static bool applySystemWifiProxy(bool enable) {
         } else {
             printf("[applySystemWifiProxy] Commit failed!\n");
         }
-    } else {
-        printf("[applySystemWifiProxy] Not modified!\n");
     }
     pUnlock(prefs);
     CFRelease((CFTypeRef)prefs);
@@ -889,7 +929,11 @@ static NSString *findNewestFileMatching(NSArray<NSString *> *fixedPaths, const c
 
 static bool isGameLoggedInNow(time_t *outSigMtime) {
     time_t sigMtime = 0;
-    NSString *sigPath = findNewestFileMatching(@[ @"/private/var/tmp/rol_in_game" ], "rol_in_game", &sigMtime);
+    NSString *sigPath = findNewestFileMatching(
+        @[ [NSString stringWithUTF8String:kInGamePrefPath], [NSString stringWithUTF8String:kInGameTmpPath] ],
+        "rol_in_game",
+        &sigMtime
+    );
     if (outSigMtime) *outSigMtime = sigMtime;
     if (!sigPath || sigMtime == 0) return false;
     // Nếu file tín hiệu quá cũ (> 45s không được game heartbeat cập nhật), coi như game chưa vào thế giới / đã thoát
@@ -1032,12 +1076,17 @@ static void reconcileNow(bool force) {
 }
 
 static bool isUltraSmoothEnabled() {
-    FILE *f = fopen(kUltraSmoothFlagPath, "r");
-    if (!f) return true; // Mặc định BẬT tối ưu máy mượt mà
-    char buf[16] = {0};
-    fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    return (buf[0] != '0');
+    const char *paths[] = { kUltraSmoothPrefPath, kUltraSmoothFlagPath };
+    for (int i = 0; i < 2; i++) {
+        FILE *f = fopen(paths[i], "r");
+        if (f) {
+            char buf[16] = {0};
+            fread(buf, 1, sizeof(buf) - 1, f);
+            fclose(f);
+            if (buf[0] == '0' || buf[0] == '1') return (buf[0] != '0');
+        }
+    }
+    return true; // Mặc định BẬT tối ưu máy mượt mà
 }
 
 static void runDetachedKill(const char *procName) {
@@ -1061,7 +1110,7 @@ static void runDetachedKill(const char *procName) {
     posix_spawn_file_actions_destroy(&fa);
 }
 
-static void updateMobilePlistKeys(NSString *domainName, NSDictionary *updates) {
+static bool updateMobilePlistKeys(NSString *domainName, NSDictionary *updates) {
     NSString *path = [NSString stringWithFormat:@"/var/mobile/Library/Preferences/%@.plist", domainName];
     NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithContentsOfFile:path] ?: [NSMutableDictionary dictionary];
     bool changed = false;
@@ -1080,33 +1129,54 @@ static void updateMobilePlistKeys(NSString *domainName, NSDictionary *updates) {
             chmod(path.UTF8String, 0600);
         }
     }
+    return changed;
 }
 
 static void clearSystemRamNow() {
-    // Đóng các app & dịch vụ chạy nền không cần thiết để giải phóng RAM tối đa cho RealmofLegends
+    // Đóng các app & dịch vụ chạy nền không cần thiết để giải phóng RAM tối đa cho RealmofLegends (đặc biệt máy 2GB iPhone 6s)
     static const char *kKillList[] = {
         "MobileSafari", "AppStore", "Weather", "Maps", "Mail", "MobileNotes",
         "Reminders", "MobileSMS", "Stocks", "News", "Podcasts", "Music",
         "TV", "Photos", "Camera", "Preferences", "Sileo", "Dopamine",
-        "TrollStore", "TrollInstallerX",
+        "TrollStore", "TrollInstallerX", "Spotlight",
         "weatherd", "healthappd", "healthd", "parsecd", "searchd",
-        "assistantd", "suggestd", "destinationd", "mapspushd",
+        "assistantd", "suggestd", "duetexpertd", "destinationd", "mapspushd",
         "ndoagent", "OTACrashCopier", "wifianalyticsd", "amsengagementd",
         "BlueTool", "BluetoothUIService"
     };
     for (size_t i = 0; i < sizeof(kKillList) / sizeof(kKillList[0]); i++) {
         runDetachedKill(kKillList[i]);
     }
-    // Cắt gọn log tạm nếu phình to > 1MB
-    struct stat lst = {};
-    if (stat("/private/var/tmp/rol_watchdog.log", &lst) == 0 && lst.st_size > 1048576) {
-        truncate("/private/var/tmp/rol_watchdog.log", 0);
+    // Cắt gọn log tạm nếu phình to > 512KB
+    const char *logPaths[] = {
+        "/private/var/tmp/rol_watchdog.log",
+        "/private/var/tmp/rol_sysproxy.log",
+        "/private/var/tmp/rol_sysproxy.err"
+    };
+    for (size_t li = 0; li < 3; li++) {
+        struct stat lst = {};
+        if (stat(logPaths[li], &lst) == 0 && lst.st_size > 524288) {
+            truncate(logPaths[li], 0);
+        }
     }
     NSLog(@"[rol_sysproxy] 🧹 Đã dọn RAM hệ thống (tắt app nền & daemon phụ)!");
 }
 
 static bool isAutoDimActive() {
-    FILE *f = fopen(kAutoDimFlagPath, "r");
+    // Kiểm tra file có mtime mới nhất giữa Preferences và /private/var/tmp
+    struct stat stPref = {}, stTmp = {};
+    bool hasPref = (stat(kAutoDimPrefPath, &stPref) == 0);
+    bool hasTmp  = (stat(kAutoDimFlagPath, &stTmp) == 0);
+    const char *chosen = NULL;
+    if (hasPref && hasTmp) {
+        chosen = (stPref.st_mtime >= stTmp.st_mtime) ? kAutoDimPrefPath : kAutoDimFlagPath;
+    } else if (hasPref) {
+        chosen = kAutoDimPrefPath;
+    } else if (hasTmp) {
+        chosen = kAutoDimFlagPath;
+    }
+    if (!chosen) return false;
+    FILE *f = fopen(chosen, "r");
     if (!f) return false;
     char ch = 0;
     size_t n = fread(&ch, 1, 1, f);
@@ -1114,42 +1184,76 @@ static bool isAutoDimActive() {
     return (n == 1 && ch == '1');
 }
 
-static void applyHardwareBrightnessZeroIfDim() {
-    if (!isAutoDimActive()) return;
+static bool s_hwBacklightDimmedByDaemon = false;
+
+static void syncHardwareBrightnessState(bool inGameNow) {
+    bool wantDim = (inGameNow && isAutoDimActive());
+    if (wantDim == s_hwBacklightDimmedByDaemon) return;
     @try {
-        void *bksHandle = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
-        if (bksHandle) {
-            void (*BKSBright)(float, int) = (void (*)(float, int))dlsym(bksHandle, "BKSDisplayBrightnessSet");
-            if (BKSBright) {
+        static void *bksHandle = NULL;
+        static void (*BKSBright)(float, int) = NULL;
+        if (!bksHandle) {
+            bksHandle = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
+            if (bksHandle) {
+                BKSBright = (void (*)(float, int))dlsym(bksHandle, "BKSDisplayBrightnessSet");
+            }
+        }
+        if (BKSBright) {
+            if (wantDim) {
                 BKSBright(0.0f, 1);
+                s_hwBacklightDimmedByDaemon = true;
+            } else {
+                // Khôi phục đèn nền phần cứng ngay khi người dùng chạm tay / tạm dừng Auto / game văng ra ngoài (tránh màn đen tưởng treo máy!)
+                BKSBright(0.45f, 1);
+                s_hwBacklightDimmedByDaemon = false;
             }
         }
     } @catch (id ex) {}
 }
 
+static void ensureSharedTmpFilesReady() {
+    const char *sharedFiles[] = {
+        kInGameTmpPath,
+        "/private/var/tmp/rol_heartbeat",
+        kAutoDimFlagPath,
+        kUltraSmoothFlagPath
+    };
+    for (size_t i = 0; i < sizeof(sharedFiles) / sizeof(sharedFiles[0]); i++) {
+        int fd = open(sharedFiles[i], O_CREAT | O_RDWR, 0666);
+        if (fd >= 0) close(fd);
+        chmod(sharedFiles[i], 0666);
+    }
+}
+
 static void optimizeDeviceForSmoothGaming(bool purgeRam) {
     if (!isUltraSmoothEnabled()) return;
     @autoreleasepool {
-        // 1. Tắt Bluetooth (Radio OFF)
-        @try {
-            dlopen("/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager", RTLD_LAZY);
-            Class btCls = NSClassFromString(@"BluetoothManager");
-            if (btCls && [btCls respondsToSelector:@selector(sharedInstance)]) {
-                id btMgr = ((id (*)(id, SEL))objc_msgSend)(btCls, @selector(sharedInstance));
-                if (btMgr) {
-                    if ([btMgr respondsToSelector:@selector(setPowered:)]) {
-                        ((void (*)(id, SEL, BOOL))objc_msgSend)(btMgr, @selector(setPowered:), NO);
+        // 1. Tắt Bluetooth (Radio OFF) ĐÚNG 1 LẦN khi khởi động daemon (không spin CFRunLoop lặp lại mỗi 10 phút)
+        static bool s_btDisabledOnce = false;
+        if (!s_btDisabledOnce) {
+            s_btDisabledOnce = true;
+            @try {
+                dlopen("/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager", RTLD_LAZY);
+                Class btCls = NSClassFromString(@"BluetoothManager");
+                if (btCls && [btCls respondsToSelector:@selector(sharedInstance)]) {
+                    id btMgr = ((id (*)(id, SEL))objc_msgSend)(btCls, @selector(sharedInstance));
+                    if (btMgr) {
+                        if ([btMgr respondsToSelector:@selector(setPowered:)]) {
+                            ((void (*)(id, SEL, BOOL))objc_msgSend)(btMgr, @selector(setPowered:), NO);
+                        }
+                        if ([btMgr respondsToSelector:@selector(setEnabled:)]) {
+                            ((void (*)(id, SEL, BOOL))objc_msgSend)(btMgr, @selector(setEnabled:), NO);
+                        }
+                        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.10, false);
                     }
-                    if ([btMgr respondsToSelector:@selector(setEnabled:)]) {
-                        ((void (*)(id, SEL, BOOL))objc_msgSend)(btMgr, @selector(setEnabled:), NO);
-                    }
-                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.15, false);
                 }
-            }
-        } @catch (id ex) {}
+            } @catch (id ex) {}
+        }
 
-        // 2. Tắt hiệu ứng làm tốn RAM & nóng máy + Tắt Auto-Brightness iOS (giữ nguyên âm lượng / Silent mode của người dùng)
-        updateMobilePlistKeys(@"com.apple.Accessibility", @{
+        // 2. Tắt hiệu ứng làm tốn RAM & nóng máy + Tắt Auto-Brightness iOS.
+        // QUAN TRỌNG: CHỈ gọi notify_post KHI giá trị plist thực sự thay đổi (tránh buộc SpringBoard/backboardd/UIKit
+        // dựng lại cây shader tương phản toàn hệ thống mỗi 10 phút gây đơ máy 2GB!)
+        bool accChanged = updateMobilePlistKeys(@"com.apple.Accessibility", @{
             @"ReduceMotionEnabled": @YES,
             @"EnhancedBackgroundContrastEnabled": @YES,
             @"DarkenSystemColors": @YES,
@@ -1158,16 +1262,18 @@ static void optimizeDeviceForSmoothGaming(bool purgeRam) {
         updateMobilePlistKeys(@"com.apple.backboardd", @{
             @"BKEnableALS": @NO
         });
-        notify_post("com.apple.accessibility.reduce.motion.status");
-        notify_post("com.apple.accessibility.enhance.background.contrast.status");
+        if (accChanged) {
+            notify_post("com.apple.accessibility.reduce.motion.status");
+            notify_post("com.apple.accessibility.enhance.background.contrast.status");
+        }
 
-        // 3. Chỉ giảm tối đa độ sáng màn hình phần cứng (0.0f) khi đang tự động đánh (rol_auto_dim_active == 1)
-        applyHardwareBrightnessZeroIfDim();
+        // 3. Đồng bộ đèn nền phần cứng theo đúng trạng thái thực (tự khôi phục 45% khi tắt AutoDim hoặc thoát game)
+        syncHardwareBrightnessState(isGameLoggedInNow(NULL));
 
         if (purgeRam) {
             clearSystemRamNow();
+            NSLog(@"[rol_sysproxy] ❄️ Đã tối ưu & dọn RAM hệ thống (AutoDim=%d)!", s_hwBacklightDimmedByDaemon ? 1 : 0);
         }
-        NSLog(@"[rol_sysproxy] ❄️ Đã tối ưu máy: Bluetooth OFF, Tắt hiệu ứng (giữ nguyên Silent/âm thanh), AutoDim=%d!", isAutoDimActive() ? 1 : 0);
     }
 }
 
@@ -1192,27 +1298,37 @@ int main(int argc, char *argv[]) {
         }
 
         NSLog(@"[rol_sysproxy] Starting daemon...");
+        ensureSharedTmpFilesReady();
         reconcileNow(true);
         optimizeDeviceForSmoothGaming(true);
 
-        time_t lastMtimeTmp = 0, lastMtimePref = 0, lastMtimeContainer = 0, lastMtimeSig = 0, lastMtimeDim = 0;
+        time_t lastMtimeTmp = 0, lastMtimePref = 0, lastMtimeContainer = 0, lastMtimeSig = 0, lastMtimeDim = 0, lastMtimeDimPref = 0;
         bool lastInGameState = isGameLoggedInNow(&lastMtimeSig);
         int tick = 0;
         while (true) {
             @autoreleasepool {
-                struct stat st1 = {}, st2 = {}, stRam = {}, stDim = {};
-                if (stat(kClearRamReqPath, &stRam) == 0) {
+                struct stat st1 = {}, st2 = {}, stRam = {}, stRamPref = {}, stDim = {}, stDimPref = {};
+                if (stat(kClearRamReqPath, &stRam) == 0 || stat(kClearRamPrefPath, &stRamPref) == 0) {
                     unlink(kClearRamReqPath);
+                    unlink(kClearRamPrefPath);
                     optimizeDeviceForSmoothGaming(true);
                 }
+                time_t curSigMtime = 0;
+                bool curInGame = isGameLoggedInNow(&curSigMtime);
+                bool dimChanged = false;
                 if (stat(kAutoDimFlagPath, &stDim) == 0 && stDim.st_mtime != lastMtimeDim) {
                     lastMtimeDim = stDim.st_mtime;
-                    applyHardwareBrightnessZeroIfDim();
+                    dimChanged = true;
+                }
+                if (stat(kAutoDimPrefPath, &stDimPref) == 0 && stDimPref.st_mtime != lastMtimeDimPref) {
+                    lastMtimeDimPref = stDimPref.st_mtime;
+                    dimChanged = true;
+                }
+                if (dimChanged || (curInGame != lastInGameState)) {
+                    syncHardwareBrightnessState(curInGame);
                 }
                 time_t curContainerMtime = 0;
                 findNewestFileMatching(@[], "rol_proxy_settings.json", &curContainerMtime);
-                time_t curSigMtime = 0;
-                bool curInGame = isGameLoggedInNow(&curSigMtime);
                 bool c1 = (stat(kProxyConfigPath, &st1) == 0 && st1.st_mtime != lastMtimeTmp);
                 bool c2 = (stat(kProxyPrefPath, &st2) == 0 && st2.st_mtime != lastMtimePref);
                 bool c3 = (curContainerMtime > 0 && curContainerMtime != lastMtimeContainer);
@@ -1225,7 +1341,7 @@ int main(int argc, char *argv[]) {
                     lastInGameState = curInGame;
                     reconcileNow(false);
                 } else if (++tick % 10 == 0) {
-                    // Refresh LAN IP & status periodically, and re-verify Wi-Fi proxy if iOS DHCP reset SCPreferences
+                    // Refresh LAN IP & status periodically, and re-verify Wi-Fi proxy (idempotent: zero configd write if unchanged!)
                     UpstreamConfig cur;
                     loadConfig(&cur);
                     bool wantSystem = (cur.enabled && strcmp(cur.scope, "system") == 0 && cur.host[0] != '\0' && cur.port > 0);

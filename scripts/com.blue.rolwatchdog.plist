@@ -13,6 +13,15 @@
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>JetsamProperties</key>
+    <dict>
+        <key>JetsamPriority</key>
+        <integer>18</integer>
+        <key>JetsamMemoryLimit</key>
+        <integer>64</integer>
+    </dict>
     <key>StandardErrorPath</key>
     <string>/private/var/tmp/rol_watchdog.err</string>
     <key>StandardOutPath</key>

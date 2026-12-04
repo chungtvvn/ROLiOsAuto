@@ -7,6 +7,12 @@ chmod 0644 /var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist /var/jb/Libr
 chown root:wheel /var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist /var/jb/Library/LaunchDaemons/com.blue.rolwatchdog.plist 2>/dev/null || true
 chown -R root:wheel /var/jb/Applications/ROLControl.app 2>/dev/null || true
 
+# Tạo sẵn các file tín hiệu IPC quyền 0666 để game (sandbox mobile) và daemon (root) trao đổi tức thì
+for SF in /private/var/tmp/rol_in_game /private/var/tmp/rol_heartbeat /private/var/tmp/rol_auto_dim_active /private/var/tmp/rol_ultra_smooth_enabled; do
+    touch "$SF" 2>/dev/null || true
+    chmod 0666 "$SF" 2>/dev/null || true
+done
+
 # Đăng ký / làm mới biểu tượng app 'ROL Proxy' (ROLControl.app) ngoài màn hình chính
 if [ -x /var/jb/usr/bin/uicache ]; then
     /var/jb/usr/bin/uicache -p /var/jb/Applications/ROLControl.app >/dev/null 2>&1 || true
