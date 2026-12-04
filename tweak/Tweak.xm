@@ -2335,6 +2335,7 @@ typedef struct MethodInfo MethodInfo;
 typedef struct FieldInfo FieldInfo;
 
 typedef Il2CppDomain* (*il2cpp_domain_get_fn)(void);
+typedef void* (*il2cpp_thread_current_fn)(void);
 typedef const Il2CppAssembly* (*il2cpp_domain_assembly_open_fn)(Il2CppDomain* domain, const char* name);
 typedef const Il2CppAssembly** (*il2cpp_domain_get_assemblies_fn)(const Il2CppDomain* domain, size_t* size);
 typedef const Il2CppImage* (*il2cpp_assembly_get_image_fn)(const Il2CppAssembly* assembly);
@@ -2358,6 +2359,14 @@ typedef const char* (*il2cpp_class_get_namespace_fn)(Il2CppClass* klass);
 typedef Il2CppClass* (*il2cpp_class_get_nested_types_fn)(Il2CppClass* klass, void** iter);
 
 static il2cpp_domain_get_fn p_il2cpp_domain_get = NULL;
+static il2cpp_thread_current_fn p_il2cpp_thread_current = NULL;
+
+static inline bool isCurrentThreadIl2CppAttached(void) {
+    if (p_il2cpp_thread_current) {
+        return (p_il2cpp_thread_current() != NULL);
+    }
+    return [NSThread isMainThread];
+}
 static il2cpp_domain_assembly_open_fn p_il2cpp_domain_assembly_open = NULL;
 static il2cpp_domain_get_assemblies_fn p_il2cpp_domain_get_assemblies = NULL;
 static il2cpp_assembly_get_image_fn p_il2cpp_assembly_get_image = NULL;
@@ -2423,6 +2432,7 @@ static BOOL init_il2cpp_runtime() {
     p_il2cpp_string_length = (il2cpp_string_length_fn)dlsym(RTLD_DEFAULT, "il2cpp_string_length");
     p_il2cpp_string_new = (il2cpp_string_new_fn)dlsym(RTLD_DEFAULT, "il2cpp_string_new");
     p_il2cpp_domain_get = (il2cpp_domain_get_fn)dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+    p_il2cpp_thread_current = (il2cpp_thread_current_fn)dlsym(RTLD_DEFAULT, "il2cpp_thread_current");
     p_il2cpp_domain_assembly_open = (il2cpp_domain_assembly_open_fn)dlsym(RTLD_DEFAULT, "il2cpp_domain_assembly_open");
     p_il2cpp_domain_get_assemblies = (il2cpp_domain_get_assemblies_fn)dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
     p_il2cpp_assembly_get_image = (il2cpp_assembly_get_image_fn)dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
@@ -6137,9 +6147,9 @@ static NSString *getItemDisplayName(void *item) {
             }
         }
         
-        // 2. Thử gọi ItemDescriptionTable.GetItemName
+        // 2. Thử gọi ItemDescriptionTable.GetItemName (chỉ gọi khi luồng hiện tại đã gắn IL2CPP VM!)
         int16_t type = *(int16_t *)((uintptr_t)item + 0x10);
-        if (type >= 0 && ItemDescriptionTable_GetItemName) {
+        if (type >= 0 && ItemDescriptionTable_GetItemName && isCurrentThreadIl2CppAttached()) {
             void *nameObj = ItemDescriptionTable_GetItemName(type);
             if (nameObj && (uintptr_t)nameObj > 0x100000000) {
                 if (p_il2cpp_string_length && p_il2cpp_string_chars) {
@@ -6161,7 +6171,7 @@ static NSString *getItemDisplayName(void *item) {
 }
 
 static NSString *getItemNameByType(int16_t type) {
-    if (type < 0 || !ItemDescriptionTable_GetItemName) return nil;
+    if (type < 0 || !ItemDescriptionTable_GetItemName || !isCurrentThreadIl2CppAttached()) return nil;
     @try {
         void *nameObj = ItemDescriptionTable_GetItemName(type);
         if (nameObj && (uintptr_t)nameObj > 0x100000000) {
@@ -9686,7 +9696,7 @@ static void getByteObjItemRequirements(void *byteObj, int *outStr, int *outAgi, 
         int lvl = (raw[1] >> 3) & 0x0F;
 
         bool parsedFromMuItem = false;
-        if (MuItem_FromPacket) {
+        if (MuItem_FromPacket && isCurrentThreadIl2CppAttached()) {
             @try {
                 void *muItem = MuItem_FromPacket(byteObj, 0);
                 if (muItem && (uintptr_t)muItem > 0x100000000) {
@@ -16340,7 +16350,7 @@ static inline NSDictionary *getInventoryLootSummarySafe(void) {
         @"total_slots": @64, @"empty_slots": @64,
         @"bless": @0, @"soul": @0, @"chaos": @0, @"life": @0, @"creation": @0, @"harmony": @0,
         @"guardian": @0, @"feather": @0, @"crest": @0, @"hp_potions": @0, @"mp_potions": @0,
-        @"excellent_items": @0, @"ancient_items": @0
+        @"excellent_items": @0, @"ancient_items": @0, @"max_opt_accessories": @0
     };
 }
 
@@ -16353,6 +16363,9 @@ static int32_t s_cachedStr = 0;
 static int32_t s_cachedVit = 0;
 static int32_t s_cachedEne = 0;
 static int32_t s_cachedCmd = 0;
+static volatile float s_cachedHpPct = 100.0f;
+static volatile float s_cachedMpPct = 100.0f;
+static volatile bool s_cachedHasValuablesToTrade = false;
 static volatile bool s_cachedBatterySaverActive = false;
 
 static NSString *getTargetMonsterDescription(void *self) {
@@ -16764,10 +16777,14 @@ static void *telemetry_server_worker(void *arg) {
                         msg = [NSString stringWithFormat:@"Đã đồng bộ toạ độ chủ PT [%@] (%d, %d)", map, x, y];
                     } else {
                         s_manualGotoActive = YES;
-                        ensureHelperStopped(g_bootstrapInstance);
-                        releaseVirtualJoystick(g_bootstrapInstance);
-                        void *p = (GameBootstrap_get_Player && g_bootstrapInstance) ? GameBootstrap_get_Player(g_bootstrapInstance) : NULL;
-                        if (p && PlayerController_Halt) PlayerController_Halt(p);
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if (g_bootstrapInstance) {
+                                ensureHelperStopped(g_bootstrapInstance);
+                                releaseVirtualJoystick(g_bootstrapInstance);
+                                void *p = GameBootstrap_get_Player ? GameBootstrap_get_Player(g_bootstrapInstance) : NULL;
+                                if (p && PlayerController_Halt) PlayerController_Halt(p);
+                            }
+                        });
                         resetStepSubTarget();
                         s_finalTarget = { -1, -1 };
                         g_botState = ROLBotStateNavigatingToSpot;
@@ -16959,7 +16976,7 @@ static void *telemetry_server_worker(void *arg) {
             } else if ([action isEqualToString:@"deposit_zen"]) {
                 uint32_t amt = (uint32_t)[params[@"amount"] longLongValue];
                 if (amt == 0) {
-                    uint32_t curG = (g_loginClient && MuLoginClient_get_Gold) ? (uint32_t)MuLoginClient_get_Gold(g_loginClient) : 0;
+                    uint32_t curG = (s_cachedHeroGold > 0) ? (uint32_t)s_cachedHeroGold : 0;
                     amt = (curG > 100000) ? (curG - 100000) : 0;
                 }
                 if (amt > 0) {
@@ -17176,10 +17193,14 @@ static void *telemetry_server_worker(void *arg) {
                         int tgtM = getMapIndexFromName(cfg.targetMapName);
                         int dist = abs(cfg.currentCoord.x - cfg.targetSpot.x) + abs(cfg.currentCoord.y - cfg.targetSpot.y);
                         if (curM != tgtM || dist > 2) {
-                            ensureHelperStopped(g_bootstrapInstance);
-                            releaseVirtualJoystick(g_bootstrapInstance);
-                            void *p = (GameBootstrap_get_Player && g_bootstrapInstance) ? GameBootstrap_get_Player(g_bootstrapInstance) : NULL;
-                            if (p && PlayerController_Halt) PlayerController_Halt(p);
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                if (g_bootstrapInstance) {
+                                    ensureHelperStopped(g_bootstrapInstance);
+                                    releaseVirtualJoystick(g_bootstrapInstance);
+                                    void *p = GameBootstrap_get_Player ? GameBootstrap_get_Player(g_bootstrapInstance) : NULL;
+                                    if (p && PlayerController_Halt) PlayerController_Halt(p);
+                                }
+                            });
                             resetStepSubTarget();
                             s_finalTarget = { -1, -1 };
                             g_corridorStepIdx = -1;
@@ -17585,7 +17606,7 @@ static void *telemetry_server_worker(void *arg) {
                 BOOL isStandbySummon = [action isEqualToString:@"standby_receive_trade"];
                 BOOL isExplicitValuablesCmd = [action isEqualToString:@"transfer_valuables"];
                 BOOL tempOverrideCfg = (isStandbySummon || isExplicitValuablesCmd);
-                rolCapturePreTradeSnapshot(g_bootstrapInstance, cfg, tempOverrideCfg, NO);
+                rolCapturePreTradeSnapshot(NULL, cfg, tempOverrideCfg, NO);
 
                 if (isStandbySummon) {
                     cfg.dailyTradeIsReceiver = YES;
@@ -18107,8 +18128,8 @@ static void *telemetry_server_worker(void *arg) {
             continue;
         }
         
-        float hpPct = getHeroHpPercent();
-        float mpPct = getHeroMpPercent();
+        float hpPct = s_cachedHpPct;
+        float mpPct = s_cachedMpPct;
         
         NSString *cModeStr = (cfg.combatMode == 0) ? @"Cắm bãi tại chỗ (Helper)" :
                              (cfg.combatMode == 1 ? [NSString stringWithFormat:@"Tuần tra bán kính %d ô", (int)cfg.farmRadius] :
@@ -18185,7 +18206,7 @@ static void *telemetry_server_worker(void *arg) {
                                          !(cfg.dailyTradeIsReceiver || (cfg.tradePartnerName.length > 0 && safeHeroName.length > 0 && [safeHeroName caseInsensitiveCompare:cfg.tradePartnerName] == NSOrderedSame)) &&
                                          g_postTradePqStageSnapshot >= 0 && (g_postTradePqStageSnapshot <= 4 || g_postTradePqStageSnapshot == 7)),
                 @"post_trade_stage": @(g_botState == ROLBotStateDoingPostQuestTrade ? g_postTradePqStageSnapshot : -1),
-                @"has_valuables_to_trade": @(hasFarmerPreciousItemsToTrade(s_currentLoginClient ?: g_loginClient, cfg) ||
+                @"has_valuables_to_trade": @(s_cachedHasValuablesToTrade ||
                                              (rolNormalizeCharKey(safeHeroName) != nil &&
                                               [[NSUserDefaults standardUserDefaults] objectForKey:[@"ROL_VaultHasValuables_" stringByAppendingString:rolNormalizeCharKey(safeHeroName)]] == nil))
             },
@@ -32775,6 +32796,8 @@ static void hook_GameBootstrap_Update(void *self) {
     if (now - s_lastInventoryRefreshTime >= 1.5) {
         s_lastInventoryRefreshTime = now;
         updateInventoryLootSummary(self);
+        s_cachedHpPct = getHeroHpPercent();
+        s_cachedMpPct = getHeroMpPercent();
         
         void *lPtr = s_currentLoginClient ? s_currentLoginClient : getLoginClient(self);
         if (!lPtr) lPtr = g_loginClient;
@@ -32789,6 +32812,9 @@ static void hook_GameBootstrap_Update(void *self) {
             if (g_offset_login_vit > 0) s_cachedVit = *(int32_t *)((uintptr_t)lPtr + g_offset_login_vit);
             if (g_offset_login_ene > 0) s_cachedEne = *(int32_t *)((uintptr_t)lPtr + g_offset_login_ene);
             if (g_offset_login_cmd > 0) s_cachedCmd = *(int32_t *)((uintptr_t)lPtr + g_offset_login_cmd);
+            s_cachedHasValuablesToTrade = hasFarmerPreciousItemsToTrade(lPtr, cfg);
+        } else {
+            s_cachedHasValuablesToTrade = false;
         }
     }
     
