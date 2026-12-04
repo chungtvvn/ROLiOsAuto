@@ -3222,8 +3222,10 @@ static void ensurePlaySessionBreakScheduleInitialized(void) {
         }
     }
 
-    // Sinh ca farm ngẫu nhiên 2-5 tiếng (7200s - 18000s)
-    int playSeconds = 7200 + (int)arc4random_uniform(10801);
+    // Lập lịch & kiểm tra ca nghỉ ngẫu nhiên:
+    // - Nghỉ mềm tại chỗ trong game (không thoát/login lại) mỗi ~2.5-5.5 tiếng
+    // - Chỉ thoát game nghỉ dài thật sự mỗi ~8-14 tiếng (28800-50400s) để tránh login lại liên tục nhiều lần!
+    int playSeconds = 28800 + (int)arc4random_uniform(21601);
     s_playSessionStartUnix = nowUnix;
     s_nextScheduledBreakUnix = nowUnix + (double)playSeconds;
     NSDictionary *newDict = @{
@@ -3661,16 +3663,17 @@ static void hook_AppController_Update(void *self) {
         if (phase <= 1 && AppController_ConnectToConnectServer) {
             bool isNetDrop = ([sStatus containsString:@"No servers"] || [sStatus containsString:@"failed to connect"] || [sStatus containsString:@"Disconnected"]);
             if (isNetDrop) {
-                if (s_csFailRetryCount >= 3) {
+                NSTimeInterval csDelay = 15.0 + (double)arc4random_uniform(6);
+                if (s_csFailRetryCount == 1) csDelay = 22.0 + (double)arc4random_uniform(8);
+                else if (s_csFailRetryCount >= 2) csDelay = 30.0 + (double)arc4random_uniform(10);
+
+                if (s_csFailRetryCount >= 4) {
                     ROL_Log(@"[ROLAuto Maint] 🛠️ ConnectServer lỗi/không có server %d lần liên tiếp ('%@') -> Nghi server bảo trì, nghỉ 10-15 phút!", s_csFailRetryCount, sStatus);
                     int fails = s_csFailRetryCount;
                     s_csFailRetryCount = 0;
                     triggerCooldownExitWithRange(@"server_maintenance", fails, sStatus, 600, 900);
                     return;
                 }
-                NSTimeInterval csDelay = 12.0;
-                if (s_csFailRetryCount == 1) csDelay = 18.0;
-                else if (s_csFailRetryCount >= 2) csDelay = 25.0;
 
                 if (now - s_lastCsRetry >= csDelay) {
                     s_lastCsRetry = now;
@@ -3806,7 +3809,9 @@ static void hook_AppController_Update(void *self) {
 
                 // Chỉ chọn server khi thông tin đã được nạp xong từ ConnectServer (Name != NULL)
                 if (srv.w1 != 0) {
-                    if (now - s_lastSelectServerAttempt >= 8.0) { // Giãn cách tối thiểu 8.0s giữa các lần bấm chọn server
+                    static NSTimeInterval s_nextSelectServerWait = 8.5;
+                    if (now - s_lastSelectServerAttempt >= s_nextSelectServerWait) { // Giãn cách 8.5-13.5s có jitter giữa các lần chọn server
+                        s_nextSelectServerWait = 8.5 + ((double)arc4random_uniform(5001) / 1000.0);
                         s_lastSelectServerAttempt = now;
                         s_lastLoginStep = now;
                         s_doLoginRetryCount = 0;
@@ -3960,14 +3965,16 @@ static void hook_AppController_Update(void *self) {
                 }
             }
 
-            // Gọi DoLogin() để xác thực phiên người dùng chính thống: KHÔNG SPAM! Giãn cách tối thiểu 12 giây!
+            // Gọi DoLogin() để xác thực phiên người dùng chính thống: KHÔNG SPAM! Giãn cách 14-21s + tối đa 4 lần thử mềm trước khi BackToServerList!
             if (loginState == 6 || loginState == 7 || (loginState == -1 && ![sStatus containsString:@"Connecting"])) {
-                if (now - s_lastDoLoginAttempt >= 12.0) {
+                static NSTimeInterval s_nextDoLoginWait = 14.0;
+                if (now - s_lastDoLoginAttempt >= s_nextDoLoginWait) {
+                    s_nextDoLoginWait = 14.0 + ((double)arc4random_uniform(7001) / 1000.0);
                     s_lastDoLoginAttempt = now;
                     s_lastLoginStep = now;
                     s_doLoginRetryCount++;
 
-                    if (s_doLoginRetryCount > 3) {
+                    if (s_doLoginRetryCount > 4) {
                         // Sau 3 lần DoLogin fail -> tính là 1 lần fail session; đạt 2 lần -> thoát hẳn & nghỉ 15-20 phút
                         s_sessionFailCount++;
                         ROL_Log(@"[ROLAuto AntiBan] ⚠️ Đã DoLogin %d lần chưa vào được. Session fail count: %d/2", s_doLoginRetryCount, s_sessionFailCount);
@@ -4669,6 +4676,7 @@ typedef struct {
 
 static ROLHumanPersona s_humanPersona = {0};
 static NSString *s_humanPersonaKey = nil;
+static uint32_t s_humanPersonaEpoch = 0;
 static NSTimeInterval s_humanPersonaNextDriftAt = 0;
 static uint32_t s_humanSimActionCount = 0;
 static uint32_t s_humanCorrTouchCount = 0;
@@ -4700,12 +4708,15 @@ static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
         devId = s_fallbackDevUuid;
     }
     NSString *mach = (cfg && cfg.customMachine.length > 0) ? cfg.customMachine : @"iPhone";
-    NSString *chr = (cfg && cfg.characterName.length > 0) ? cfg.characterName : @"hero";
-    NSString *fullKey = [NSString stringWithFormat:@"%@|%@|%@", devId, mach, chr];
+    NSString *acct = [[NSUserDefaults standardUserDefaults] stringForKey:@"wom.auth.current"] ?: @"";
+    NSString *chr = (cfg && cfg.characterName.length > 0 && ![cfg.characterName isEqualToString:@"Đang cập nhật..."]) ? cfg.characterName : @"hero";
+    NSString *cls = (cfg && cfg.characterClass.length > 0) ? cfg.characterClass : @"unknown";
+    NSString *fullKey = [NSString stringWithFormat:@"%@|%@|%@|%@|%@", devId, mach, acct, chr, cls];
 
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (s_humanPersona.seed == 0 || !s_humanPersonaKey || ![s_humanPersonaKey isEqualToString:fullKey]) {
         s_humanPersonaKey = [fullKey copy];
+        s_humanPersonaEpoch++;
         uint32_t h = 2166136261u;
         const char *utf = [fullKey UTF8String];
         if (utf) {
@@ -4993,7 +5004,24 @@ static volatile uint64_t s_blockedPolicyDropCount = 0;
 static volatile uint64_t s_blockedWarpCount = 0;
 static volatile uint64_t s_blockedChatLeakCount = 0;
 static volatile uint64_t s_blockedOptionCount = 0;
+static volatile uint64_t s_blockedStealthProbeCount = 0;
+static volatile BOOL s_ufNativeEnvHooked = NO;
 static NSString *s_lastBlockedNetEvent = @"";
+
+// Kiểm tra nhanh ngân sách gửi gói trước khi thao tác cục bộ (không ghi nhận là bị chặn flood)
+static inline bool rolPktCanAttemptQuick(ROLPktKind kind, NSTimeInterval now) {
+    if (kind < 0 || kind >= ROLPktCount) return true;
+    const ROLPktBucket *b = &s_pktBuckets[kind];
+    if (b->nextAllowedAt > 0.0 && now < b->nextAllowedAt) return false;
+    if (kind == ROLPktMove) {
+        ROLHumanPersona p = getHumanPersona([ROLSettings shared]);
+        uint32_t w3 = (p.archetype == ROLArchetypeAgileTapper) ? 4u : 4u;
+        uint32_t w10 = (p.archetype == ROLArchetypeCautiousKiter) ? 9u : ((p.archetype == ROLArchetypeAgileTapper) ? 12u : 10u);
+        if (rolPktCountInWindow(b, now, 3.0) >= w3) return false;
+        if (rolPktCountInWindow(b, now, 10.0) >= w10) return false;
+    }
+    return true;
+}
 
 // Phân phối phản xạ bất đối xứng (Lệch phải tự nhiên theo từng máy + seed cá tính riêng)
 static inline double rolHumanAsymRand(double minVal, double maxVal, uint32_t seed) {
@@ -5066,10 +5094,10 @@ static bool rolPacketGuardAllow(ROLPktKind kind, uint64_t sig, bool allowManualB
     uint32_t win10Max = 999u;
     switch (kind) {
         case ROLPktMove:
-            repeatSec = rolHumanRand(0.95, 1.45) * ts;
-            minGapSec = (double)p.moveGapBaseSec * rolHumanRand(0.82, 1.24);
-            win3Max = (p.archetype == ROLArchetypeAgileTapper) ? 4u : 3u;
-            win10Max = (p.archetype == ROLArchetypeCautiousKiter) ? 7u : ((p.archetype == ROLArchetypeAgileTapper) ? 10u : 8u);
+            repeatSec = rolHumanRand(0.88, 1.38) * ts;
+            minGapSec = (double)p.moveGapBaseSec * rolHumanRand(0.76, 1.18);
+            win3Max = 4u;
+            win10Max = (p.archetype == ROLArchetypeCautiousKiter) ? 9u : ((p.archetype == ROLArchetypeAgileTapper) ? 12u : 10u);
             break;
         case ROLPktMoveStop:
         case ROLPktMoveStopNow:
@@ -5116,9 +5144,10 @@ static bool rolPacketGuardAllow(ROLPktKind kind, uint64_t sig, bool allowManualB
             break;
         case ROLPktBuy:
         case ROLPktSell:
-            repeatSec = rolHumanRand(0.30, 0.52) * ts;
-            minGapSec = rolHumanRand(0.26, 0.48) * ts;
+            repeatSec = rolHumanAsymRand(0.32, 0.56, p.seed) * ts;
+            minGapSec = rolHumanAsymRand(0.28, 0.52, p.seed) * ts;
             win3Max = 5u;
+            win10Max = 14u;
             break;
         case ROLPktNpcTalk:
             repeatSec = rolHumanRand(1.25, 2.05) * ts;
@@ -5275,6 +5304,8 @@ static NSDictionary *snapshotPacketGuardForStatus(void) {
         @"warp_blocked": @(s_blockedWarpCount),
         @"chat_leak_blocked": @(s_blockedChatLeakCount),
         @"option_blocked": @(s_blockedOptionCount),
+        @"stealth_probes_blocked": @(s_blockedStealthProbeCount),
+        @"uf_native_env_hooked": @(s_ufNativeEnvHooked),
         @"last_blocked_event": s_lastBlockedNetEvent ?: @""
     };
 }
@@ -9594,6 +9625,7 @@ static int checkAndAutoCleanJunk(void *login, ROLSettings *cfg, bool forceClean 
                     ROL_Log(@"[ROLAuto Clean] 🏦 Chuyển vật phẩm không bán được (type=%d) từ Balo slot %u -> Kho cá nhân slot %d!",
                             t, s, emptyVaultSlot);
                     MuLoginClient_SendItemMoveEx(login, 0, (int)s, 2, emptyVaultSlot);
+                    return 1; // Dãn nhịp giống người thật: mỗi lần chỉ thao tác 1 món, tránh nổ burst packet
                 } else {
                     ROL_Log(@"[ROLAuto Clean] ⚠️ Kho cá nhân đã đầy, không thể cất vật phẩm type=%d!", t);
                     break;
@@ -9608,7 +9640,7 @@ static int checkAndAutoCleanJunk(void *login, ROLSettings *cfg, bool forceClean 
         return 0;
     }
 
-    // 2. BÁN TOÀN BỘ ĐỒ RÁC CÒN LẠI (TRANG BỊ TRẮNG/XANH, PETS THỪA, SCROLLS/ORBS) TẠI SHOP NPC
+    // 2. BÁN TỪNG MÓN ĐỒ RÁC (TRANG BỊ TRẮNG/XANH, PETS THỪA, SCROLLS/ORBS) TẠI SHOP NPC (mỗi nhịp tối đa 1 món)
     int keptHorns = 0;
     int keptSatans = 0;
     int keptQuivers = 0;
@@ -9639,7 +9671,7 @@ static int checkAndAutoCleanJunk(void *login, ROLSettings *cfg, bool forceClean 
                 ROL_Log(@"[ROLAuto Clean] 🦇 Đã có %d Dơi Quỷ (vượt giới hạn 5 con) -> Bán Dơi thừa balo slot %u tại NPC!", keptSatans, s);
                 MuLoginClient_SendSell(login, (int)s);
                 soldCount++;
-                continue;
+                return soldCount;
             }
         }
 
@@ -9652,7 +9684,7 @@ static int checkAndAutoCleanJunk(void *login, ROLSettings *cfg, bool forceClean 
                 ROL_Log(@"[ROLAuto Clean] 🦄 Đã có %d Horn (vượt giới hạn 5 con) -> Bán Horn thừa balo slot %u tại NPC!", keptHorns, s);
                 MuLoginClient_SendSell(login, (int)s);
                 soldCount++;
-                continue;
+                return soldCount;
             }
         }
 
@@ -9661,7 +9693,7 @@ static int checkAndAutoCleanJunk(void *login, ROLSettings *cfg, bool forceClean 
             ROL_Log(@"[ROLAuto Clean] 👼 Bán thú không dùng (sub=%d) balo slot %u tại NPC!", (int)(t % 512), s);
             MuLoginClient_SendSell(login, (int)s);
             soldCount++;
-            continue;
+            return soldCount;
         }
 
         // Kiểm tra Bó tên (Quiver): Chỉ giữ tối đa 2 bó trong balo
@@ -9673,7 +9705,7 @@ static int checkAndAutoCleanJunk(void *login, ROLSettings *cfg, bool forceClean 
                 ROL_Log(@"[ROLAuto Clean] 🏹 Bán hộp đạn không phù hợp với vũ khí (sub=%d, ammoType=%d) slot %u tại NPC!", sub, ammoType, s);
                 MuLoginClient_SendSell(login, (int)s);
                 soldCount++;
-                continue;
+                return soldCount;
             }
             int maxQuiversToKeep = getEffectiveArrowTargetQty(cfg) + 2;
             // Khi đang đứng tại Shop Trang Bị (Eo/Lala) cần ô 2x4 để mua Cung (tới Tiger Bow) mà tên đang chiếm hết vùng 2x4 -> tỉa bớt còn 6 bó rồi Stage 5 tự sang Lala mua bù lại đủ 20/30/40!
@@ -9700,7 +9732,7 @@ static int checkAndAutoCleanJunk(void *login, ROLSettings *cfg, bool forceClean 
                 ROL_Log(@"[ROLAuto Clean] 🏹 Đã có %d Bó tên trong balo (ngưỡng %d, free2x4=%d) -> Bán bó tên thừa slot %u tại NPC!", keptQuivers, maxQuiversToKeep, (int)needBow2x4Trim, s);
                 MuLoginClient_SendSell(login, (int)s);
                 soldCount++;
-                continue;
+                return soldCount;
             }
         }
 
@@ -9711,7 +9743,7 @@ static int checkAndAutoCleanJunk(void *login, ROLSettings *cfg, bool forceClean 
         ROL_Log(@"[ROLAuto Clean] 🗑️ Bán đồ rác balo slot %u (type=%d, lvl=%d, force=%d) tại NPC để dọn chỗ mua tiếp tế!", s, t, lvl, (int)forceClean);
         MuLoginClient_SendSell(login, (int)s);
         soldCount++;
-        if (soldCount >= 64) break;
+        return soldCount;
     }
     return soldCount;
 }
@@ -12084,10 +12116,15 @@ static bool rolShouldBlockTelemetryUrl(NSURL *url) {
         return false;
     }
     if ([host containsString:@"realmoflegends.app"]) {
-        // Giữ auth, ip allowlist, shop, iap; CHỈ chặn endpoint gửi báo cáo / crash / telemetry
+        // Giữ auth, ip allowlist, shop, iap, patch; CHỈ chặn endpoint gửi báo cáo / crash / telemetry / anticheat
         if ([path hasPrefix:@"/report"] || [path containsString:@"/telemetry"] ||
             [path containsString:@"/crash"] || [path containsString:@"/analytics"] ||
-            [path containsString:@"/audit"] || [path containsString:@"/client-log"]) {
+            [path containsString:@"/audit"] || [path containsString:@"/client-log"] ||
+            [path containsString:@"/anticheat"] || [path containsString:@"/anti-cheat"] ||
+            [path containsString:@"/suspicious"] || [path containsString:@"/detection"] ||
+            [path containsString:@"/fingerprint"] || [path containsString:@"/device-info"] ||
+            [path containsString:@"/metrics"] || [path containsString:@"/error-log"] ||
+            [path containsString:@"/debug-log"] || [path containsString:@"/beacon"]) {
             return true;
         }
         return false;
@@ -12101,7 +12138,8 @@ static bool rolShouldBlockTelemetryUrl(NSURL *url) {
             @"firebaseio.com", @"firebaselogging", @"sentry.io", @"bugly.qq.com",
             @"appsflyer.com", @"adjust.com", @"mixpanel.com", @"amplitude.com",
             @"datadoghq.com", @"bugsnag.com", @"hockeyapp.net", @"appcenter.ms",
-            @"ingest.sentry.io", @"cloud.unity"
+            @"ingest.sentry.io", @"cloud.unity", @"logs.datadoghq", @"branch.io",
+            @"kochava.com", @"singular.net", @"onesignal.com"
         ];
     });
     for (NSString *dom in s_blockedDomains) {
@@ -12110,7 +12148,9 @@ static bool rolShouldBlockTelemetryUrl(NSURL *url) {
         }
     }
     if ([full containsString:@"/crashreport"] || [full containsString:@"/perf-events"] ||
-        [full containsString:@"/telemetry"] || [full containsString:@"/client-metrics"]) {
+        [full containsString:@"/telemetry"] || [full containsString:@"/client-metrics"] ||
+        [full containsString:@"/anticheat"] || [full containsString:@"/device-audit"] ||
+        [full containsString:@"/cheat-report"]) {
         return true;
     }
     return false;
@@ -12129,6 +12169,8 @@ static NSURLSessionDataTask *(*orig_NSURLSession_dataTaskWithRequestCompletion)(
 static NSURLSessionDataTask *(*orig_NSURLSession_dataTaskWithURL)(id, SEL, NSURL *) = NULL;
 static NSURLSessionDataTask *(*orig_NSURLSession_dataTaskWithURLCompletion)(id, SEL, NSURL *, void (^)(NSData *, NSURLResponse *, NSError *)) = NULL;
 static NSURLSessionUploadTask *(*orig_NSURLSession_uploadTaskWithRequestDataCompletion)(id, SEL, NSURLRequest *, NSData *, void (^)(NSData *, NSURLResponse *, NSError *)) = NULL;
+static NSURLSessionUploadTask *(*orig_NSURLSession_uploadTaskWithRequestFileCompletion)(id, SEL, NSURLRequest *, NSURL *, void (^)(NSData *, NSURLResponse *, NSError *)) = NULL;
+static id (*orig_NSURLSession_downloadTaskWithRequest)(id, SEL, NSURLRequest *) = NULL;
 
 static NSURLSessionDataTask *hook_NSURLSession_dataTaskWithRequest(id self, SEL _cmd, NSURLRequest *request) {
     if (rolShouldBlockTelemetryUrl(request.URL)) {
@@ -12188,6 +12230,31 @@ static NSURLSessionUploadTask *hook_NSURLSession_uploadTaskWithRequestDataComple
         return t;
     }
     return orig_NSURLSession_uploadTaskWithRequestDataCompletion ? orig_NSURLSession_uploadTaskWithRequestDataCompletion(self, _cmd, request, bodyData, completionHandler) : nil;
+}
+
+static NSURLSessionUploadTask *hook_NSURLSession_uploadTaskWithRequestFileCompletion(id self, SEL _cmd, NSURLRequest *request, NSURL *fileURL, void (^completionHandler)(NSData *, NSURLResponse *, NSError *)) {
+    if (rolShouldBlockTelemetryUrl(request.URL)) {
+        __sync_fetch_and_add(&s_blockedTelemetryHttpCount, 1);
+        s_lastBlockedNetEvent = [NSString stringWithFormat:@"uploadFile %@", request.URL.absoluteString ?: @""];
+        ROL_Log(@"[ROLNetBlock] 🛡️ Chặn HTTP file upload telemetry: %@", request.URL.absoluteString);
+        NSURLSessionUploadTask *t = orig_NSURLSession_uploadTaskWithRequestDataCompletion
+            ? orig_NSURLSession_uploadTaskWithRequestDataCompletion(self, _cmd, rolSanitizeBlockedRequest(request), [NSData data], completionHandler)
+            : nil;
+        [t cancel];
+        return t;
+    }
+    return orig_NSURLSession_uploadTaskWithRequestFileCompletion ? orig_NSURLSession_uploadTaskWithRequestFileCompletion(self, _cmd, request, fileURL, completionHandler) : nil;
+}
+
+static id hook_NSURLSession_downloadTaskWithRequest(id self, SEL _cmd, NSURLRequest *request) {
+    if (rolShouldBlockTelemetryUrl(request.URL)) {
+        __sync_fetch_and_add(&s_blockedTelemetryHttpCount, 1);
+        s_lastBlockedNetEvent = [NSString stringWithFormat:@"download %@", request.URL.absoluteString ?: @""];
+        id t = orig_NSURLSession_downloadTaskWithRequest ? orig_NSURLSession_downloadTaskWithRequest(self, _cmd, rolSanitizeBlockedRequest(request)) : nil;
+        [t cancel];
+        return t;
+    }
+    return orig_NSURLSession_downloadTaskWithRequest ? orig_NSURLSession_downloadTaskWithRequest(self, _cmd, request) : nil;
 }
 
 // ==============================================================================
@@ -12257,7 +12324,7 @@ static NSString *fetchPublicIpDirect(const char *hostname, uint16_t port) {
     }
     
     char req[256];
-    snprintf(req, sizeof(req), "GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: curl/7.88.1\r\nConnection: close\r\n\r\n", hostname);
+    snprintf(req, sizeof(req), "GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: RealmofLegends/1.0 CFNetwork/1404.0.5 Darwin/22.3.0\r\nConnection: close\r\n\r\n", hostname);
     send(sock, req, strlen(req), 0);
     
     char buf[1024];
@@ -12376,7 +12443,7 @@ static NSString *fetchProxyExitIp(NSString *proxyHost, int proxyPort, NSString *
     }
     
     // Gửi HTTP GET request qua SOCKS5 tunnel
-    const char *httpReq = "GET / HTTP/1.1\r\nHost: api.ipify.org\r\nUser-Agent: curl/7.88.1\r\nConnection: close\r\n\r\n";
+    const char *httpReq = "GET / HTTP/1.1\r\nHost: api.ipify.org\r\nUser-Agent: RealmofLegends/1.0 CFNetwork/1404.0.5 Darwin/22.3.0\r\nConnection: close\r\n\r\n";
     send(sock, httpReq, strlen(httpReq), 0);
     
     char buf[1024];
@@ -12668,6 +12735,8 @@ static bool ROL_SafeHook(void *target, void *hook, void **orig, const char *name
 
 static uintptr_t s_ufTextStart = 0;
 static uintptr_t s_ufTextEnd = 0;
+static uintptr_t s_myImageStart = 0;
+static uintptr_t s_myImageEnd = 0;
 static uintptr_t s_ufPendingEnvFn = 0;
 static const void *s_myImageBase = NULL;
 static char s_ufBundlePrefix[512] = {0};
@@ -12680,14 +12749,27 @@ static int (*orig_sysctl)(int *name, u_int namelen, void *oldp, size_t *oldlenp,
 static int (*orig_access)(const char *path, int mode) = NULL;
 static int (*orig_stat)(const char *path, struct stat *buf) = NULL;
 static int (*orig_lstat)(const char *path, struct stat *buf) = NULL;
+static FILE *(*orig_fopen)(const char *path, const char *mode) = NULL;
+static int (*orig_link)(const char *path1, const char *path2) = NULL;
+static int (*orig_symlink)(const char *path1, const char *path2) = NULL;
 static char *(*orig_uf_collectEnvIssues)(int includeDbg) = NULL;
 static void *(*orig_AntiCheatEnv_GetNativeProbeStr)(int flags, void *methodInfo) = NULL;
 
-static inline bool isCallerInUnityFramework(void *retAddr) {
-    uintptr_t ra = (uintptr_t)retAddr;
+static inline uintptr_t rolStripPtrAuth(void *addr) {
+    uintptr_t ra = (uintptr_t)addr;
 #if defined(__arm64e__) || defined(__has_feature)
     ra &= 0x0000FFFFFFFFFFFFULL;
 #endif
+    return ra;
+}
+
+static inline bool isCallerInOwnDylib(void *retAddr) {
+    uintptr_t ra = rolStripPtrAuth(retAddr);
+    return (s_myImageStart != 0 && ra >= s_myImageStart && ra < s_myImageEnd);
+}
+
+static inline bool isCallerInUnityFramework(void *retAddr) {
+    uintptr_t ra = rolStripPtrAuth(retAddr);
     return (s_ufTextStart != 0 && ra >= s_ufTextStart && ra < s_ufTextEnd);
 }
 
@@ -12751,7 +12833,7 @@ static uintptr_t findUnityEnvCheckByCString(uintptr_t textStart, size_t textSize
         uintptr_t page = (pc & ~(uintptr_t)0xFFFULL) + (uintptr_t)(imm21 << 12);
         if (page != targetPage) continue;
 
-        for (uintptr_t k = 4; k <= 16 && pc + k < textEnd; k += 4) {
+        for (uintptr_t k = 4; k <= 32 && pc + k < textEnd; k += 4) {
             uint32_t insn1 = *(const uint32_t *)(pc + k);
             if ((insn1 & 0xFFC00000U) == 0x91000000U) { // ADD Xd, Xn, #imm12
                 uint32_t rn = (insn1 >> 5) & 0x1FU;
@@ -12852,17 +12934,30 @@ static void hook_AntiCheatEnv_SetBootProbeAllowed(bool allowed, void *methodInfo
 static bool isHiddenTweakOrJbToken(const char *str) {
     if (!str || !str[0]) return false;
     static const char *const kHiddenTokens[] = {
-        "substrate", "mobilesubstrate", "substitute", "ellekit", "libhooker", "frida", "cynject",
-        "sslkillswitch", "abypass", "liberty", "flyjb", "choicy", "roothide",
-        "palera1n", "checkra1n", "taurine", "unc0ver", "cydia", "filza", "icleaner",
+        "substrate", "mobilesubstrate", "substitute", "ellekit", "libellekit", "libhooker", "frida", "cynject",
+        "sslkillswitch", "abypass", "liberty", "flyjb", "choicy", "roothide", "oldabi", "trollstore",
+        "palera1n", "checkra1n", "taurine", "unc0ver", "cydia", "filza", "icleaner", "activator",
         "tweakinject", "tweakloader", "pspawn", "rolautoplay", "/var/jb", "/etc/apt",
-        "/private/var/lib/apt", ".installed_dopamine", "procursus", "dopamine", "sileo",
-        "zebra", "rol_sysproxy", "rol_watchdog", "rolcontrol", "rol_device"
+        "/private/var/lib/apt", "/var/lib/dpkg", "/var/cache/apt", "/bin/bash", "/usr/sbin/sshd",
+        "/applications/cydia", ".installed_dopamine", "procursus", "dopamine", "sileo",
+        "zebra", "rol_sysproxy", "rol_watchdog", "rolcontrol", "rol_device", "bootstrap-roothide"
     };
     for (size_t i = 0; i < sizeof(kHiddenTokens) / sizeof(kHiddenTokens[0]); i++) {
         if (strcasestr(str, kHiddenTokens[i]) != NULL) return true;
     }
     return false;
+}
+
+static inline bool isOutsideAppContainerWritePath(const char *path) {
+    if (!path || path[0] != '/') return false;
+    if (strstr(path, "/rol_") != NULL) return false; // Cho phép NSData/NSString trong tweak ghi file cấu hình & phiên nội bộ
+    if (strncmp(path, "/var/mobile/Containers/Data/Application/", 40) == 0 ||
+        strncmp(path, "/private/var/mobile/Containers/Data/Application/", 48) == 0 ||
+        strncmp(path, "/var/mobile/Containers/Shared/AppGroup/", 39) == 0 ||
+        strncmp(path, "/private/var/mobile/Containers/Shared/AppGroup/", 47) == 0) {
+        return false;
+    }
+    return true;
 }
 
 static bool il2cppStringMatchesHiddenToken(void *il2Str) {
@@ -12989,15 +13084,59 @@ static bool hook_MultiClientProbe_Bool(void *self, void *methodInfo) {
     return false;
 }
 
+static int (*orig_Analytics_ResultOkZero)(void) = NULL;
+static int hook_Analytics_ResultOkZero(void) {
+    __sync_fetch_and_add(&s_blockedTelemetryHttpCount, 1);
+    return 0;
+}
+
+static void (*orig_CrashReport_SetBool)(bool enabled, void *methodInfo) = NULL;
+static void hook_CrashReport_SetBool(bool enabled, void *methodInfo) {
+    if (orig_CrashReport_SetBool) orig_CrashReport_SetBool(false, methodInfo);
+}
+
+static BOOL (*orig_NSFileManager_fileExistsAtPath)(id, SEL, NSString *) = NULL;
+static BOOL hook_NSFileManager_fileExistsAtPath(id self, SEL _cmd, NSString *path) {
+    if (path && !isCallerInOwnDylib(__builtin_return_address(0)) && isHiddenTweakOrJbToken(path.UTF8String)) {
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+        return NO;
+    }
+    return orig_NSFileManager_fileExistsAtPath ? orig_NSFileManager_fileExistsAtPath(self, _cmd, path) : NO;
+}
+
+static BOOL (*orig_NSFileManager_fileExistsAtPathIsDir)(id, SEL, NSString *, BOOL *) = NULL;
+static BOOL hook_NSFileManager_fileExistsAtPathIsDir(id self, SEL _cmd, NSString *path, BOOL *isDir) {
+    if (path && !isCallerInOwnDylib(__builtin_return_address(0)) && isHiddenTweakOrJbToken(path.UTF8String)) {
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+        if (isDir) *isDir = NO;
+        return NO;
+    }
+    return orig_NSFileManager_fileExistsAtPathIsDir ? orig_NSFileManager_fileExistsAtPathIsDir(self, _cmd, path, isDir) : NO;
+}
+
+static BOOL (*orig_UIApplication_canOpenURL)(id, SEL, NSURL *) = NULL;
+static BOOL hook_UIApplication_canOpenURL(id self, SEL _cmd, NSURL *url) {
+    NSString *scheme = url.scheme.lowercaseString;
+    if (scheme && ([scheme isEqualToString:@"cydia"] || [scheme isEqualToString:@"sileo"] ||
+                   [scheme isEqualToString:@"zbra"] || [scheme isEqualToString:@"filza"] ||
+                   [scheme isEqualToString:@"trollstore"] || [scheme isEqualToString:@"activator"] ||
+                   [scheme isEqualToString:@"undecimus"] || [scheme isEqualToString:@"santander"])) {
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+        return NO;
+    }
+    return orig_UIApplication_canOpenURL ? orig_UIApplication_canOpenURL(self, _cmd, url) : NO;
+}
+
 static const char *hook_dyld_get_image_name(uint32_t image_index) {
     const char *realName = orig_dyld_get_image_name ? orig_dyld_get_image_name(image_index) : NULL;
-    if (!realName || !isCallerInUnityFramework(__builtin_return_address(0))) {
+    if (!realName || isCallerInOwnDylib(__builtin_return_address(0))) {
         return realName;
     }
     if (isHiddenTweakOrJbToken(realName)) {
         return "/usr/lib/libSystem.B.dylib";
     }
-    if (s_ufBundlePrefixLen > 0 && strncmp(realName, s_ufBundlePrefix, s_ufBundlePrefixLen) == 0) {
+    if (isCallerInUnityFramework(__builtin_return_address(0)) &&
+        s_ufBundlePrefixLen > 0 && strncmp(realName, s_ufBundlePrefix, s_ufBundlePrefixLen) == 0) {
         const char *slash = strrchr(realName, '/');
         const char *base = slash ? (slash + 1) : realName;
         if (strcmp(base, "RealmofLegends") != 0 &&
@@ -13010,7 +13149,7 @@ static const char *hook_dyld_get_image_name(uint32_t image_index) {
 }
 
 static char *hook_getenv(const char *name) {
-    if (name && isCallerInUnityFramework(__builtin_return_address(0))) {
+    if (name && !isCallerInOwnDylib(__builtin_return_address(0))) {
         if (strcmp(name, "DYLD_INSERT_LIBRARIES") == 0 ||
             strcmp(name, "SIMULATOR_DEVICE_NAME") == 0 ||
             strcmp(name, "_MSSafeMode") == 0 ||
@@ -13022,7 +13161,8 @@ static char *hook_getenv(const char *name) {
 }
 
 static pid_t hook_fork(void) {
-    if (isCallerInUnityFramework(__builtin_return_address(0))) {
+    if (!isCallerInOwnDylib(__builtin_return_address(0))) {
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
         errno = EPERM;
         return -1;
     }
@@ -13034,7 +13174,7 @@ static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, vo
     if (rc == 0 && name && namelen == 4 &&
         name[0] == CTL_KERN && name[1] == KERN_PROC && name[2] == KERN_PROC_PID &&
         oldp && oldlenp && *oldlenp >= sizeof(struct kinfo_proc) &&
-        isCallerInUnityFramework(__builtin_return_address(0))) {
+        !isCallerInOwnDylib(__builtin_return_address(0))) {
         struct kinfo_proc *kp = (struct kinfo_proc *)oldp;
         kp->kp_proc.p_flag &= ~P_TRACED;
     }
@@ -13042,7 +13182,8 @@ static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, vo
 }
 
 static int hook_access(const char *path, int mode) {
-    if (path && isCallerInUnityFramework(__builtin_return_address(0)) && isHiddenTweakOrJbToken(path)) {
+    if (path && !isCallerInOwnDylib(__builtin_return_address(0)) && isHiddenTweakOrJbToken(path)) {
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
         errno = ENOENT;
         return -1;
     }
@@ -13050,7 +13191,8 @@ static int hook_access(const char *path, int mode) {
 }
 
 static int hook_stat(const char *path, struct stat *buf) {
-    if (path && isCallerInUnityFramework(__builtin_return_address(0)) && isHiddenTweakOrJbToken(path)) {
+    if (path && !isCallerInOwnDylib(__builtin_return_address(0)) && isHiddenTweakOrJbToken(path)) {
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
         errno = ENOENT;
         return -1;
     }
@@ -13058,19 +13200,62 @@ static int hook_stat(const char *path, struct stat *buf) {
 }
 
 static int hook_lstat(const char *path, struct stat *buf) {
-    if (path && isCallerInUnityFramework(__builtin_return_address(0)) && isHiddenTweakOrJbToken(path)) {
+    if (path && !isCallerInOwnDylib(__builtin_return_address(0)) && isHiddenTweakOrJbToken(path)) {
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
         errno = ENOENT;
         return -1;
     }
     return orig_lstat ? orig_lstat(path, buf) : -1;
 }
 
+static FILE *hook_fopen(const char *path, const char *mode) {
+    if (path && !isCallerInOwnDylib(__builtin_return_address(0))) {
+        if (isHiddenTweakOrJbToken(path)) {
+            __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+            errno = ENOENT;
+            return NULL;
+        }
+        bool isWriteMode = (mode && (strchr(mode, 'w') != NULL || strchr(mode, 'a') != NULL || strchr(mode, '+') != NULL));
+        if (isWriteMode && isOutsideAppContainerWritePath(path) && strstr(path, ".txt") != NULL) {
+            __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+            errno = EPERM;
+            return NULL;
+        }
+    }
+    return orig_fopen ? orig_fopen(path, mode) : NULL;
+}
+
+static int hook_link(const char *path1, const char *path2) {
+    if (!isCallerInOwnDylib(__builtin_return_address(0))) {
+        if ((path1 && isHiddenTweakOrJbToken(path1)) || (path2 && isHiddenTweakOrJbToken(path2))) {
+            __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+            errno = EPERM;
+            return -1;
+        }
+    }
+    return orig_link ? orig_link(path1, path2) : -1;
+}
+
+static int hook_symlink(const char *path1, const char *path2) {
+    if (!isCallerInOwnDylib(__builtin_return_address(0))) {
+        if ((path1 && isHiddenTweakOrJbToken(path1)) || (path2 && isHiddenTweakOrJbToken(path2))) {
+            __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+            errno = EPERM;
+            return -1;
+        }
+    }
+    return orig_symlink ? orig_symlink(path1, path2) : -1;
+}
+
 static void hookPendingUnityEnvFnIfReady(void) {
     if (s_ufPendingEnvFn && !orig_uf_collectEnvIssues) {
         uintptr_t target = s_ufPendingEnvFn;
         s_ufPendingEnvFn = 0;
-        ROL_SafeHook((void *)target, (void *)hook_uf_collectEnvIssues, (void **)&orig_uf_collectEnvIssues, "UnityFramework.collectEnvIssues");
+        if (ROL_SafeHook((void *)target, (void *)hook_uf_collectEnvIssues, (void **)&orig_uf_collectEnvIssues, "UnityFramework.collectEnvIssues")) {
+            s_ufNativeEnvHooked = YES;
+        }
     }
+    if (orig_uf_collectEnvIssues) s_ufNativeEnvHooked = YES;
 }
 
 static void onDyldImageAdded(const struct mach_header *mh, intptr_t vmaddr_slide) {
@@ -13092,6 +13277,7 @@ static void onDyldImageAdded(const struct mach_header *mh, intptr_t vmaddr_slide
     s_ufTextEnd = textStart + textSize;
     uintptr_t envFn = findUnityEnvCheckByCString(textStart, textSize, cstrStart, cstrSize, "EMU:ios-sim");
     if (!envFn) envFn = findUnityEnvCheckByCString(textStart, textSize, cstrStart, cstrSize, "HOOK:fs-lie");
+    if (!envFn) envFn = findUnityEnvCheckByCString(textStart, textSize, cstrStart, cstrSize, "JB:write");
     if (envFn) {
         s_ufPendingEnvFn = envFn;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -13108,6 +13294,12 @@ static void installAntiCheatStealthHooks(void) {
     Dl_info selfInfo;
     if (dladdr((const void *)&installAntiCheatStealthHooks, &selfInfo) && selfInfo.dli_fbase) {
         s_myImageBase = selfInfo.dli_fbase;
+        uintptr_t myStart = 0;
+        size_t mySize = 0;
+        if (extractMachOTextAndCstr((const struct mach_header_64 *)selfInfo.dli_fbase, &myStart, &mySize, NULL, NULL)) {
+            s_myImageStart = myStart;
+            s_myImageEnd = myStart + mySize;
+        }
     }
 
     NSString *bPath = [NSBundle mainBundle].bundlePath;
@@ -13148,7 +13340,40 @@ static void installAntiCheatStealthHooks(void) {
     if (lstatPtr && !orig_lstat) {
         MSHookFunction(lstatPtr, (void *)hook_lstat, (void **)&orig_lstat);
     }
-    ROL_Log(@"[ROLStealth] ✅ Installed OS stealth hooks (_dyld/getenv/fork/sysctl/access/stat/lstat/frida-port) + ufRange=0x%lx..0x%lx nativeHook=%p",
+    void *fopenPtr = dlsym(RTLD_DEFAULT, "fopen");
+    if (fopenPtr && !orig_fopen) {
+        MSHookFunction(fopenPtr, (void *)hook_fopen, (void **)&orig_fopen);
+    }
+    void *linkPtr = dlsym(RTLD_DEFAULT, "link");
+    if (linkPtr && !orig_link) {
+        MSHookFunction(linkPtr, (void *)hook_link, (void **)&orig_link);
+    }
+    void *symlinkPtr = dlsym(RTLD_DEFAULT, "symlink");
+    if (symlinkPtr && !orig_symlink) {
+        MSHookFunction(symlinkPtr, (void *)hook_symlink, (void **)&orig_symlink);
+    }
+    Class fmCls = objc_getClass("NSFileManager");
+    if (fmCls) {
+        Method mFe1 = class_getInstanceMethod(fmCls, @selector(fileExistsAtPath:));
+        if (mFe1 && !orig_NSFileManager_fileExistsAtPath) {
+            orig_NSFileManager_fileExistsAtPath = (BOOL (*)(id, SEL, NSString *))method_getImplementation(mFe1);
+            method_setImplementation(mFe1, (IMP)hook_NSFileManager_fileExistsAtPath);
+        }
+        Method mFe2 = class_getInstanceMethod(fmCls, @selector(fileExistsAtPath:isDirectory:));
+        if (mFe2 && !orig_NSFileManager_fileExistsAtPathIsDir) {
+            orig_NSFileManager_fileExistsAtPathIsDir = (BOOL (*)(id, SEL, NSString *, BOOL *))method_getImplementation(mFe2);
+            method_setImplementation(mFe2, (IMP)hook_NSFileManager_fileExistsAtPathIsDir);
+        }
+    }
+    Class appCls = objc_getClass("UIApplication");
+    if (appCls) {
+        Method mCanOpen = class_getInstanceMethod(appCls, @selector(canOpenURL:));
+        if (mCanOpen && !orig_UIApplication_canOpenURL) {
+            orig_UIApplication_canOpenURL = (BOOL (*)(id, SEL, NSURL *))method_getImplementation(mCanOpen);
+            method_setImplementation(mCanOpen, (IMP)hook_UIApplication_canOpenURL);
+        }
+    }
+    ROL_Log(@"[ROLStealth] ✅ Installed OS stealth hooks (_dyld/getenv/fork/sysctl/access/stat/lstat/fopen/link/NSFM/canOpenURL/frida-port) + ufRange=0x%lx..0x%lx nativeHook=%p",
             (unsigned long)s_ufTextStart, (unsigned long)s_ufTextEnd, orig_uf_collectEnvIssues);
 }
 
@@ -20232,10 +20457,10 @@ static void checkDesyncAndRecover(void *self, ROLSettings *cfg, NSTimeInterval n
 static bool installPathAndSendMove(void *self, void *player, TileCoord from, int tx, int ty, float stopDist) {
     if (!player || tx <= 0 || ty <= 0) return false;
 
-    // Không sửa path local của PlayerController nếu cổng chống spam SendMove đang hạ nhiệt (tránh lệch tọa độ client-server!)
+    // Không sửa path local của PlayerController nếu ngân sách SendMove đang hạ nhiệt (tránh lệch tọa độ client-server & flood block!)
     NSTimeInterval nowPre = [NSDate timeIntervalSinceReferenceDate];
     if (!isUserManuallyInteracting() && [ROLSettings shared].isBotRunning &&
-        s_pktBuckets[ROLPktMove].nextAllowedAt > nowPre) {
+        !rolPktCanAttemptQuick(ROLPktMove, nowPre)) {
         return false;
     }
     
@@ -20377,8 +20602,8 @@ static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
     ROLHumanPersona movePersona = getHumanPersona([ROLSettings shared]);
     if (s_currentSubTarget.x > 0 && s_currentSubTarget.y > 0) {
         float distToSub = hypotf((float)(s_currentSubTarget.x - from.x), (float)(s_currentSubTarget.y - from.y));
-        double chainMinGap = (double)movePersona.moveGapBaseSec * 0.92;
-        if (chainMinGap < 0.42) chainMinGap = 0.42;
+        double chainMinGap = (double)movePersona.moveGapBaseSec * rolHumanRand(1.02, 1.32);
+        if (chainMinGap < 0.56) chainMinGap = 0.56;
         bool nearingSubWithMore = (distToFinal > 2.4f && (stepsLeft <= 2 || distToSub <= 1.6f) && (now - s_lastSendMoveTime >= chainMinGap));
         bool reachedSub = (distToSub <= 0.9f || (isMoving && stepsLeft == 0));
         bool stoppedNaturally = (!isMoving && s_stepStartTime > 0 && (now - s_stepStartTime >= 0.72));
@@ -20431,9 +20656,9 @@ static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
     }
 
     double minSendInterval = (isMoving
-        ? ((double)movePersona.moveGapBaseSec * rolHumanRand(0.85, 1.24))
-        : ((double)movePersona.moveGapBaseSec * rolHumanRand(0.58, 0.96)));
-    if (minSendInterval < 0.34) minSendInterval = 0.34;
+        ? ((double)movePersona.moveGapBaseSec * rolHumanRand(0.95, 1.34))
+        : ((double)movePersona.moveGapBaseSec * rolHumanRand(0.75, 1.15)));
+    if (minSendInterval < 0.44) minSendInterval = 0.44;
     if (now - s_lastSendMoveTime < minSendInterval) return;
 
     // CHỐNG SPAM REQUEST GỬI LÊN SERVER (TRÁNH NGUY CƠ BLOCK ACCOUNT):
@@ -26946,8 +27171,17 @@ static inline float getNaturalAttackInterval(void *bootstrap) {
         baseInterval = 0.60f;
     }
     ROLHumanPersona hp = getHumanPersona(cfg);
+    static uint32_t s_atkSeenPersonaEpoch = 0;
     static NSTimeInterval s_nextTempoShift = 0;
     static float s_tempoBias = 0.0f;
+    static uint32_t s_shotStreakForBreather = 0;
+    static uint32_t s_nextBreatherAt = 0;
+    if (s_atkSeenPersonaEpoch != s_humanPersonaEpoch) {
+        s_atkSeenPersonaEpoch = s_humanPersonaEpoch;
+        s_nextTempoShift = 0;
+        s_shotStreakForBreather = 0;
+        s_nextBreatherAt = 0;
+    }
     NSTimeInterval nowT = [NSDate timeIntervalSinceReferenceDate];
     if (s_nextTempoShift == 0) {
         s_nextTempoShift = nowT + rolHumanRand(14.0, 38.0) * (double)hp.tempoScale;
@@ -26965,8 +27199,6 @@ static inline float getNaturalAttackInterval(void *bootstrap) {
     float moodWave = 1.04f + 0.14f * sinf((float)(nowT * (6.2831853 / moodPeriod) + moodPhase));
 
     // Jitter mô phỏng nhịp nhấp tay theo từng máy + Archetype riêng + thi thoảng nghỉ đổi thế ngón cái ngắn
-    static uint32_t s_shotStreakForBreather = 0;
-    static uint32_t s_nextBreatherAt = 0;
     if (s_nextBreatherAt == 0) {
         s_nextBreatherAt = hp.breatherMinShots + arc4random_uniform(MAX(1u, hp.breatherSpanShots));
     }
@@ -28284,22 +28516,54 @@ static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg
     if (isStationaryHighLevelFarmer(cfg)) return false;
     if (!cfg.isFarmer || isSuperVipAccount(cfg)) return false;
 
-    ensurePlaySessionBreakScheduleInitialized();
-    NSTimeInterval nowUnix = [[NSDate date] timeIntervalSince1970];
-    if (s_nextScheduledBreakUnix <= 0 || nowUnix < s_nextScheduledBreakUnix) return false;
-
-    // Không thoát ngang khi đang giao dịch, đang trong shop NPC, đang hồi sinh, đang nguy kịch hoặc người chơi đang chạm tay
     void *login = getLoginClient(bootstrap);
     bool tradeOpen = (login && MuLoginClient_get_TradeOpen) ? MuLoginClient_get_TradeOpen(login) : false;
     bool shopOpen = (login && MuLoginClient_get_ShopOpen) ? MuLoginClient_get_ShopOpen(login) : false;
     bool isDead = (g_offset_cLife > 0 && *(int *)((uintptr_t)bootstrap + g_offset_cLife) <= 0);
     if (tradeOpen || shopOpen || isDead || isUserManuallyInteracting() ||
         g_botState == ROLBotStateBuyingSupplies || g_botState == ROLBotStateBuyingGear ||
-        g_autoTradeActive || isHeroActivelyTakingDamage()) {
+        g_autoTradeActive) {
         return false;
     }
 
-    // Dừng mọi hoạt động trước khi thoát đi nghỉ
+    // 1. NGHỈ MỀM TẠI CHỖ TRONG GAME (65-165s mỗi ~2.5-5.5 tiếng) -> Giả lập người chơi nghỉ tay thật mà KHÔNG thoát app / KHÔNG login lại!
+    static NSTimeInterval s_nextInWorldRestAt = 0;
+    static NSTimeInterval s_inWorldRestUntil = 0;
+    static uint32_t s_softRestPersonaEpoch = 0;
+    ROLHumanPersona rp = getHumanPersona(cfg);
+    if (s_softRestPersonaEpoch != s_humanPersonaEpoch || s_nextInWorldRestAt == 0) {
+        s_softRestPersonaEpoch = s_humanPersonaEpoch;
+        s_inWorldRestUntil = 0;
+        s_nextInWorldRestAt = now + rolHumanRand(8400.0, 19800.0) * (double)rp.tempoScale;
+    }
+    if (s_inWorldRestUntil > 0.0) {
+        if (now < s_inWorldRestUntil && !isHeroActivelyTakingDamage() && getHeroHpPercent() >= 72.0f) {
+            g_statusText = [NSString stringWithFormat:@"☕ Đang nghỉ tay tự nhiên tại chỗ (còn %ds, không thoát game)...", (int)ceil(s_inWorldRestUntil - now)];
+            return true;
+        }
+        s_inWorldRestUntil = 0;
+        s_nextInWorldRestAt = now + rolHumanRand(9000.0, 20400.0) * (double)rp.tempoScale;
+    } else if (now >= s_nextInWorldRestAt && !isHeroActivelyTakingDamage() && getHeroHpPercent() >= 84.0f && g_botState == ROLBotStateFarming) {
+        double restSec = rolHumanRand(65.0, 165.0) * (double)rp.tempoScale;
+        if (restSec > 180.0) restSec = 180.0;
+        s_inWorldRestUntil = now + restSec;
+        stopHelperOnlyIfActive(bootstrap);
+        releaseVirtualJoystick(bootstrap);
+        void *pSoft = GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL;
+        if (pSoft && PlayerController_Halt) PlayerController_Halt(pSoft);
+        if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(bootstrap);
+        ROL_Log(@"[ROLAuto HumanSim] ☕ [%s] Bắt đầu nghỉ mềm tại chỗ %.0fs (giữ phiên đăng nhập, tránh relogin)...",
+                rolArchetypeName(rp.archetype), restSec);
+        g_statusText = [NSString stringWithFormat:@"☕ Nghỉ tay tự nhiên tại chỗ %.0fs...", restSec];
+        return true;
+    }
+
+    ensurePlaySessionBreakScheduleInitialized();
+    NSTimeInterval nowUnix = [[NSDate date] timeIntervalSince1970];
+    if (s_nextScheduledBreakUnix <= 0 || nowUnix < s_nextScheduledBreakUnix) return false;
+    if (isHeroActivelyTakingDamage()) return false;
+
+    // 2. Thoát app nghỉ dài định kỳ (chỉ sau 8-14 tiếng liên tục, giảm mạnh số lần login lại)
     stopHelperOnlyIfActive(bootstrap);
     releaseVirtualJoystick(bootstrap);
     void *player = GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL;
@@ -28319,9 +28583,8 @@ static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg
     }
 
     int playedMin = (int)((nowUnix - s_playSessionStartUnix) / 60.0);
-    NSString *detail = [NSString stringWithFormat:@"Đã farm %d phút (ca 2-5h)", playedMin];
-    // Nghỉ ngẫu nhiên 2-15 phút (120-900s)
-    triggerCooldownExitWithRange(@"scheduled_rest", 0, detail, 120, 900);
+    NSString *detail = [NSString stringWithFormat:@"Đã farm %d phút (ca 8-14h)", playedMin];
+    triggerCooldownExitWithRange(@"scheduled_rest", 0, detail, 180, 720);
     return true;
 }
 
@@ -28919,28 +29182,26 @@ static void hook_GameBootstrap_Update(void *self) {
         return;
     }
     
-    // TỐI ƯU HÓA HIỆU NĂNG ADAPTIVE (Thích ứng theo trạng thái):
-    // - Khi đang cắm bãi farm ổn định và đã bật Tiết Kiệm Pin (BatterySaver): giãn nhịp update lên 0.15s (~6.6 Hz).
-    //   -> Giảm tải CPU thêm 40-50%, máy mát lịm, tối ưu tuyệt đối cho iPhone cắm auto 24/7 không chai pin!
-    // - Khi đang di chuyển ra bãi hoặc chạy tiếp tế: giữ 0.08s (12.5 Hz) để bước chân mượt mà nhất.
+    // TỐI ƯU HÓA HIỆU NĂNG & PHÁ NHỊP TỪNG MÁY:
     static NSTimeInterval s_lastBotUpdateTick = 0;
-    static NSTimeInterval s_nextDynamicInterval = 0.08;
-    NSTimeInterval targetInterval = 0.08;
+    static NSTimeInterval s_nextDynamicInterval = 0.085;
+    ROLHumanPersona loopPersona = getHumanPersona([ROLSettings shared]);
+    NSTimeInterval targetInterval = 0.082 * (double)loopPersona.tempoScale;
     bool isBatterySaverActive = (BatterySaver_get_Active && BatterySaver_get_Active()) || s_partyBrightnessReduced;
     if (g_botState == ROLBotStateFarming && isBatterySaverActive) {
-        targetInterval = 0.15;
+        targetInterval = 0.145 * (double)loopPersona.tempoScale;
     } else if (g_botState == ROLBotStateFarming && [ROLSettings shared].ultraSmoothMode) {
-        targetInterval = 0.095;
+        targetInterval = 0.098 * (double)loopPersona.tempoScale;
     }
     if (now - s_lastBotUpdateTick < s_nextDynamicInterval) {
         return;
     }
     s_lastBotUpdateTick = now;
-    
-    // MÔ PHỎNG NHỊP TIM TỰ NHIÊN: Thêm độ trễ ngẫu nhiên phá vỡ tần số cố định của auto
-    float jitter = ((float)(arc4random_uniform(40)) - 15.0f) / 1000.0f; // -0.015s đến +0.025s
-    s_nextDynamicInterval = targetInterval + (NSTimeInterval)jitter;
-    if (s_nextDynamicInterval < 0.05) s_nextDynamicInterval = 0.05;
+
+    // Mô phỏng nhịp tim tự nhiên bất đối xứng theo từng (thiết bị + tài khoản)
+    double jitter = rolHumanAsymRand(-0.018, 0.036, loopPersona.seed);
+    s_nextDynamicInterval = targetInterval + jitter;
+    if (s_nextDynamicInterval < 0.055) s_nextDynamicInterval = 0.055;
     
     @autoreleasepool {
     ROLSettings *cfg = [ROLSettings shared];
@@ -30246,17 +30507,20 @@ static void hook_GameBootstrap_Update(void *self) {
         s_autoShopStaleStart = 0;
     }
 
-    // Throttle action loop to every 0.08s (~12.5Hz for responsive combat, instant loot & smooth nav)
-    if (now - g_lastActionTime < 0.08) return;
+    // Nhịp hành động được cá thể hóa theo từng máy + tài khoản (không dùng chung 0.08s cố định)
+    static NSTimeInterval s_nextActionLoopAt = 0;
+    if (now < s_nextActionLoopAt) return;
+    ROLHumanPersona actP = getHumanPersona(cfg);
+    s_nextActionLoopAt = now + rolHumanAsymRand(0.068, 0.116, actP.seed) * (double)actP.tempoScale;
     g_lastActionTime = now;
-
-    // Kiểm tra lịch nghỉ ngơi ngẫu nhiên 2-5 tiếng -> thoát game nghỉ 2-15 phút (có Toast & Notification)
-    if (checkAndTriggerScheduledBreakIfDue(self, cfg, now)) {
-        return;
-    }
 
     // Định kỳ giả lập thao tác cảm ứng / vuốt camera / nhích joystick giống người chơi thật
     maybeSimulateHumanScreenInteraction(self, cfg, now);
+
+    // Kiểm tra lịch nghỉ mềm tại chỗ (không thoát game) hoặc nghỉ dài hiếm gặp 8-14h
+    if (checkAndTriggerScheduledBreakIfDue(self, cfg, now)) {
+        return;
+    }
 
     // Giảm độ sáng màn hình về mức tối đa (0%) & giữ 24 FPS mát máy mỗi khi Bot đang tự động đánh/farm
     // (không ép tối màn hình khi người dùng vừa thao tác chạm trong vòng 15 giây gần nhất)
@@ -30483,7 +30747,7 @@ static void hook_GameBootstrap_Update(void *self) {
                 g_statusText = inLorB ? @"🛡️ Chết lặp 3 lần -> Khóa tầng Lorencia an toàn 15 phút!" : @"🛡️ Chết lặp 3 lần -> Khóa tầng Noria an toàn 15 phút!";
             } else if (cfg.smartFreeServerEnabled && !isHighLevelKeepUserServer(cfg) &&
                        s_appControllerInstance && AppController_BackToServerList &&
-                       (now - s_lastDeathGuardServerSwitch >= 600.0)) {
+                       (now - s_lastDeathGuardServerSwitch >= 1800.0)) {
                 // Case C: Đã có đồ nhưng vẫn chết lặp 3 lần/5p (nghi có người PK hoặc bãi quá đông) -> Đổi sang Server Free khác!
                 s_lastDeathGuardServerSwitch = now;
                 s_deathGuardStatus = @"Đã đổi Server Free";
@@ -33297,15 +33561,19 @@ run_main_fsm:
                 }
                 if (s_lastBuyFailed) {
                     s_lastBuyFailed = false;
+                    static int s_failCleanOps = 0;
                     if (!s_cleanedOnFailThisVisit) {
-                        s_cleanedOnFailThisVisit = true;
                         int soldJunk = checkAndAutoCleanJunk(login, cfg, true);
-                        if (soldJunk > 0) {
-                            ROL_Log(@"[ROLAuto Buy] Tự động dọn %d đồ rác trong túi chính sau lỗi 0xFF. Đợi 0.55s rồi mua lại...", soldJunk);
+                        if (soldJunk > 0 && s_failCleanOps < 16) {
+                            s_failCleanOps++;
+                            ROL_Log(@"[ROLAuto Buy] Tự động dọn món rác #%d sau lỗi 0xFF. Nhịp tay người chơi trước khi dọn tiếp...", s_failCleanOps);
+                            s_lastBuyFailed = true;
                             s_consecutiveBuyFails = 0;
-                            s_lastSingleBuyTime = now + 0.37;
+                            s_lastSingleBuyTime = now + rolHumanRand(0.32, 0.72);
                             break;
                         }
+                        s_cleanedOnFailThisVisit = true;
+                        s_failCleanOps = 0;
                     }
                     if (s_consecutiveBuyFails >= 4) {
                         if (s_lastPendingBuyCategory == 1) {
@@ -33845,13 +34113,16 @@ run_main_fsm:
                 if (now - s_lastGearActionTime < 0.35) break;
 
                 if (cfg.autoCleanJunk && !s_gearShopCleanedThisVisit && login) {
-                    s_gearShopCleanedThisVisit = true;
-                    int soldOldGear = checkAndAutoCleanJunk(login, cfg, false);
+                    static int s_gearCleanOps = 0;
+                    int soldOldGear = (s_gearCleanOps < 16) ? checkAndAutoCleanJunk(login, cfg, false) : 0;
                     if (soldOldGear > 0) {
-                        ROL_Log(@"[ROLAuto GearShop] 💰 Đã tự bán %d món đồ cũ/rác ngay tại Shop để gom thêm Zen nâng cấp trang bị!", soldOldGear);
-                        s_lastGearActionTime = now + 0.25;
+                        s_gearCleanOps++;
+                        ROL_Log(@"[ROLAuto GearShop] 💰 Tự bán món đồ cũ/rác #%d tại Shop để gom Zen...", s_gearCleanOps);
+                        s_lastGearActionTime = now + rolHumanRand(0.36, 0.76);
                         break;
                     }
+                    s_gearShopCleanedThisVisit = true;
+                    s_gearCleanOps = 0;
                 }
 
                 bool isDkGearMode = isHeroDarkKnightClass(cfg);
@@ -34129,12 +34400,17 @@ run_main_fsm:
                 if (s_gearPlanCount == 0) {
                     s_gearBuyingStage = 3;
                 } else {
-                    if (login && findFirstEmpty2x4BagSlot(login, 0) < 12) {
+                    static int s_pre2x4CleanOps = 0;
+                    if (login && findFirstEmpty2x4BagSlot(login, 0) < 12 && s_pre2x4CleanOps < 10) {
                         int cleaned = checkAndAutoCleanJunk(login, cfg, false);
                         if (cleaned > 0) {
-                            ROL_Log(@"[ROLAuto GearShop] 🧹 Dọn %d món rác/tên thừa trước khi mua trang bị để có ô trống 2x4!", cleaned);
+                            s_pre2x4CleanOps++;
+                            ROL_Log(@"[ROLAuto GearShop] 🧹 Dọn món rác #%d trước khi mua trang bị để có ô trống 2x4...", s_pre2x4CleanOps);
+                            s_lastGearActionTime = now + rolHumanRand(0.38, 0.78);
+                            break;
                         }
                     }
+                    s_pre2x4CleanOps = 0;
                     s_gearBuyingStage = 2;
                     s_lastGearActionTime = now;
                 }
@@ -38447,7 +38723,7 @@ static BOOL setup_game_hooks() {
                 orig_MuLoginClient_SendLiveClient, orig_MuLoginClient_SendStateAttest, orig_MuLoginClient_SendDetectionAck);
     }
 
-    // Vô hiệu hóa WorldOfMu.Net.MultiClientProbe (nếu trả về void/bool với 0 tham số)
+    // Vô hiệu hóa WorldOfMu.Net.MultiClientProbe (mọi overload 0..2 tham số)
     Il2CppClass *mcProbeClass = p_il2cpp_class_from_name(image, "WorldOfMu.Net", "MultiClientProbe");
     if (mcProbeClass && p_il2cpp_class_get_methods && p_il2cpp_method_get_name) {
         typedef const void *(*il2cpp_method_get_return_type_fn)(const MethodInfo *);
@@ -38458,15 +38734,46 @@ static BOOL setup_game_hooks() {
             const char *mn = p_il2cpp_method_get_name(mcMi);
             uint32_t pc = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(mcMi) : 99;
             void *fn = *(void **)mcMi;
-            if (!mn || !fn || pc != 0) continue;
-            if (strcmp(mn, "BootProbe") != 0 && strcmp(mn, "Scan") != 0 && strcmp(mn, "Probe") != 0) continue;
+            if (!mn || !fn || pc > 2) continue;
+            if (strcmp(mn, "BootProbe") != 0 && strcmp(mn, "Scan") != 0 &&
+                strcmp(mn, "Probe") != 0 && strcmp(mn, "MultiClientProbeOff") != 0) continue;
             const void *rt = p_get_ret ? p_get_ret(mcMi) : NULL;
             const char *rtName = (rt && p_il2cpp_type_get_name) ? p_il2cpp_type_get_name(rt) : NULL;
-            if (rtName && strcmp(rtName, "System.Void") == 0 && !orig_MultiClientProbe_Void) {
-                ROL_SafeHook(fn, (void *)hook_MultiClientProbe_Void, (void **)&orig_MultiClientProbe_Void, "MultiClientProbe.Void");
-            } else if (rtName && strcmp(rtName, "System.Boolean") == 0 && !orig_MultiClientProbe_Bool) {
-                ROL_SafeHook(fn, (void *)hook_MultiClientProbe_Bool, (void **)&orig_MultiClientProbe_Bool, "MultiClientProbe.Bool");
+            if (rtName && strcmp(rtName, "System.Void") == 0) {
+                static void *s_dummyMcVoid = NULL;
+                void **origSlot = !orig_MultiClientProbe_Void ? (void **)&orig_MultiClientProbe_Void : &s_dummyMcVoid;
+                ROL_SafeHook(fn, (void *)hook_MultiClientProbe_Void, origSlot, "MultiClientProbe.Void");
+            } else if (rtName && strcmp(rtName, "System.Boolean") == 0) {
+                static void *s_dummyMcBool = NULL;
+                void **origSlot = !orig_MultiClientProbe_Bool ? (void **)&orig_MultiClientProbe_Bool : &s_dummyMcBool;
+                ROL_SafeHook(fn, (void *)hook_MultiClientProbe_Bool, origSlot, "MultiClientProbe.Bool");
             }
+        }
+    }
+
+    // Chặn UnityEngine.Analytics & CrashReportHandler nếu được biên dịch vào UnityFramework
+    Il2CppClass *unityAnalyticsCls = p_il2cpp_class_from_name(image, "UnityEngine.Analytics", "Analytics");
+    if (unityAnalyticsCls && p_il2cpp_class_get_methods && p_il2cpp_method_get_name) {
+        void *anIter = NULL;
+        const MethodInfo *anMi = NULL;
+        while ((anMi = p_il2cpp_class_get_methods(unityAnalyticsCls, &anIter)) != NULL) {
+            const char *mn = p_il2cpp_method_get_name(anMi);
+            void *fn = *(void **)anMi;
+            if (!mn || !fn) continue;
+            if (strcmp(mn, "CustomEvent") == 0 || strcmp(mn, "SendEvent") == 0 ||
+                strcmp(mn, "Transaction") == 0 || strcmp(mn, "FlushEvents") == 0) {
+                static void *s_dummyAnalyticsOrig = NULL;
+                ROL_SafeHook(fn, (void *)hook_Analytics_ResultOkZero, &s_dummyAnalyticsOrig, mn);
+            }
+        }
+    }
+    Il2CppClass *crashRepCls = p_il2cpp_class_from_name(image, "UnityEngine.CrashReportHandler", "CrashReportHandler");
+    if (crashRepCls) {
+        const MethodInfo *mCapEx = p_il2cpp_class_get_method_from_name(crashRepCls, "set_enableCaptureExceptions", 1);
+        void *capFn = mCapEx ? *(void **)mCapEx : NULL;
+        if (capFn && !orig_CrashReport_SetBool) {
+            ROL_SafeHook(capFn, (void *)hook_CrashReport_SetBool, (void **)&orig_CrashReport_SetBool, "CrashReportHandler.set_enableCaptureExceptions");
+            hook_CrashReport_SetBool(false, NULL);
         }
     }
 
@@ -38761,6 +39068,16 @@ static BOOL setup_game_hooks() {
         if (m5) {
             orig_NSURLSession_uploadTaskWithRequestDataCompletion = (NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *, NSData *, void (^)(NSData *, NSURLResponse *, NSError *)))method_getImplementation(m5);
             method_setImplementation(m5, (IMP)hook_NSURLSession_uploadTaskWithRequestDataCompletion);
+        }
+        Method m6 = class_getInstanceMethod(clsSession, @selector(uploadTaskWithRequest:fromFile:completionHandler:));
+        if (m6) {
+            orig_NSURLSession_uploadTaskWithRequestFileCompletion = (NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *, NSURL *, void (^)(NSData *, NSURLResponse *, NSError *)))method_getImplementation(m6);
+            method_setImplementation(m6, (IMP)hook_NSURLSession_uploadTaskWithRequestFileCompletion);
+        }
+        Method m7 = class_getInstanceMethod(clsSession, @selector(downloadTaskWithRequest:));
+        if (m7) {
+            orig_NSURLSession_downloadTaskWithRequest = (id (*)(id, SEL, NSURLRequest *))method_getImplementation(m7);
+            method_setImplementation(m7, (IMP)hook_NSURLSession_downloadTaskWithRequest);
         }
         ROL_Log(@"[ROLNetBlock] ✅ Đã swizzle NSURLSession chặn Unity/Crash/Report Telemetry!");
     }

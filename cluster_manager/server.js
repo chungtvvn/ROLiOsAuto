@@ -2951,7 +2951,7 @@ async function rebalanceFreeServersAndZones({ forceServerHop = false, reason = '
   }
   if (onlineFarmers.length === 0) return { serverMoves: [], zoneMoves: [] };
 
-  // 1. Phân bổ đều sang 8 Server Free (ưu tiên tách riêng DK sang các server khác nhau trước, sau đó dàn đều Elf max 2/sv)
+  // 1. Phân bổ đều sang 8 Server Free (ưu tiên tách riêng DK trùng server; hạn chế hop server gây login lại nhiều lần!)
   const serverLoads = new Map(FREE_SERVERS.map(s => [s, []]));
   onlineFarmers.forEach(f => {
     if (f.svNum && serverLoads.has(f.svNum)) serverLoads.get(f.svNum).push(f);
@@ -2959,18 +2959,18 @@ async function rebalanceFreeServersAndZones({ forceServerHop = false, reason = '
 
   const maxPerServer = Math.max(2, Math.ceil(onlineFarmers.length / FREE_SERVERS.length));
   const serverMoves = [];
-  const HOP_COOLDOWN_MS = forceServerHop ? (60 * 1000) : (25 * 60 * 1000);
+  const HOP_COOLDOWN_MS = forceServerHop ? (60 * 1000) : (90 * 60 * 1000);
 
-  // Tách DK trùng server trước, rồi tách các server vượt quá maxPerServer
+  // Tách DK trùng server trước, chỉ tách server khác khi quá đông (>= maxPerServer + 1 và session đủ ổn định)
   const candidates = [...onlineFarmers].sort((a, b) => (b.isDk ? 1 : 0) - (a.isDk ? 1 : 0));
   for (const f of candidates) {
     if (f.isBusy || !f.botRunning) continue;
-    if (!forceServerHop && f.sessionMin < 2) continue;
+    if (!forceServerHop && f.sessionMin < 10) continue;
     if (now - (lastServerHopAt.get(f.ip) || 0) < HOP_COOLDOWN_MS) continue;
 
     const curList = f.svNum ? (serverLoads.get(f.svNum) || []) : [];
     const dkConflict = f.isDk && f.svNum && curList.filter(x => x.isDk).length > 1;
-    const overCap = !f.svNum || curList.length > maxPerServer;
+    const overCap = !f.svNum || curList.length >= (forceServerHop ? (maxPerServer + 1) : Math.max(3, maxPerServer + 1));
     if (!dkConflict && !overCap) continue;
 
     // Chọn server free có ít máy nhất (và 0 DK nếu f là DK)
