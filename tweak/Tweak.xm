@@ -79,7 +79,8 @@ typedef NS_ENUM(NSInteger, ROLBotState) {
     ROLBotStateDoingQuest150,
     ROLBotStateDoingPostQuestTrade,
     ROLBotStateGoingToVault,
-    ROLBotStateStashingVault
+    ROLBotStateStashingVault,
+    ROLBotStateBrowsingLorenciaPShops
 };
 
 static ROLBotState g_botState = ROLBotStateIdle;
@@ -121,9 +122,9 @@ static const ROLLevelPatrolPreset g_levelPatrolPresets[] = {
         {65, 186}, {60, 190}, {66, 210}, {66, 224}, {58, 236}, {44, 238},
         {30, 230}, {24, 214}, {36, 195}, {34, 190}, {46, 186}, {60, 192}
     } },
-    { "atlans1",     "🌊 Atlans 1 Vùng Biển Cạn (Lv 80-130)",     "Atlans 1",    "Atlans 1",    80,  130, 14, {
-        {38, 19}, {50, 20}, {62, 18}, {74, 20}, {85, 23}, {86, 27}, {76, 35},
-        {69, 45}, {66, 52}, {61, 49}, {49, 51}, {41, 41}, {38, 29}, {39, 19}
+    { "atlans1",     "🌊 Atlans 1 Vùng Biển Cạn & Vịnh Bắc (Lv 80-150)","Atlans 1", "Atlans 1",    80,  150, 17, {
+        {39, 19}, {53, 21}, {61, 18}, {75, 18}, {82, 20}, {74, 32}, {73, 37}, {72, 51},
+        {65, 51}, {58, 49}, {48, 52}, {34, 53}, {28, 60}, {25, 46}, {23, 41}, {27, 34}, {39, 25}
     } },
     { "losttower1",  "🗼 Lost Tower 1 Toàn Tầng 4 Cánh (Lv 90-130)","LT 1",        "Lost Tower",  90,  130, 63, {
         {219, 88}, {221, 102}, {219, 88}, {213, 88}, {213, 115}, {207, 96}, {203, 96}, {192, 119},
@@ -139,11 +140,11 @@ static const ROLLevelPatrolPreset g_levelPatrolPresets[] = {
         {10, 84}, {22, 82}, {35, 82}, {40, 93}, {33, 101}, {21, 100}, {16, 102},
         {6, 96}, {5, 84}, {8, 76}, {20, 79}, {32, 78}, {20, 82}, {11, 84}
     } },
-    { "atlans2",     "🌊 Atlans 2 Rạn San Hô & Biển Bắc (Lv 130-180)","Atlans 2",  "Atlans 2",   130,  180, 32, {
-        {224, 52}, {212, 54}, {200, 52}, {187, 52}, {175, 55}, {164, 61}, {152, 64}, {139, 64},
-        {130, 72}, {123, 82}, {114, 91}, {105, 100}, {96, 109}, {90, 120}, {86, 126}, {89, 134},
-        {101, 135}, {113, 133}, {125, 133}, {136, 129}, {141, 123}, {150, 114}, {161, 108}, {171, 104},
-        {181, 97}, {193, 98}, {205, 95}, {211, 89}, {216, 77}, {225, 69}, {226, 57}, {225, 52}
+    { "atlans2",     "🌊 Atlans 2 Rạn San Hô & Biển Bắc (Lv 130-180)","Atlans 2",  "Atlans 2",   130,  180, 30, {
+        {221, 51}, {207, 56}, {193, 53}, {186, 54}, {175, 59}, {161, 60}, {148, 63}, {135, 70},
+        {125, 80}, {115, 90}, {114, 91}, {103, 101}, {92, 111}, {84, 123}, {89, 135}, {99, 143},
+        {112, 136}, {126, 131}, {128, 132}, {141, 127}, {154, 120}, {163, 109}, {165, 107}, {179, 102},
+        {193, 101}, {204, 96}, {217, 89}, {224, 76}, {226, 70}, {224, 59}
     } },
     { "losttower7",  "🗼 Lost Tower 7 Toàn Tầng Đền Balrog (Lv 130-180)","LT 7",    "Lost Tower 7",130, 180, 57, {
         {15, 87}, {50, 87}, {51, 93}, {46, 97}, {16, 99}, {16, 109}, {50, 110}, {50, 121},
@@ -155,11 +156,13 @@ static const ROLLevelPatrolPreset g_levelPatrolPresets[] = {
         {36, 121}, {50, 119}, {50, 112}, {36, 107}, {36, 98}, {49, 95}, {51, 93}, {50, 89},
         {49, 88}
     } },
-    { "atlans3",     "🌊 Atlans 3 Biển Sâu Vepar (Lv 150-220)",   "Atlans 3",    "Atlans 3",   150,  220, 30, {
-        {78, 164}, {92, 177}, {105, 177}, {117, 174}, {129, 170}, {141, 170}, {151, 163}, {157, 159},
-        {168, 162}, {173, 167}, {173, 178}, {168, 189}, {158, 195}, {146, 198}, {136, 204}, {124, 205},
-        {112, 210}, {100, 212}, {88, 212}, {100, 211}, {125, 210}, {137, 207}, {149, 203}, {169, 188},
-        {172, 176}, {158, 159}, {137, 164}, {113, 171}, {91, 181}, {75, 172}
+    { "atlans3",     "🌊 Atlans 3 Biển Sâu Vepar & Đỉnh Hydra (Lv 150-220)","Atlans 3","Atlans 3",150,  220, 44, {
+        {75, 164}, {63, 173}, {48, 173}, {44, 166}, {29, 166}, {28, 166}, {41, 173}, {54, 176},
+        {68, 178}, {83, 178}, {98, 178}, {112, 177}, {125, 170}, {137, 170}, {150, 163}, {162, 157},
+        {164, 160}, {176, 169}, {171, 182}, {163, 194}, {150, 200}, {145, 200}, {132, 207}, {118, 208},
+        {104, 212}, {103, 212}, {89, 213}, {103, 212}, {117, 208}, {128, 204}, {143, 204}, {156, 198},
+        {162, 195}, {172, 184}, {176, 170}, {166, 159}, {154, 160}, {153, 161}, {140, 168}, {125, 168},
+        {116, 175}, {102, 179}, {87, 179}, {75, 170}
     } },
     { "tarkan1",     "🏜️ Tarkan 1 Cửa Sa Mạc (Lv 180-240)",      "Tarkan 1",    "Tarkan 1",   180,  240, 16, {
         {148, 90}, {138, 90}, {132, 76}, {145, 66}, {157, 74}, {163, 92}, {164, 98}, {168, 102},
@@ -267,6 +270,42 @@ static uint16_t s_clusterBusyZoneMask = 0;
 static NSTimeInterval s_clusterBusyZoneMaskUpdatedAt = 0;
 static int s_cachedNearbyCompetitors = 0;
 static int s_deviasEmptyStationStreak = 0;
+
+// ==============================================================================
+// PHÂN KHU BIỂN ATLANS 1, 2, 3 (12 VÙNG SAN HÔ 100%-LOS TRÊN EncTerrain8.att)
+// Cho phép phân tán nhóm nhân vật Lv 150+ và bơi mượt từ bãi này sang bãi kia khi đông người / ít quái (KHÔNG warp lặp về cổng!)
+// ==============================================================================
+typedef struct {
+    const char *name;
+    int atlansFloor; // 1 = Atlans 1, 2 = Atlans 2, 3 = Atlans 3
+    int pointCount;
+    TileCoord points[24];
+} ROLAtlansSubZone;
+
+static const ROLAtlansSubZone g_atlansSubZones[12] = {
+    { "A1-Z1 CuaDong-Vepar",    1,  8, { {39, 19}, {53, 21}, {57, 18}, {71, 20}, {74, 20}, {66, 30}, {54, 25}, {40, 20} } },
+    { "A1-Z2 VinhBac-Bahamut",  1,  9, { {43, 41}, {51, 52}, {56, 50}, {49, 55}, {37, 64}, {29, 65}, {25, 51}, {25, 48}, {40, 48} } },
+    { "A1-Z3 RanhBac-Valkyrie", 1, 18, { {29, 68}, {24, 82}, {24, 84}, {24, 98}, {29, 109}, {32, 108}, {44, 106}, {51, 93}, {52, 92}, {65, 85}, {66, 84}, {53, 91}, {50, 94}, {44, 106}, {32, 106}, {21, 101}, {25, 92}, {26, 78} } },
+    { "A1-Z4 ThungLung-Nam",    1, 10, { {144, 18}, {155, 13}, {168, 18}, {182, 18}, {186, 20}, {173, 23}, {161, 14}, {154, 16}, {152, 21}, {144, 19} } },
+    { "A2-Z1 CongDong-SanHo",   2, 10, { {221, 52}, {207, 56}, {200, 53}, {186, 56}, {178, 56}, {178, 55}, {192, 53}, {199, 55}, {213, 60}, {219, 65} } },
+    { "A2-Z2 KheGiua-Valkyrie", 2,  9, { {174, 57}, {161, 62}, {152, 63}, {138, 66}, {132, 70}, {145, 65}, {150, 64}, {164, 61}, {168, 60} } },
+    { "A2-Z3 BienBac-KheSau",   2, 12, { {215, 77}, {214, 91}, {203, 96}, {189, 100}, {182, 98}, {171, 108}, {162, 108}, {176, 105}, {186, 98}, {200, 100}, {211, 92}, {214, 78} } },
+    { "A2-Z4 LongChao-TayBac",  2, 20, { {142, 124}, {129, 130}, {124, 134}, {110, 137}, {96, 135}, {95, 135}, {84, 131}, {89, 121}, {91, 121}, {96, 109}, {107, 99}, {108, 98}, {97, 107}, {88, 118}, {84, 132}, {94, 143}, {108, 140}, {122, 135}, {126, 132}, {139, 127} } },
+    { "A3-Z1 VinhTay-Vepar",    3, 11, { {64, 165}, {55, 176}, {44, 167}, {42, 165}, {28, 165}, {27, 166}, {35, 172}, {49, 176}, {55, 175}, {68, 170}, {72, 170} } },
+    { "A3-Z2 SanGiua-Lizard",   3, 11, { {80, 175}, {94, 179}, {98, 179}, {112, 179}, {120, 177}, {131, 169}, {138, 170}, {124, 169}, {118, 174}, {104, 179}, {94, 178} } },
+    { "A3-Z3 RanhDong-Silver",  3, 14, { {150, 164}, {161, 157}, {164, 160}, {176, 169}, {175, 172}, {171, 186}, {170, 187}, {159, 197}, {156, 196}, {169, 189}, {172, 178}, {174, 167}, {163, 157}, {152, 162} } },
+    { "A3-Z4 DinhHydra-Sau",    3, 12, { {154, 197}, {141, 204}, {136, 204}, {122, 208}, {114, 209}, {100, 212}, {89, 213}, {103, 212}, {117, 207}, {132, 207}, {145, 200}, {145, 199} } }
+};
+
+static int s_activeAtlansSubZoneIdx = -1;
+static NSTimeInterval s_atlansSubZoneNextRotateAt = 0;
+static NSTimeInterval s_atlansSubZoneEnteredAt = 0;
+static NSTimeInterval s_atlansSubZoneVisitedAt[12] = {};
+static NSTimeInterval s_atlansSubZoneCrowdedUntil[12] = {};
+static NSTimeInterval s_atlansSubZoneLowMonUntil[12] = {};
+static int s_atlansCrowdStreak = 0;
+static NSTimeInterval s_lastAtlansCrowdHitAt = 0;
+static int s_atlansEmptyStationStreak = 0;
 
 @class ROLSettings;
 
@@ -2364,6 +2403,7 @@ static int (*MuItem_GetSetOption)(void *item) = NULL;
 static bool (*MuItem_GetHasSkillOption)(void *item) = NULL;
 static bool (*MuItem_GetHasLuckOption)(void *item) = NULL;
 static int (*MuItem_GetOption3)(void *item) = NULL;
+static void* (*MuItem_FromPacket)(void *rawByteArr, int offset) = NULL;
 static Il2CppClass *s_itemClass = NULL;
 
 static BOOL init_il2cpp_runtime() {
@@ -4124,7 +4164,17 @@ static void (*MuLoginClient_SendNpcTalk)(void *client, int npcIndex) = NULL;
 static void (*MuLoginClient_SendNpcTalkClose)(void *client) = NULL;
 static void (*MuLoginClient_SendShopClose)(void *client) = NULL;
 static void (*MuLoginClient_SendBuy)(void *client, int slotIndex) = NULL;
+static void (*MuLoginClient_SendItemUse)(void *client, int slot, int targetSlot, int useType) = NULL;
 static void (*MuLoginClient_SendQuestStateRequest)(void *client, int idx, int state) = NULL;
+static bool (*MuLoginClient_TryGetPShopTitle)(void *client, int index, void **outTitle) = NULL;
+static void (*MuLoginClient_SendPShopItemList)(void *client, int index, void *nameStr) = NULL;
+static void (*MuLoginClient_SendPShopBuy)(void *client, int lin) = NULL;
+static void (*MuLoginClient_SendPShopLeave)(void *client) = NULL;
+static void* (*MuLoginClient_GetPShopTheirsSnapshot)(void *client) = NULL;
+static int (*MuLoginClient_PShopTheirPriceOf)(void *client, int lin) = NULL;
+static bool (*MuLoginClient_get_PShopBuyOpen)(void *client) = NULL;
+static int (*MuLoginClient_get_PShopSellerIndex)(void *client) = NULL;
+static int (*MuLoginClient_get_PShopVersion)(void *client) = NULL;
 
 static size_t g_offset_quest = 0; // GameBootstrap._quest (WorldOfMu.World.CsQuest)
 static int (*CsQuest_GetQuestState)(void *quest, int questIndex) = NULL;
@@ -8958,6 +9008,154 @@ static void checkAndAutoEquipQuiver(void *self, void *login, ROLSettings *cfg, N
 }
 
 static inline uint32_t getUnlockedInvSlotLimit(void *login, uint32_t numSlots);
+static int findEmpty2x3BagSlot(void *login, uint64_t skipMask);
+static void beginGoingToSupplyNpc(void *bootstrap, ROLSettings *cfg, NSTimeInterval now, NSString *customStatus);
+
+static inline int calculateElfWeaponQualityScore(int cat, int sub, int level, uint8_t excFlags, bool hasLuck, int opt3, bool isAncient, bool hasSkill) {
+    int score = calculateItemQualityScore(cat, sub, level, 0, 0, excFlags, hasLuck, opt3, isAncient);
+    if (cat == 4) {
+        if (hasSkill) score += 45;
+        // Ưu tiên vượt trội cho Bluewing Crossbow + Skill (cat=4, sub=13, hasSkill) & các Nỏ cấp cao + Skill (Aquagold 14, Saint 16, Divine 18, Great Reign 19)
+        // để luôn thay thế toàn bộ Cung shop / Cung thường / Cung Exc cấp thấp cũ!
+        if (isCrossbowSub(sub) && sub >= 13 && hasSkill) {
+            score += 280 + (sub - 13) * 15;
+        }
+    }
+    return score;
+}
+
+static void getByteObjItemRequirements(void *byteObj, int *outStr, int *outAgi, int *outEne, int *outLvl, bool *outHasSkill) {
+    int reqStr = 0, reqAgi = 0, reqEne = 0, reqLvl = 0;
+    bool hasSkill = false;
+    if (byteObj && (uintptr_t)byteObj > 0x100000000) {
+        uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
+        hasSkill = ((raw[1] & 0x80) != 0);
+        int16_t fullType = getItemTypeFromByteObj(byteObj);
+        int cat = (fullType >= 0) ? (fullType / 512) : -1;
+        int sub = (fullType >= 0) ? (fullType % 512) : -1;
+        int lvl = (raw[1] >> 3) & 0x0F;
+
+        bool parsedFromMuItem = false;
+        if (MuItem_FromPacket) {
+            @try {
+                void *muItem = MuItem_FromPacket(byteObj, 0);
+                if (muItem && (uintptr_t)muItem > 0x100000000) {
+                    reqStr = *(int32_t *)((uintptr_t)muItem + 0x54);
+                    reqAgi = *(int32_t *)((uintptr_t)muItem + 0x58);
+                    reqEne = *(int32_t *)((uintptr_t)muItem + 0x5c);
+                    reqLvl = *(int32_t *)((uintptr_t)muItem + 0x68);
+                    if (MuItem_GetHasSkillOption) hasSkill = MuItem_GetHasSkillOption(muItem);
+                    parsedFromMuItem = true;
+                }
+            } @catch (id ex) {}
+        }
+        if (!parsedFromMuItem) {
+            if (cat == 4 && sub == 13) {
+                // Fallback chuẩn công thức MU cho Bluewing Crossbow (DropLvl=68, StrCoeff=40, AgiCoeff=110)
+                int dropLvl = 68 + lvl * 3;
+                reqStr = 20 + ((40 * dropLvl * 3) / 100) + 2;
+                reqAgi = 20 + ((110 * dropLvl * 3) / 100) + 2;
+            } else if (cat == 12 && sub == 17) {
+                reqLvl = 130;
+            }
+        }
+    }
+    if (outStr) *outStr = reqStr;
+    if (outAgi) *outAgi = reqAgi;
+    if (outEne) *outEne = reqEne;
+    if (outLvl) *outLvl = reqLvl;
+    if (outHasSkill) *outHasSkill = hasSkill;
+}
+
+static bool canHeroCurrentlyEquipByteObj(void *login, ROLSettings *cfg, void *byteObj, int *outNeedStr, int *outNeedAgi) {
+    int reqStr = 0, reqAgi = 0, reqEne = 0, reqLvl = 0;
+    getByteObjItemRequirements(byteObj, &reqStr, &reqAgi, &reqEne, &reqLvl, NULL);
+    if (outNeedStr) *outNeedStr = reqStr;
+    if (outNeedAgi) *outNeedAgi = reqAgi;
+    if (!login || (uintptr_t)login < 0x100000000) return true;
+    int curStr = (g_offset_login_str > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_str) : 0;
+    int curAgi = (g_offset_login_agi > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_agi) : 0;
+    int curEne = (g_offset_login_ene > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_ene) : 0;
+    int curLvl = cfg ? (int)cfg.heroLevel : 0;
+    if (reqStr > 0 && curStr > 0 && curStr < reqStr) return false;
+    if (reqAgi > 0 && curAgi > 0 && curAgi < reqAgi) return false;
+    if (reqEne > 0 && curEne > 0 && curEne < reqEne) return false;
+    if (reqLvl > 0 && curLvl > 0 && curLvl < reqLvl) return false;
+    return true;
+}
+
+static void getElfPendingCrossbowStatTargets(void *login, ROLSettings *cfg, int *outNeedStr, int *outNeedAgi, bool *outHasCrossbowSkillEquipped, bool *outHasCrossbowSkillInBag) {
+    if (outNeedStr) *outNeedStr = 0;
+    if (outNeedAgi) *outNeedAgi = 0;
+    if (outHasCrossbowSkillEquipped) *outHasCrossbowSkillEquipped = false;
+    if (outHasCrossbowSkillInBag) *outHasCrossbowSkillInBag = false;
+    if (!login || (uintptr_t)login < 0x100000000 || g_offset_invSlots == 0) return;
+
+    void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
+    if (!invSlots || (uintptr_t)invSlots < 0x100000000) return;
+    uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
+    if (numSlots <= 12) return;
+    uint32_t maxUnlocked = getUnlockedInvSlotLimit(login, numSlots);
+
+    int eqScore = 0;
+    bool eqXbowSkill = false;
+    for (uint32_t es = 0; es <= 1 && es < numSlots; es++) {
+        void *eObj = ((void **)((uintptr_t)invSlots + 0x20))[es];
+        if (!eObj || (uintptr_t)eObj < 0x100000000) continue;
+        int16_t et = getItemTypeFromByteObj(eObj);
+        if (et < 0 || (et / 512) != 4 || isQuiverItem(et, eObj)) continue;
+        int esub = et % 512;
+        uint8_t *eraw = (uint8_t *)((uintptr_t)eObj + 0x20);
+        int elvl = (eraw[1] >> 3) & 0x0F;
+        bool eluck = ((eraw[1] & 0x04) != 0);
+        int eopt3 = (eraw[1] & 0x03);
+        uint8_t eexc = eraw[3] & 0x3F;
+        bool eanc = ((eraw[4] & 0x0F) != 0);
+        bool esk = ((eraw[1] & 0x80) != 0);
+        int sc = calculateElfWeaponQualityScore(4, esub, elvl, eexc, eluck, eopt3, eanc, esk);
+        if (sc > eqScore) eqScore = sc;
+        int baseBluewingSkillScore = calculateElfWeaponQualityScore(4, 13, 0, 0, false, 0, false, true);
+        if ((isCrossbowSub(esub) && esub >= 13 && esk) || sc >= baseBluewingSkillScore) {
+            eqXbowSkill = true;
+        }
+    }
+    if (outHasCrossbowSkillEquipped) *outHasCrossbowSkillEquipped = eqXbowSkill;
+
+    int bestBagScore = eqScore;
+    int targetStr = 0, targetAgi = 0;
+    bool bagXbowSkill = false;
+    for (uint32_t s = 12; s < maxUnlocked; s++) {
+        void *bObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
+        if (!bObj || (uintptr_t)bObj < 0x100000000) continue;
+        int16_t bt = getItemTypeFromByteObj(bObj);
+        if (bt < 0 || (bt / 512) != 4 || isQuiverItem(bt, bObj)) continue;
+        int bsub = bt % 512;
+        uint8_t *braw = (uint8_t *)((uintptr_t)bObj + 0x20);
+        int blvl = (braw[1] >> 3) & 0x0F;
+        bool bluck = ((braw[1] & 0x04) != 0);
+        int bopt3 = (braw[1] & 0x03);
+        uint8_t bexc = braw[3] & 0x3F;
+        bool banc = ((braw[4] & 0x0F) != 0);
+        bool bsk = ((braw[1] & 0x80) != 0);
+        if (isCrossbowSub(bsub) && bsub >= 13 && bsk) {
+            bagXbowSkill = true;
+            int sc = calculateElfWeaponQualityScore(4, bsub, blvl, bexc, bluck, bopt3, banc, bsk);
+            if (sc > bestBagScore) {
+                int rS = 0, rA = 0, rE = 0, rL = 0;
+                getByteObjItemRequirements(bObj, &rS, &rA, &rE, &rL, NULL);
+                if (rL <= 0 || !cfg || cfg.heroLevel <= 0 || cfg.heroLevel >= rL) {
+                    bestBagScore = sc;
+                    targetStr = rS;
+                    targetAgi = rA;
+                }
+            }
+        }
+    }
+    if (outHasCrossbowSkillInBag) *outHasCrossbowSkillInBag = bagXbowSkill;
+    if (outNeedStr) *outNeedStr = targetStr;
+    if (outNeedAgi) *outNeedAgi = targetAgi;
+}
+
 static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, NSTimeInterval now) {
     if (!login || !cfg || !cfg.autoUpgradeGear || !MuLoginClient_SendItemMove) return;
     if (g_botState == ROLBotStateBuyingGear || g_botState == ROLBotStateBuyingSupplies) return;
@@ -9094,14 +9292,14 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
             }
         }
 
-        // Trường hợp 3: Cung đã ở Slot 1 (tay trái), nhưng Slot 0 lại có vật phẩm lạ (không phải Quiver)
+        // Trường hợp 3: Cung đã ở Slot 1 (tay trái), nhưng Slot 0 lại có vật phẩm lạ hoặc nhầm Đạn nỏ (Bolt sub=7)
         if (isBow1 && !isCrossbowSub(t1 % 512)) {
             if (slot0Obj && (uintptr_t)slot0Obj > 0x100000000) {
                 int16_t cur0T = getItemTypeFromByteObj(slot0Obj);
-                if (cur0T >= 0 && !isQuiverItem(cur0T, slot0Obj)) {
-                    int emptyBagSlot = findFirstEmptyBagSlotForGear(login, 0);
+                if (cur0T >= 0 && (!isQuiverItem(cur0T, slot0Obj) || (cur0T % 512) != 15)) {
+                    int emptyBagSlot = isQuiverItem(cur0T, slot0Obj) ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmptyBagSlotForGear(login, 0);
                     if (emptyBagSlot >= 12) {
-                        ROL_Log(@"[ROLAuto Upgrade] 🏹 Tháo vật phẩm lạ ở Slot 0 -> balo slot %d để lắp Tên!", emptyBagSlot);
+                        ROL_Log(@"[ROLAuto Upgrade] 🏹 Tháo vật phẩm/đạn lệch loại ở Slot 0 -> balo slot %d để lắp Tên!", emptyBagSlot);
                         s_quiverEquipPauseUntil = now + 1.2;
                         MuLoginClient_SendItemMove(login, 0, emptyBagSlot);
                         return;
@@ -9110,14 +9308,14 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
             }
         }
         
-        // Trường hợp 4: Nỏ đã ở Slot 0 (tay phải), nhưng Slot 1 lại có vật phẩm lạ (không phải Bolt)
+        // Trường hợp 4: Nỏ đã ở Slot 0 (tay phải), nhưng Slot 1 lại có vật phẩm lạ hoặc nhầm Tên cung (Arrow sub=15)
         if (isBow0 && isCrossbowSub(t0 % 512)) {
             if (slot1Obj && (uintptr_t)slot1Obj > 0x100000000) {
                 int16_t cur1T = getItemTypeFromByteObj(slot1Obj);
-                if (cur1T >= 0 && !isQuiverItem(cur1T, slot1Obj)) {
-                    int emptyBagSlot = findFirstEmptyBagSlotForGear(login, 0);
+                if (cur1T >= 0 && (!isQuiverItem(cur1T, slot1Obj) || (cur1T % 512) == 15)) {
+                    int emptyBagSlot = isQuiverItem(cur1T, slot1Obj) ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmptyBagSlotForGear(login, 0);
                     if (emptyBagSlot >= 12) {
-                        ROL_Log(@"[ROLAuto Upgrade] 🏹 Tháo vật phẩm lạ ở Slot 1 -> balo slot %d để lắp Đạn nỏ!", emptyBagSlot);
+                        ROL_Log(@"[ROLAuto Upgrade] 🏹 Tháo vật phẩm/tên cũ ở Slot 1 -> balo slot %d để lắp Đạn nỏ (Bolt)!", emptyBagSlot);
                         s_quiverEquipPauseUntil = now + 1.2;
                         MuLoginClient_SendItemMove(login, 1, emptyBagSlot);
                         return;
@@ -9139,12 +9337,13 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                     int bopt3 = (braw[1] & 0x03);
                     uint8_t bexc = braw[3] & 0x3F;
                     bool banc = ((braw[4] & 0x0F) != 0);
-                    curBowScore = calculateItemQualityScore(bt / 512, bt % 512, blvl, 0, 0, bexc, bluck, bopt3, banc);
+                    bool bskill = ((braw[1] & 0x80) != 0);
+                    curBowScore = calculateElfWeaponQualityScore(bt / 512, bt % 512, blvl, bexc, bluck, bopt3, banc, bskill);
                 }
             }
         }
         
-        // 1.1 Tìm Cung tốt nhất trong Balo
+        // 1.1 Tìm Cung/Nỏ tốt nhất trong Balo ĐÃ ĐỦ CHỈ SỐ ĐEO (STR / AGI / LVL)
         int bestBowBagSlot = -1;
         int bestBowScore = curBowScore;
         for (uint32_t s = 12; s < numSlots; s++) {
@@ -9163,30 +9362,75 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
             int opt3 = (raw[1] & 0x03);
             uint8_t exc = raw[3] & 0x3F;
             bool ancient = ((raw[4] & 0x0F) != 0);
-            int score = calculateItemQualityScore(cat, sub, lvl, 0, 0, exc, luck, opt3, ancient);
+            bool hasSkill = ((raw[1] & 0x80) != 0);
+            int score = calculateElfWeaponQualityScore(cat, sub, lvl, exc, luck, opt3, ancient, hasSkill);
             if (score > bestBowScore) {
+                int needS = 0, needA = 0;
+                if (!canHeroCurrentlyEquipByteObj(login, cfg, byteObj, &needS, &needA)) {
+                    static NSTimeInterval s_lastWaitStrLog = 0;
+                    if (now - s_lastWaitStrLog >= 25.0) {
+                        s_lastWaitStrLog = now;
+                        int curS = (g_offset_login_str > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_str) : 0;
+                        int curA = (g_offset_login_agi > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_agi) : 0;
+                        ROL_Log(@"[ROLAuto Upgrade] ⏳ Balo slot %u có vũ khí mạnh hơn (sub=%d+%d, sk=%d, Score=%d > %d) nhưng chờ cộng đủ chỉ số (STR %d/%d, AGI %d/%d)...",
+                                s, sub, lvl, (int)hasSkill, score, curBowScore, curS, needS, curA, needA);
+                    }
+                    continue;
+                }
                 bestBowScore = score;
                 bestBowBagSlot = (int)s;
             }
         }
         
-        // Nếu chưa có Cung hoặc có Cung tốt hơn trong Balo -> Tháo vũ khí cũ trước (nếu slot đích đang bận), rồi lắp vũ khí mới vào targetWSlot!
+        // Nếu chưa có Cung/Nỏ hoặc có Cung/Nỏ tốt hơn trong Balo đã đủ chỉ số -> Tháo sạch cả vũ khí cũ lẫn tên lệch loại ở 2 tay trước, rồi lắp vào targetWSlot!
         if (bestBowBagSlot >= 12) {
             void *bestBowObj = ((void **)((uintptr_t)invSlots + 0x20))[bestBowBagSlot];
             int16_t bFullType = bestBowObj ? getItemTypeFromByteObj(bestBowObj) : -1;
             int bSub = (bFullType >= 0 ? (bFullType % 512) : 0);
             int targetWSlot = getElfWeaponEquipSlot(bSub);
+            int otherHandSlot = (targetWSlot == 0) ? 1 : 0;
             int newAmmoType = isCrossbowSub(bSub) ? 1 : 0;
 
             void *curTargetObj = ((void **)((uintptr_t)invSlots + 0x20))[targetWSlot];
             if (curTargetObj && (uintptr_t)curTargetObj > 0x100000000 && getItemTypeFromByteObj(curTargetObj) >= 0) {
-                int emptyOldWpnBag = findFirstEmptyBagSlotForGear(login, 0);
-                if (emptyOldWpnBag >= 12) {
-                    ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo vũ khí cũ ở slot %d -> balo slot %d trước khi lắp %s mới (balo %d)!",
-                            targetWSlot, emptyOldWpnBag, isCrossbowSub(bSub) ? "Nỏ" : "Cung", bestBowBagSlot);
+                int16_t ct = getItemTypeFromByteObj(curTargetObj);
+                int emptyOldBag = isQuiverItem(ct, curTargetObj) ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmpty2x4BagSlot(login, 0);
+                if (emptyOldBag < 12 && !isQuiverItem(ct, curTargetObj)) emptyOldBag = findFirstEmptyBagSlotForGear(login, 0);
+                if (emptyOldBag >= 12) {
+                    ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo vật phẩm ở slot đích %d -> balo slot %d trước khi lắp %s mới (balo %d)!",
+                            targetWSlot, emptyOldBag, isCrossbowSub(bSub) ? "Nỏ" : "Cung", bestBowBagSlot);
                     s_quiverEquipPauseUntil = now + 1.2;
-                    MuLoginClient_SendItemMove(login, targetWSlot, emptyOldWpnBag);
+                    MuLoginClient_SendItemMove(login, targetWSlot, emptyOldBag);
                     return;
+                } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming) {
+                    ROL_Log(@"[ROLAuto Upgrade] 🧹 Balo kín chỗ tháo vũ khí cũ -> Về Lala dọn rác & thay %s mới!", isCrossbowSub(bSub) ? "Nỏ" : "Cung");
+                    beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi để thay Nỏ mới...");
+                    return;
+                }
+            }
+
+            // QUAN TRỌNG: Khi đổi từ Cung (Slot 1) sang Nỏ (Slot 0) hoặc ngược lại, BẮT BUỘC tháo vũ khí 2 tay cũ (và đạn lệch loại) ở tay đối diện trước!
+            void *otherObj = ((void **)((uintptr_t)invSlots + 0x20))[otherHandSlot];
+            if (otherObj && (uintptr_t)otherObj > 0x100000000) {
+                int16_t ot = getItemTypeFromByteObj(otherObj);
+                bool otherIsWeapon = (ot >= 0 && !isQuiverItem(ot, otherObj));
+                bool otherIsMismatchAmmo = (ot >= 0 && isQuiverItem(ot, otherObj) &&
+                                            ((newAmmoType == 1 && (ot % 512) == 15) || (newAmmoType == 0 && (ot % 512) != 15)));
+                if (otherIsWeapon || otherIsMismatchAmmo) {
+                    int emptyOtherBag = otherIsMismatchAmmo ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmpty2x4BagSlot(login, 0);
+                    if (emptyOtherBag < 12 && otherIsWeapon) emptyOtherBag = findFirstEmptyBagSlotForGear(login, 0);
+                    if (emptyOtherBag >= 12) {
+                        ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo %s cũ ở tay đối diện (slot %d -> balo %d) để lắp %s mới vào slot %d!",
+                                otherIsWeapon ? "vũ khí 2H" : "tên cũ", otherHandSlot, emptyOtherBag,
+                                isCrossbowSub(bSub) ? "Nỏ" : "Cung", targetWSlot);
+                        s_quiverEquipPauseUntil = now + 1.2;
+                        MuLoginClient_SendItemMove(login, otherHandSlot, emptyOtherBag);
+                        return;
+                    } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming) {
+                        ROL_Log(@"[ROLAuto Upgrade] 🧹 Balo thiếu ô 2x4 tháo Cung cũ -> Về Lala bán rác/tên thừa để thay Nỏ mới!");
+                        beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi tháo Cung cũ thay Nỏ...");
+                        return;
+                    }
                 }
             }
 
@@ -9450,6 +9694,67 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
 
 static inline bool isHeroClassEvolved(NSString *cls);
 
+static void getElfLv140AcquisitionNeeds(void *bootstrap, void *login, ROLSettings *cfg, bool *outNeedOrbPen, bool *outNeedBluewingSkill, int *outOrbBagSlot) {
+    bool needOrb = false;
+    bool needXbow = false;
+    int orbSlot = -1;
+    if (cfg && isHeroElfClass(cfg)) {
+        bool hasPenSkill = (bootstrap && GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(bootstrap, 52) >= 0);
+        bool xbowEq = false, xbowBag = false;
+        getElfPendingCrossbowStatTargets(login, cfg, NULL, NULL, &xbowEq, &xbowBag);
+        needXbow = (!xbowEq && !xbowBag);
+
+        if (!hasPenSkill && login && (uintptr_t)login > 0x100000000 && g_offset_invSlots > 0) {
+            void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
+            if (invSlots && (uintptr_t)invSlots > 0x100000000) {
+                uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
+                uint32_t maxU = getUnlockedInvSlotLimit(login, numSlots);
+                for (uint32_t s = 12; s < maxU; s++) {
+                    void *bObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
+                    if (!bObj || (uintptr_t)bObj < 0x100000000) continue;
+                    int16_t t = getItemTypeFromByteObj(bObj);
+                    if (t >= 0 && (t / 512) == 12 && (t % 512) == 17) {
+                        orbSlot = (int)s;
+                        break;
+                    }
+                }
+            }
+            needOrb = (orbSlot < 0);
+        }
+    }
+    if (outNeedOrbPen) *outNeedOrbPen = needOrb;
+    if (outNeedBluewingSkill) *outNeedBluewingSkill = needXbow;
+    if (outOrbBagSlot) *outOrbBagSlot = orbSlot;
+}
+
+static bool hasObsoleteBowOrArrowInBagForCrossbow(void *bootstrap, void *login, ROLSettings *cfg) {
+    if (!bootstrap || !login || !cfg || !isHeroElfClass(cfg) || g_offset_invSlots == 0) return false;
+    int eqBowT = getEquippedBowWeaponType(bootstrap);
+    if (eqBowT < 0 || !isCrossbowSub(eqBowT % 512)) return false;
+    void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
+    if (!invSlots || (uintptr_t)invSlots < 0x100000000) return false;
+    uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
+    uint32_t maxU = getUnlockedInvSlotLimit(login, numSlots);
+    for (uint32_t s = 12; s < maxU; s++) {
+        void *bObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
+        if (!bObj || (uintptr_t)bObj < 0x100000000) continue;
+        int16_t t = getItemTypeFromByteObj(bObj);
+        if (t < 0 || (t / 512) != 4) continue;
+        int sub = t % 512;
+        if (isQuiverItem(t, bObj)) {
+            if (sub == 15) return true; // Tên Arrow cũ thừa khi đã đeo Nỏ
+            continue;
+        }
+        if (!isCrossbowSub(sub)) {
+            uint8_t *raw = (uint8_t *)((uintptr_t)bObj + 0x20);
+            uint8_t exc = raw[3] & 0x3F;
+            bool anc = ((raw[4] & 0x0F) != 0);
+            if (exc == 0 && !anc) return true; // Cung thường/shop cũ cần bán
+        }
+    }
+    return false;
+}
+
 static void checkAndAutoStashZen(void *self, void *login, ROLSettings *cfg, NSTimeInterval now) {
     if (!login || !cfg || !cfg.autoStashZen || !MuLoginClient_SendVaultMoney || !MuLoginClient_get_Gold) return;
     if (g_botState == ROLBotStateDoingPostQuestTrade) return; // Không cất lại Zen vào Kho trong khi đang chuẩn bị Trade gom đồ!
@@ -9473,8 +9778,14 @@ static void checkAndAutoStashZen(void *self, void *login, ROLSettings *cfg, NSTi
     
     int gold = MuLoginClient_get_Gold(login);
     bool keepQ150Zen = (cfg.autoQuest150Enabled && cfg.heroLevel >= 140 && !isHeroClassEvolved(s_lastKnownHeroClass));
-    int minStashTrigger = keepQ150Zen ? 5500000 : 5000000;
-    int keepBagZen = keepQ150Zen ? 3500000 : 1000000;
+    bool elfNeedPShopZen = false;
+    if (isHeroElfClass(cfg) && cfg.heroLevel >= 130) {
+        bool nOrb = false, nXbow = false;
+        getElfLv140AcquisitionNeeds(self, login, cfg, &nOrb, &nXbow, NULL);
+        elfNeedPShopZen = (nOrb || nXbow);
+    }
+    int minStashTrigger = elfNeedPShopZen ? 12000000 : (keepQ150Zen ? 5500000 : 5000000);
+    int keepBagZen = elfNeedPShopZen ? 10500000 : (keepQ150Zen ? 3500000 : 1000000);
     if (gold > minStashTrigger && gold > keepBagZen + 500000) {
         // Nếu lần trước vừa thử gửi mà Zen không giảm -> Rương chưa mở, tạm nghỉ 300s để không spam gói tin lên Server!
         if (s_lastStashAttemptGold > 0 && gold >= s_lastStashAttemptGold) {
@@ -9706,6 +10017,31 @@ static bool isKeepableCleanJunkItem(int16_t t, void *byteObj, ROLSettings *cfg, 
         }
         int lvl = (raw[1] >> 3) & 0x0F;
         int opt3 = (raw[1] & 0x03) + (((raw[3] & 0x40) != 0) ? 4 : 0);
+        // Đối với Elf: nếu trên người ĐÃ ĐEO Nỏ / Cung mạnh hơn (đặc biệt sau khi thay sang Bluewing Crossbow),
+        // cho phép bán ngay Cung thường/+3 cũ trong balo (không phải Exc/Thần) để giải phóng 2x4 túi & thu hồi Zen!
+        if (cat == 4 && !isQuiverItem(t, byteObj) && isHeroElfClass(cfg) && g_bootstrapInstance) {
+            int eqWpnType = getEquippedBowWeaponType(g_bootstrapInstance);
+            if (eqWpnType >= 0) {
+                int eqSub = eqWpnType % 512;
+                if (isCrossbowSub(eqSub) && !isCrossbowSub(sub)) {
+                    return false; // Đã đeo Nỏ -> bán sạch Cung thường/shop cũ thừa trong balo!
+                }
+                void *lg = getLoginClient(g_bootstrapInstance);
+                if (lg && g_offset_invSlots > 0) {
+                    void *invS = *(void **)((uintptr_t)lg + g_offset_invSlots);
+                    if (invS && (uintptr_t)invS > 0x100000000) {
+                        int eqSl = getElfWeaponEquipSlot(eqSub);
+                        void *eqObj = ((void **)((uintptr_t)invS + 0x20))[eqSl];
+                        if (eqObj && (uintptr_t)eqObj > 0x100000000) {
+                            uint8_t *er = (uint8_t *)((uintptr_t)eqObj + 0x20);
+                            int eqSc = calculateElfWeaponQualityScore(4, eqSub, (er[1] >> 3) & 0x0F, er[3] & 0x3F, (er[1] & 0x04) != 0, er[1] & 0x03, (er[4] & 0x0F) != 0, (er[1] & 0x80) != 0);
+                            int bagSc = calculateElfWeaponQualityScore(4, sub, lvl, exc, (raw[1] & 0x04) != 0, raw[1] & 0x03, ancient, invHasSkill);
+                            if (eqSc > bagSc) return false;
+                        }
+                    }
+                }
+            }
+        }
         if (!forceClean && lvl >= 3 && opt3 > 0) return true;
         return false;
     }
@@ -14387,12 +14723,12 @@ input, select { width: 100%; padding: 7px 10px; background: #0b0f19; border: 1px
           <option value="15">❄️ Devias 2 Bãi Rộng Liên Hoàn Tây-Đông (Lv 25-35 - 22 trạm)</option>
           <option value="2">❄️ Devias 3 Cầu Tuyết & Bãi Yeti (Lv 35-150 - 20 trạm)</option>
           <option value="3">❄️ Devias 4 Đồi Tuyết & Lâu Đài Băng (Lv 70-110 - 8 trạm)</option>
-          <option value="4">🌊 Atlans 1 Vùng Biển Cạn (Lv 80-130 - 6 trạm)</option>
-          <option value="5">🗼 Lost Tower 1 Cửa Tháp (Lv 90-130 - 6 trạm)</option>
-          <option value="6">💀 Dungeon 3 Sảnh Quái Xà Tinh (Lv 90-150 - 6 trạm)</option>
-          <option value="7">🌊 Atlans 2 Rạn San Hô (Lv 130-180 - 6 trạm)</option>
-          <option value="8">🗼 Lost Tower 7 Đỉnh Tháp Balrog (Lv 130-180 - 6 trạm)</option>
-          <option value="9">🌊 Atlans 3 Biển Sâu Vepar (Lv 150-220 - 6 trạm)</option>
+          <option value="4">🌊 Atlans 1 Vùng Biển Cạn & Vịnh Bắc (Lv 80-150 - 4 Phân Khu)</option>
+          <option value="5">🗼 Lost Tower 1 Toàn Tầng 4 Cánh (Lv 90-130 - 63 trạm)</option>
+          <option value="6">💀 Dungeon 3 Sảnh Quái Xà Tinh (Lv 90-150 - 14 trạm)</option>
+          <option value="7">🌊 Atlans 2 Rạn San Hô & Biển Bắc (Lv 130-180 - 4 Phân Khu)</option>
+          <option value="8">🗼 Lost Tower 7 Toàn Tầng Đền Balrog (Lv 130-180 - 57 trạm)</option>
+          <option value="9">🌊 Atlans 3 Biển Sâu Vepar & Hydra (Lv 150-220 - 4 Phân Khu)</option>
           <option value="10">🏜️ Tarkan 1 Cửa Sa Mạc (Lv 180-240 - 6 trạm)</option>
           <option value="11">🏜️ Tarkan 2 Đồi Sắt Lang (Lv 220-280 - 6 trạm)</option>
           <option value="12">🌿 Aida 1 Rừng Cây Quỷ (Lv 220-320 - 6 trạm)</option>
@@ -16498,8 +16834,9 @@ static void *telemetry_server_worker(void *arg) {
                           (g_botState == ROLBotStateGoingToVault || g_botState == ROLBotStateStashingVault ? @"Đang cất đồ Ex vào Thùng đồ" :
                           (g_botState == ROLBotStateDoingPostQuestTrade ? @"Đang gom đồ, Ngọc & Zen" :
                           (g_botState == ROLBotStateDoingQuest150 ? @"Đang làm Nhiệm Vụ 150" :
+                          (g_botState == ROLBotStateBrowsingLorenciaPShops ? @"Đang dạo Shop Lorencia tìm đồ" :
                           (g_botState == ROLBotStateBuyingSupplies || g_botState == ROLBotStateGoingToNPC ? @"Đang tiếp tế tại làng" :
-                          (g_botState == ROLBotStateDeadRecovering ? @"Hồi sinh chạy lại bãi" : @"Tạm dừng")))))))),
+                          (g_botState == ROLBotStateDeadRecovering ? @"Hồi sinh chạy lại bãi" : @"Tạm dừng"))))))))),
                 @"action_detail": safeStatusText,
                 @"monster_name": safeMonsterDesc,
                 @"monsters_near": @(s_cachedMonstersNear),
@@ -17009,24 +17346,21 @@ static const TileCoord g_atlans2Route[] = {
 };
 static const int g_atlans2Count = 6;
 
-// Atlans 2 - Nhánh Lối Đi Biển Bắc (North Trench qua khe san hô: 120, 148 - 100% verified)
+// Atlans 2 - Nhánh Lối Đi Biển Bắc (North Trench qua khe san hô: 120, 148 - 100% EncTerrain8.att LOS verified)
 static const TileCoord g_atlans2NorthRoute[] = {
-    { 225, 51 }, { 225, 65 }, { 224, 71 }, { 217, 78 }, { 209, 90 },
-    { 205, 94 }, { 196, 97 }, { 182, 97 }, { 168, 105 }, { 154, 111 },
-    { 142, 121 }, { 128, 134 }, { 127, 135 }, { 120, 148 }
+    { 225, 51 }, { 217, 63 }, { 215, 77 }, { 214, 91 }, { 202, 98 }, { 188, 100 },
+    { 174, 105 }, { 161, 112 }, { 149, 121 }, { 137, 128 }, { 124, 135 }, { 120, 148 }
 };
-static const int g_atlans2NorthCount = 14;
+static const int g_atlans2NorthCount = 12;
 
-// Atlans 3 (Gate 76: 65, 164) - Tuyến hành lang biển sâu Đông Bắc tới các bãi train (83, 213)
-// 100% ground-truth verified: BẮT BUỘC vòng sâu xuống Y=160 để né toàn bộ san hô ngầm, sau đó ngoặt lên Bắc!
+// Atlans 3 (Gate 76: 65, 164) - Tuyến hành lang biển sâu Đông Bắc tới đỉnh Hydra (86, 212)
+// 100% EncTerrain8.att LOS verified: không vướng bất kỳ rạn san hô ngầm nào!
 static const TileCoord g_atlans3Route[] = {
-    { 65, 164 }, { 79, 164 }, { 93, 176 }, { 107, 176 }, { 121, 176 },
-    { 125, 173 }, { 139, 172 }, { 153, 163 }, { 156, 160 }, { 166, 161 },
-    { 172, 167 }, { 173, 172 }, { 169, 186 }, { 165, 190 }, { 159, 194 },
-    { 149, 197 }, { 141, 200 }, { 132, 204 }, { 118, 205 }, { 111, 209 },
-    { 100, 210 }, { 86, 212 }, { 83, 213 }
+    { 65, 164 }, { 77, 172 }, { 90, 179 }, { 105, 179 }, { 118, 174 }, { 132, 170 },
+    { 146, 168 }, { 156, 158 }, { 170, 161 }, { 176, 174 }, { 171, 187 }, { 160, 196 },
+    { 146, 201 }, { 133, 206 }, { 119, 208 }, { 105, 212 }, { 90, 212 }, { 86, 212 }
 };
-static const int g_atlans3Count = 23;
+static const int g_atlans3Count = 18;
 
 // Lost Tower (Map 4) - ĐẦY ĐỦ 7 TẦNG THÁP (100% ground-truth verified từ bộ nhớ game)
 // Lost Tower 1 (Gate 42: 208, 77) - Lối Bắc (164, 100)
@@ -18491,6 +18825,28 @@ static void buildBagOccupancyGrid(void *login, bool occ[8][8], uint32_t *outMaxU
             }
         }
     }
+}
+
+static int findEmpty2x3BagSlot(void *login, uint64_t skipMask) {
+    bool occ[8][8];
+    uint32_t maxU = 12;
+    buildBagOccupancyGrid(login, occ, &maxU);
+    if (maxU <= 12) return -1;
+    for (int r = 5; r >= 0; r--) {
+        for (int c = 0; c <= 6; c++) {
+            int slot = 12 + r * 8 + c;
+            if ((uint32_t)slot >= maxU) continue;
+            if (skipMask & (1ULL << (slot - 12))) continue;
+            bool clear = true;
+            for (int dr = 0; dr < 3 && clear; dr++) {
+                for (int dc = 0; dc < 2 && clear; dc++) {
+                    if (occ[r + dr][c + dc]) clear = false;
+                }
+            }
+            if (clear) return slot;
+        }
+    }
+    return -1;
 }
 
 static int findFirstEmpty2x4BagSlot(void *login, uint64_t skipMask) {
@@ -20132,7 +20488,8 @@ static std::vector<TileCoord> runAStarInternal(void *bootstrap, TileCoord start,
             if (curCfg.combatMode == 2 &&
                 g_botState != ROLBotStateGoingToNPC && g_botState != ROLBotStateBuyingSupplies &&
                 g_botState != ROLBotStateGoingToGearShop && g_botState != ROLBotStateBuyingGear &&
-                g_botState != ROLBotStateGoingToVault && g_botState != ROLBotStateStashingVault) {
+                g_botState != ROLBotStateGoingToVault && g_botState != ROLBotStateStashingVault &&
+                g_botState != ROLBotStateBrowsingLorenciaPShops) {
                 int curMap = getCurrentMapIndex(bootstrap);
                 if (isInsideTownSafezone(curMap, (TileCoord){nx, ny})) {
                     if (!isInsideTownSafezone(curMap, start) && !isInsideTownSafezone(curMap, goal)) {
@@ -21610,6 +21967,125 @@ static bool rotateDeviasSubZoneIfNeeded(ROLSettings *cfg, bool forceFromCrowd, N
     return true;
 }
 
+static int pickNextAtlansSubZone(ROLSettings *cfg, int desiredFloor, bool forceChange, NSTimeInterval now) {
+    uint32_t seed = ensureCharacterPatrolPersonality(cfg);
+    int curM = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : -1;
+    bool alreadyInAtlans = (curM == 7 && cfg.currentCoord.x > 0 && cfg.currentCoord.y > 0 && !isInsideTownSafezone(7, cfg.currentCoord));
+
+    int baseStart = (desiredFloor == 1) ? 0 : ((desiredFloor == 2) ? 4 : 8);
+    if (!forceChange && s_activeAtlansSubZoneIdx >= baseStart && s_activeAtlansSubZoneIdx < baseStart + 4 &&
+        now >= s_atlansSubZoneCrowdedUntil[s_activeAtlansSubZoneIdx]) {
+        return s_activeAtlansSubZoneIdx;
+    }
+
+    int bestIdx = baseStart + (int)(seed % 4u);
+    double bestScore = -1e12;
+    for (int z = 0; z < 12; z++) {
+        int fl = g_atlansSubZones[z].atlansFloor;
+        // Ưu tiên 4 phân khu thuộc đúng tầng Atlans người chơi chọn; chỉ tràn sang tầng kế cận khi cả 4 phân khu cùng tầng đều đang đông!
+        if (fl != desiredFloor && !(forceChange && abs(fl - desiredFloor) == 1 && (cfg.heroLevel >= 145 || fl <= desiredFloor))) continue;
+        if (forceChange && z == s_activeAtlansSubZoneIdx) continue;
+
+        double sc = (fl == desiredFloor) ? 800.0 : 120.0;
+        if (now < s_atlansSubZoneCrowdedUntil[z]) sc -= 2500.0;
+        if (now < s_atlansSubZoneLowMonUntil[z]) sc -= 900.0;
+        if (s_atlansSubZoneVisitedAt[z] > 0) {
+            double ago = now - s_atlansSubZoneVisitedAt[z];
+            if (ago < 600.0) sc -= (600.0 - ago) * 0.8;
+        }
+        // Khi đang bơi sẵn trong Atlans: ưu tiên bãi kế cận để bơi mượt qua rạn san hô (vừa bơi vừa đánh quái dọc đường!)
+        if (alreadyInAtlans) {
+            TileCoord zCenter = g_atlansSubZones[z].points[0];
+            float dist = hypotf((float)(cfg.currentCoord.x - zCenter.x), (float)(cfg.currentCoord.y - zCenter.y));
+            if (dist >= 16.0f && dist <= 85.0f) sc += 260.0;
+            else sc -= dist * 1.6;
+        } else {
+            sc += (double)(((seed >> (z % 7)) ^ (uint32_t)(z * 97)) % 180u);
+        }
+        sc += (double)arc4random_uniform(95);
+        if (sc > bestScore) {
+            bestScore = sc;
+            bestIdx = z;
+        }
+    }
+    return bestIdx;
+}
+
+static bool rotateAtlansSubZoneIfNeeded(ROLSettings *cfg, bool forceFromCrowd, NSString *reasonTag) {
+    if (!cfg || !cfg.isBotRunning || cfg.combatMode != 2) return false;
+    if (cfg.selectedLevelPreset != 4 && cfg.selectedLevelPreset != 7 && cfg.selectedLevelPreset != 9) return false;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (!forceFromCrowd) {
+        if (s_atlansSubZoneNextRotateAt <= 0.0) {
+            s_atlansSubZoneNextRotateAt = now + 780.0 + (double)arc4random_uniform(600);
+            return false;
+        }
+        if (now < s_atlansSubZoneNextRotateAt) return false;
+    }
+
+    if (s_activeAtlansSubZoneIdx >= 0 && s_activeAtlansSubZoneIdx < 12) {
+        s_atlansSubZoneVisitedAt[s_activeAtlansSubZoneIdx] = now;
+        if (forceFromCrowd) {
+            if (reasonTag && [reasonTag containsString:@"ít quái"]) {
+                s_atlansSubZoneLowMonUntil[s_activeAtlansSubZoneIdx] = now + 420.0;
+            } else {
+                s_atlansSubZoneCrowdedUntil[s_activeAtlansSubZoneIdx] = now + 840.0;
+            }
+        }
+    }
+
+    int desiredFloor = (cfg.selectedLevelPreset == 4) ? 1 : ((cfg.selectedLevelPreset == 7) ? 2 : 3);
+    int newZ = pickNextAtlansSubZone(cfg, desiredFloor, true, now);
+    if (newZ < 0 || newZ >= 12) return false;
+    s_activeAtlansSubZoneIdx = newZ;
+    s_atlansSubZoneEnteredAt = now;
+    s_atlansEmptyStationStreak = 0;
+    s_atlansSubZoneNextRotateAt = now + 780.0 + (double)arc4random_uniform(600);
+
+    const ROLAtlansSubZone *zone = &g_atlansSubZones[newZ];
+    NSString *mapName = (zone->atlansFloor == 1) ? @"Atlans 1" : ((zone->atlansFloor == 2) ? @"Atlans 2" : @"Atlans 3");
+    int mappedPreset = (zone->atlansFloor == 1) ? 4 : ((zone->atlansFloor == 2) ? 7 : 9);
+
+    [cfg.customPatrolWaypoints removeAllObjects];
+    for (int i = 0; i < zone->pointCount; i++) {
+        TileCoord pt = zone->points[i];
+        [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&pt objCType:@encode(TileCoord)]];
+    }
+
+    int entryWpIdx = 0;
+    float bestEntryDist = 99999.0f;
+    for (int w = 0; w < zone->pointCount; w++) {
+        TileCoord wpC = zone->points[w];
+        float dw = hypotf((float)(cfg.currentCoord.x - wpC.x), (float)(cfg.currentCoord.y - wpC.y));
+        if (dw < bestEntryDist) {
+            bestEntryDist = dw;
+            entryWpIdx = w;
+        }
+    }
+    cfg.targetSpot = zone->points[entryWpIdx];
+    cfg.targetMapName = mapName;
+    cfg.recentMarkedMap = mapName;
+    cfg.recentMarkedSpot = cfg.targetSpot;
+    cfg.selectedLevelPreset = mappedPreset;
+    s_patrolStationIdx = entryWpIdx;
+    s_humanActiveTarget = { -1, -1 };
+    s_humanStationArriveTime = 0;
+    s_humanProgressTime = now;
+    // Bơi trực tiếp từ bãi cũ sang bãi mới trong lòng biển Atlans, gặp quái dọc đường đánh luôn, TUYỆT ĐỐI KHÔNG warp lặp về cổng!
+    if (bestEntryDist > 16.0f && g_botState == ROLBotStateFarming) {
+        g_corridorStepIdx = -1;
+        g_botState = ROLBotStateNavigatingToSpot;
+        s_farmingStartTime = now;
+        s_lastWatchdogCheck = now;
+    }
+    [cfg save];
+
+    ROL_Log(@"[ROLAuto AtlansZone] 🌊 '%@' bơi sang Phân Khu [%d/12: %s] (%d trạm tại %@, cách %.1f ô, lý do: %@)!",
+            cfg.characterName ?: @"?", newZ + 1, zone->name, zone->pointCount, mapName, bestEntryDist, reasonTag ?: @"xoay vùng");
+    recordRolFarmEvent([NSString stringWithFormat:@"🌊 Bơi sang %s (%@)", zone->name, reasonTag ?: @"đổi bãi"]);
+    return true;
+}
+
 static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
     if (!cfg) return;
     int idx = presetIndex;
@@ -21765,6 +22241,28 @@ static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
         totalAdded = zone->pointCount;
         ROL_Log(@"[ROLAuto DeviasZone] ❄️ Nạp Phân Khu %@ [%d/16: %s] (cung #%d, %d trạm, %@) cho '%@' (Lv=%ld, dir=%d)!",
                 isDkZone ? @"DK" : @"Elf", zIdx + 1, zone->name, s_deviasRouteVariant, totalAdded, mapName, cfg.characterName ?: @"?", (long)cfg.heroLevel, s_charPatrolDir);
+    } else if (idx == 4 || idx == 7 || idx == 9 || [mapName isEqualToString:@"Atlans 1"] || [mapName isEqualToString:@"Atlans 2"] || [mapName isEqualToString:@"Atlans 3"]) {
+        // PHÂN VÙNG TỐI ƯU BIỂN ATLANS 1, 2, 3 (4 phân khu mỗi tầng + vòng đại dương chống KS):
+        int atlFloor = (idx == 4 || [mapName isEqualToString:@"Atlans 1"]) ? 1 : ((idx == 7 || [mapName isEqualToString:@"Atlans 2"]) ? 2 : 3);
+        NSTimeInterval nowA = [NSDate timeIntervalSinceReferenceDate];
+        int azIdx = pickNextAtlansSubZone(cfg, atlFloor, false, nowA);
+        if (azIdx < 0 || azIdx >= 12) azIdx = (atlFloor - 1) * 4;
+        s_activeAtlansSubZoneIdx = azIdx;
+        s_atlansSubZoneEnteredAt = nowA;
+        if (s_atlansSubZoneNextRotateAt <= nowA) {
+            s_atlansSubZoneNextRotateAt = nowA + 780.0 + (double)arc4random_uniform(600);
+        }
+        const ROLAtlansSubZone *azone = &g_atlansSubZones[azIdx];
+        for (int i = 0; i < azone->pointCount; i++) {
+            TileCoord pt = azone->points[i];
+            [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&pt objCType:@encode(TileCoord)]];
+        }
+        cfg.targetSpot = azone->points[0];
+        totalAdded = azone->pointCount;
+        mapName = (atlFloor == 1) ? @"Atlans 1" : ((atlFloor == 2) ? @"Atlans 2" : @"Atlans 3");
+        idx = (atlFloor == 1) ? 4 : ((atlFloor == 2) ? 7 : 9);
+        ROL_Log(@"[ROLAuto AtlansZone] 🌊 Nạp Phân Khu Atlans [%d/12: %s] (%d trạm, %@) cho '%@' (Lv=%ld, dir=%d)!",
+                azIdx + 1, azone->name, totalAdded, mapName, cfg.characterName ?: @"?", (long)cfg.heroLevel, s_charPatrolDir);
     } else {
         int count = p->pointCount > 0 ? p->pointCount : 4;
         for (int i = 0; i < count; i++) {
@@ -21810,6 +22308,29 @@ static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
     cfg.patrolMicroRadius = 0;   // Vừa đi vừa đánh mượt mà
 }
 
+static int findPatrolPresetForMapName(NSString *mapName) {
+    if (!mapName || mapName.length == 0) return -1;
+    NSString *lower = [[mapName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    if ([lower isEqualToString:@"noria"]) return 0;
+    if ([lower isEqualToString:@"lorencia"]) return 1;
+    if ([lower isEqualToString:@"devias 1"] || [lower isEqualToString:@"devias"]) return 14;
+    if ([lower isEqualToString:@"devias 2"]) return 15;
+    if ([lower isEqualToString:@"devias 3"]) return 2;
+    if ([lower isEqualToString:@"devias 4"]) return 3;
+    if ([lower isEqualToString:@"atlans 1"] || [lower isEqualToString:@"atlans"] || [lower isEqualToString:@"atlan"] || [lower isEqualToString:@"atlan 1"]) return 4;
+    if ([lower isEqualToString:@"atlans 2"] || [lower isEqualToString:@"alans 2"] || [lower isEqualToString:@"atlan 2"]) return 7;
+    if ([lower isEqualToString:@"atlans 3"] || [lower isEqualToString:@"alans 3"] || [lower isEqualToString:@"atlan 3"]) return 9;
+    if ([lower isEqualToString:@"lost tower 1"] || [lower isEqualToString:@"lost tower"]) return 5;
+    if ([lower isEqualToString:@"lost tower 6"]) return 17;
+    if ([lower isEqualToString:@"lost tower 7"]) return 8;
+    if ([lower isEqualToString:@"dungeon 3"]) return 6;
+    if ([lower isEqualToString:@"tarkan 1"] || [lower isEqualToString:@"tarkan"]) return 10;
+    if ([lower isEqualToString:@"tarkan 2"]) return 11;
+    if ([lower isEqualToString:@"aida 1"] || [lower isEqualToString:@"aida"]) return 12;
+    if ([lower isEqualToString:@"icarus"]) return 13;
+    return -1;
+}
+
 static void applyLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
     if (!cfg) return;
     populateLevelPatrolPreset(cfg, presetIndex);
@@ -21818,7 +22339,8 @@ static void applyLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
     g_corridorStepIdx = -1;
     bool isInShopOrVaultFlow = (g_botState == ROLBotStateGoingToNPC || g_botState == ROLBotStateBuyingSupplies ||
                                 g_botState == ROLBotStateGoingToGearShop || g_botState == ROLBotStateBuyingGear ||
-                                g_botState == ROLBotStateGoingToVault || g_botState == ROLBotStateStashingVault);
+                                g_botState == ROLBotStateGoingToVault || g_botState == ROLBotStateStashingVault ||
+                                g_botState == ROLBotStateBrowsingLorenciaPShops);
     if (!isInShopOrVaultFlow) {
         g_botState = ROLBotStateNavigatingToSpot;
     }
@@ -21827,8 +22349,15 @@ static void applyLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
     int curMapIdx = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : (cfg.currentMapName ? getMapIndexFromName(cfg.currentMapName) : -1);
     int curMove = g_bootstrapInstance ? getCurrentMoveIndex(g_bootstrapInstance) : -1;
     int targetMoveIdx = getMoveIndexForWarp(cfg.targetMapName, targetMapIdx, cfg.targetSpot);
-    // Chỉ warp khi khác bản đồ vật lý (hoặc đổi tầng Lost Tower). Nếu đã ở cùng map (vd Devias): luôn chạy bộ đổi bãi, KHÔNG warp về cổng!
-    if (!isInShopOrVaultFlow && targetMoveIdx > 0 && (targetMapIdx != curMapIdx || (targetMapIdx == 4 && curMove > 0 && curMove != targetMoveIdx))) {
+    // Chỉ warp khi khác bản đồ vật lý, đổi tầng Lost Tower, hoặc chọn tay nhảy xa > 115 ô giữa Atlans 1 <-> Atlans 3.
+    // Khi đang ở gần bãi trong cùng map (Devias / Atlans): luôn chạy/bơi bộ đổi bãi mượt mà, KHÔNG warp lặp về cổng!
+    TileCoord heroNowForPreset = g_bootstrapInstance ? getHeroCurrentCoord(g_bootstrapInstance) : cfg.currentCoord;
+    float distInSameMap = (targetMapIdx == curMapIdx && heroNowForPreset.x > 0 && heroNowForPreset.y > 0)
+        ? hypotf((float)(heroNowForPreset.x - cfg.targetSpot.x), (float)(heroNowForPreset.y - cfg.targetSpot.y))
+        : 999.0f;
+    bool crossFarAtlansGate = (targetMapIdx == 7 && curMapIdx == 7 && distInSameMap > 115.0f && curMove > 0 && curMove != targetMoveIdx);
+    if (!isInShopOrVaultFlow && targetMoveIdx > 0 &&
+        (targetMapIdx != curMapIdx || (targetMapIdx == 4 && curMove > 0 && curMove != targetMoveIdx) || crossFarAtlansGate)) {
         g_remoteCmdWarpMapId = targetMoveIdx;
         g_remoteCmdWarp = YES;
     }
@@ -24553,20 +25082,59 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         int py = presets[i].y;
         [alert addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
             ROLSettings *cfg = [ROLSettings shared];
+            s_manualMapHoldUntil = 0;
+            s_manualMapHoldMapIdx = -1;
+            cfg.activeSavedRouteId = @"";
             NSRange r = [title rangeOfString:@" ("];
             NSString *pureName = (r.location != NSNotFound) ? [title substringToIndex:r.location] : title;
             NSRange dashR = [pureName rangeOfString:@" - "];
             if (dashR.location != NSNotFound) pureName = [pureName substringToIndex:dashR.location];
-            cfg.targetMapName = pureName;
-            cfg.targetSpot = (TileCoord){ px, py };
-            cfg.recentMarkedSpot = cfg.targetSpot;
-            cfg.recentMarkedMap = cfg.targetMapName;
-            [cfg save];
+
+            int matchedPreset = (cfg.combatMode == 2) ? findPatrolPresetForMapName(pureName) : -1;
+            if (matchedPreset >= 0) {
+                applyLevelPatrolPreset(cfg, matchedPreset);
+                if (self->_btnSelectLevelPreset) {
+                    NSString *pTitle = [NSString stringWithFormat:@"📍 Bãi: %s", g_levelPatrolPresets[matchedPreset].shortLabel];
+                    [self->_btnSelectLevelPreset setTitle:pTitle forState:UIControlStateNormal];
+                }
+                [self updatePatrolPreview];
+            } else {
+                cfg.targetMapName = pureName;
+                cfg.targetSpot = (TileCoord){ px, py };
+                cfg.recentMarkedSpot = cfg.targetSpot;
+                cfg.recentMarkedMap = cfg.targetMapName;
+                cfg.selectedLevelPreset = -1;
+                if (cfg.combatMode == 2) {
+                    [cfg.customPatrolWaypoints removeAllObjects];
+                    const int dxRing[4] = { 0, 8, 0, -8 };
+                    const int dyRing[4] = { 0, 6, 12, 6 };
+                    for (int k = 0; k < 4; k++) {
+                        TileCoord wp = { MAX(5, MIN(250, px + dxRing[k])), MAX(5, MIN(250, py + dyRing[k])) };
+                        if (g_bootstrapInstance) wp = SafeAStar::snapToWalkable(g_bootstrapInstance, wp);
+                        [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&wp objCType:@encode(TileCoord)]];
+                    }
+                    s_patrolStationIdx = 0;
+                }
+                [cfg save];
+                g_corridorStepIdx = -1;
+                if (cfg.isBotRunning) {
+                    g_botState = ROLBotStateNavigatingToSpot;
+                    int tgtMapIdx = getMapIndexFromName(cfg.targetMapName);
+                    int curMapIdx = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : -1;
+                    int curMove = g_bootstrapInstance ? getCurrentMoveIndex(g_bootstrapInstance) : -1;
+                    int tgtMoveIdx = getMoveIndexForWarp(cfg.targetMapName, tgtMapIdx, cfg.targetSpot);
+                    if (tgtMoveIdx > 0 && (tgtMapIdx != curMapIdx || (tgtMapIdx == 4 && curMove > 0 && curMove != tgtMoveIdx))) {
+                        g_remoteCmdWarpMapId = tgtMoveIdx;
+                        g_remoteCmdWarp = YES;
+                    }
+                }
+            }
             self.targetCoordLabel.text = [NSString stringWithFormat:@"🎯 Bãi: [%@] - (%d, %d)", cfg.targetMapName, cfg.targetSpot.x, cfg.targetSpot.y];
-            self.statusLabel.text = [NSString stringWithFormat:@"Đã chọn map: [%@] (%d, %d)", cfg.targetMapName, px, py];
-            ROL_Log(@"[ROLAuto UI] Selected map preset: [%@] at (%d, %d)", cfg.targetMapName, px, py);
+            self.statusLabel.text = [NSString stringWithFormat:@"Đã chọn map: [%@] (%d, %d)", cfg.targetMapName, cfg.targetSpot.x, cfg.targetSpot.y];
+            ROL_Log(@"[ROLAuto UI] Selected map in Lộ trình: [%@] at (%d, %d), preset=%ld, mode=%ld",
+                    cfg.targetMapName, cfg.targetSpot.x, cfg.targetSpot.y, (long)cfg.selectedLevelPreset, (long)cfg.combatMode);
             if (cfg.syncClusterMapEnabled) {
-                syncMapToClusterAsync(cfg.targetMapName, px, py);
+                syncMapToClusterAsync(cfg.targetMapName, cfg.targetSpot.x, cfg.targetSpot.y);
             }
         }]];
     }
@@ -24787,7 +25355,10 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         NSString *btnTitle = [NSString stringWithFormat:@"%@%@ [%@] (%lu mốc)", prefix, r[@"name"], r[@"map_name"] ?: @"Map", (unsigned long)ptCount];
         
         [alert addAction:[UIAlertAction actionWithTitle:btnTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+            s_manualMapHoldUntil = 0;
+            s_manualMapHoldMapIdx = -1;
             cfg.activeSavedRouteId = rId;
+            cfg.selectedLevelPreset = -1;
             cfg.targetMapName = r[@"map_name"];
             NSDictionary *dest = r[@"destination"];
             if (dest) {
@@ -24795,10 +25366,30 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
                 cfg.recentMarkedSpot = cfg.targetSpot;
                 cfg.recentMarkedMap = cfg.targetMapName;
             }
+            NSArray *savedWps = r[@"waypoints"];
+            if (cfg.combatMode == 2 && [savedWps isKindOfClass:[NSArray class]] && savedWps.count >= 2) {
+                [cfg.customPatrolWaypoints removeAllObjects];
+                for (NSDictionary *wpDict in savedWps) {
+                    if ([wpDict isKindOfClass:[NSDictionary class]]) {
+                        TileCoord wp = { [wpDict[@"x"] intValue], [wpDict[@"y"] intValue] };
+                        if (wp.x > 0 && wp.y > 0) {
+                            [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&wp objCType:@encode(TileCoord)]];
+                        }
+                    }
+                }
+                s_patrolStationIdx = 0;
+            }
             [cfg save];
             g_corridorStepIdx = -1;
             if (cfg.isBotRunning) {
                 g_botState = ROLBotStateNavigatingToSpot;
+                int tgtMapIdx = getMapIndexFromName(cfg.targetMapName);
+                int curMapIdx = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : -1;
+                int tgtMoveIdx = getMoveIndexForWarp(cfg.targetMapName, tgtMapIdx, cfg.targetSpot);
+                if (tgtMoveIdx > 0 && tgtMapIdx >= 0 && tgtMapIdx != curMapIdx) {
+                    g_remoteCmdWarpMapId = tgtMoveIdx;
+                    g_remoteCmdWarp = YES;
+                }
             }
             [self updateLiveInfo];
             self.statusLabel.text = [NSString stringWithFormat:@"Đã nạp lộ trình: [%@] (%d, %d)", r[@"name"], cfg.targetSpot.x, cfg.targetSpot.y];
@@ -29667,9 +30258,15 @@ static bool rolMaybeStartPostQ150ValuablesTrade(void *bootstrap, void *login, RO
     if ([[NSUserDefaults standardUserDefaults] boolForKey:doneKey]) return false;
     if (!hasFarmerPreciousItemsToTrade(login, cfg)) return false;
 
-    int postPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
-    populateLevelPatrolPreset(cfg, postPreset);
-    cfg.selectedLevelPreset = postPreset;
+    int curSelPreset = (int)cfg.selectedLevelPreset;
+    bool wasOnTempOrDefaultMap = (curSelPreset == 0 || curSelPreset == 1 || curSelPreset == 2 || curSelPreset == 3 ||
+                                  curSelPreset == 5 || curSelPreset == 8 || curSelPreset == 14 || curSelPreset == 15 ||
+                                  curSelPreset == 16 || curSelPreset == 17);
+    if (wasOnTempOrDefaultMap && cfg.activeSavedRouteId.length == 0) {
+        int postPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
+        populateLevelPatrolPreset(cfg, postPreset);
+        cfg.selectedLevelPreset = postPreset;
+    }
     cfg.homeServerIdx = cfg.selectedServerIdx;
     cfg.isBotRunning = YES;
     [cfg save];
@@ -30236,7 +30833,7 @@ static void hook_GameBootstrap_Update(void *self) {
         bool busyWithNpcOrVaultProg = (g_botState == ROLBotStateGoingToNPC || g_botState == ROLBotStateBuyingSupplies ||
                                        g_botState == ROLBotStateGoingToGearShop || g_botState == ROLBotStateBuyingGear ||
                                        g_botState == ROLBotStateGoingToVault || g_botState == ROLBotStateStashingVault ||
-                                       g_botState == ROLBotStateDoingPostQuestTrade);
+                                       g_botState == ROLBotStateDoingPostQuestTrade || g_botState == ROLBotStateBrowsingLorenciaPShops);
         bool manualMapHoldActive = (s_manualMapHoldUntil > 0 && now < s_manualMapHoldUntil);
         if (!manualMapHoldActive && !s_farmingZenForWarp && !busyWithNpcOrVaultProg && g_botState != ROLBotStateDoingQuest150 && cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) && (cfg.combatMode == 2 || cfg.farmerModeEnabled || (cfg.heroLevel > 0 && cfg.heroLevel <= 149)) && cfg.autoLevelProgression && cfg.isBotRunning && cfg.heroLevel > 0) {
             static int s_lastProgressionPreset = -1;
@@ -30301,14 +30898,30 @@ static void hook_GameBootstrap_Update(void *self) {
                         [cfg save];
                     }
                 } else {
-                    static BOOL s_announced150 = NO;
-                    if (!s_announced150) {
-                        s_announced150 = YES;
-                        ROL_Log(@"[ROLAuto Progression] 🏆 CHÚC MỪNG: Nhân vật đạt Level %d! Đã hoàn thành 2 Nhiệm vụ chuyển class -> Quay về phân khu %@ train tiếp!",
-                                cfg.heroLevel, isHeroDarkKnightClass(cfg) ? @"Devias 3 (DK)" : @"Devias 4 (Elf)");
+                    // Sau khi hoàn tất 2 nhiệm vụ Lv150 (hoặc tắt autoQuest150):
+                    // CHỈ tự động trả nhân vật về Devias 3/4 ĐÚNG 1 LẦN nếu nhân vật vẫn đang kẹt trên bãi Q150 (Lost Tower 1/6/7)
+                    // hoặc bãi tân thủ (Noria/Lorencia/Devias 1-2).
+                    // Nếu người chơi đã chủ động chọn map/bãi khác (Atlans 1/2/3, Tarkan, Dungeon 3, Aida, Icarus, hoặc Lộ trình tùy chỉnh),
+                    // TUYỆT ĐỐI GIỮ NGUYÊN map người chơi đã chọn, KHÔNG ép quay lại Devias!
+                    NSString *ck150 = rolNormalizeCharKey(cfg.characterName) ?: @"default";
+                    NSString *retKey150 = [@"ROL_PostQ150DefaultReturned_" stringByAppendingString:ck150];
+                    BOOL alreadyReturnedPost150 = [[NSUserDefaults standardUserDefaults] boolForKey:retKey150];
+                    int curP150 = (int)cfg.selectedLevelPreset;
+                    bool onStarterOrQ150Preset = (!alreadyReturnedPost150 &&
+                                                  (curP150 == 0 || curP150 == 1 || curP150 == 5 || curP150 == 8 ||
+                                                   curP150 == 14 || curP150 == 15 || curP150 == 17) &&
+                                                  cfg.activeSavedRouteId.length == 0);
+                    if (!alreadyReturnedPost150) {
+                        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:retKey150];
                     }
-                    // Sau khi hoàn tất 2 nhiệm vụ Lv150, quay lại phân khu tách biệt (DK: Devias 3 [2], Elf: Devias 4 [3])
-                    desiredPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
+                    if (onStarterOrQ150Preset) {
+                        desiredPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
+                        ROL_Log(@"[ROLAuto Progression] 🏆 Nhân vật Lv%d hoàn tất Q150 -> Chuyển từ bãi nhiệm vụ sang %@ (từ nay cho phép chọn tự do mọi Map đa điểm)!",
+                                cfg.heroLevel, isHeroDarkKnightClass(cfg) ? @"Devias 3 (DK)" : @"Devias 4 (Elf)");
+                    } else {
+                        // Tôn trọng 100% bãi / lộ trình người dùng đang chọn ở Lv >= 150!
+                        desiredPreset = -1;
+                    }
                 }
             } else if (lvl >= 35 && readyForDevias3) {
                 desiredPreset = isHeroDarkKnightClass(cfg) ? 2 : 3; // Devias 3/4 từ Lv 35+ kết hợp Hit-and-Run hạ Elite Yeti / Ice Queen an toàn!
@@ -30320,14 +30933,16 @@ static void hook_GameBootstrap_Update(void *self) {
                 desiredPreset = starterBasePreset; // Noria (Elf) hoặc Lorencia (DK) Lv 1-19 / chờ đủ đồ & Zen
             }
 
-            NSString *desiredMapName = [NSString stringWithUTF8String:g_levelPatrolPresets[desiredPreset].mapName];
-            if (desiredPreset == 0 || desiredPreset == 1) {
-                if (cfg.combatMode != 2 || cfg.selectedLevelPreset != desiredPreset || ![cfg.targetMapName isEqualToString:desiredMapName] || curStarterTier != s_lastAppliedStarterTier) {
-                    targetPreset = desiredPreset;
-                }
-            } else {
-                if (cfg.combatMode != 2 || cfg.selectedLevelPreset != desiredPreset || ![cfg.targetMapName isEqualToString:desiredMapName]) {
-                    targetPreset = desiredPreset;
+            if (desiredPreset >= 0 && desiredPreset < g_levelPatrolPresetCount) {
+                NSString *desiredMapName = [NSString stringWithUTF8String:g_levelPatrolPresets[desiredPreset].mapName];
+                if (desiredPreset == 0 || desiredPreset == 1) {
+                    if (cfg.combatMode != 2 || cfg.selectedLevelPreset != desiredPreset || ![cfg.targetMapName isEqualToString:desiredMapName] || curStarterTier != s_lastAppliedStarterTier) {
+                        targetPreset = desiredPreset;
+                    }
+                } else {
+                    if (cfg.combatMode != 2 || cfg.selectedLevelPreset != desiredPreset || ![cfg.targetMapName isEqualToString:desiredMapName]) {
+                        targetPreset = desiredPreset;
+                    }
                 }
             }
             
@@ -30648,12 +31263,16 @@ static void hook_GameBootstrap_Update(void *self) {
                         NSString *hClass = s_lastKnownHeroClass ? [s_lastKnownHeroClass lowercaseString] : @"";
                         int curStr = (g_offset_login_str > 0) ? *(int32_t *)((uintptr_t)loginPtr + g_offset_login_str) : 0;
                         int curAgi = (g_offset_login_agi > 0) ? *(int32_t *)((uintptr_t)loginPtr + g_offset_login_agi) : 0;
-                        if ([hClass containsString:@"elf"] || [hClass containsString:@"tiên nữ"]) {
-                            // Elf Farmer tối ưu chuẩn Silk +2 (STR 48, AGI 74) & Tiger Bow (STR ~56, AGI ~105):
-                            // Mốc 1: STR 34 -> AGI 42 (mở Vine + Bow sớm)
-                            // Mốc 2: STR 48 -> AGI 80 (mở Full Silk +2 A=62..74 ngay từ Lv13-15)
-                            // Mốc 3: STR 58 -> dồn 100% AGI (đủ Tiger Bow, tối đa Dame + Tốc đánh + Thủ né!)
-                            if (curStr < 34) sType = 0;
+                        if ([hClass containsString:@"elf"] || [hClass containsString:@"tiên nữ"] || [hClass containsString:@"muse"]) {
+                            int needXbowStr = 0, needXbowAgi = 0;
+                            getElfPendingCrossbowStatTargets(loginPtr, cfg, &needXbowStr, &needXbowAgi, NULL, NULL);
+                            // Nếu trong túi có Bluewing Crossbow + Skill (hoặc Nỏ cấp cao + Skill) đang chờ đeo:
+                            // Ưu tiên cộng đủ Strength (và Agility nếu thiếu) để đeo Nỏ ngay lập tức, xong mới dồn 100% AGI!
+                            if (needXbowStr > 0 && curStr < needXbowStr) {
+                                sType = 0;
+                            } else if (needXbowAgi > 0 && curAgi < needXbowAgi) {
+                                sType = 1;
+                            } else if (curStr < 34) sType = 0;
                             else if (curAgi < 42) sType = 1;
                             else if (curStr < 48) sType = 0;
                             else if (curAgi < 80) sType = 1;
@@ -31594,6 +32213,38 @@ static void hook_GameBootstrap_Update(void *self) {
         checkAndAutoUpgradeGear(self, loginClient, cfg, now);
         checkAndAutoStashZen(self, loginClient, cfg, now);
         checkAndAutoWithdrawZenIfDepleted(loginClient, cfg, now);
+
+        // TỰ ĐỘNG SỬ DỤNG NGỌC PENETRATION (cat=12, sub=17) NGAY KHI CÓ TRONG TÚI CHO TIÊN NỮ (ELF):
+        if (!isDead && cfg.isBotRunning && isHeroElfClass(cfg) && MuLoginClient_SendItemUse &&
+            g_botState != ROLBotStateDoingPostQuestTrade &&
+            !(MuLoginClient_get_TradeOpen && MuLoginClient_get_TradeOpen(loginClient)) &&
+            !(MuLoginClient_get_ShopOpen && MuLoginClient_get_ShopOpen(loginClient)) &&
+            !(MuLoginClient_get_PShopBuyOpen && MuLoginClient_get_PShopBuyOpen(loginClient))) {
+            static NSTimeInterval s_orbPenFirstSeenAt = 0;
+            static NSTimeInterval s_lastOrbPenUseSentAt = 0;
+            int orbBagSlot = -1;
+            bool needOrbDummy = false, needXbowDummy = false;
+            getElfLv140AcquisitionNeeds(self, loginClient, cfg, &needOrbDummy, &needXbowDummy, &orbBagSlot);
+            if (orbBagSlot >= 12) {
+                void *invS = (g_offset_invSlots > 0) ? *(void **)((uintptr_t)loginClient + g_offset_invSlots) : NULL;
+                void *orbObj = (invS && (uintptr_t)invS > 0x100000000) ? ((void **)((uintptr_t)invS + 0x20))[orbBagSlot] : NULL;
+                if (orbObj && canHeroCurrentlyEquipByteObj(loginClient, cfg, orbObj, NULL, NULL)) {
+                    if (s_orbPenFirstSeenAt == 0) s_orbPenFirstSeenAt = now;
+                    if ((now - s_orbPenFirstSeenAt >= 1.5) && (now - s_lastOrbPenUseSentAt >= 3.5)) {
+                        s_lastOrbPenUseSentAt = now;
+                        ROL_Log(@"[ROLAuto OrbPen] ✨ Tiên Nữ Lv%ld phát hiện Ngọc Penetration tại balo ô %d -> Tự động học chiêu Penetration (52)!",
+                                (long)cfg.heroLevel, orbBagSlot);
+                        MuLoginClient_SendItemUse(loginClient, orbBagSlot, 0xFF, 0);
+                        invalidateOwnedSkillScan();
+                        s_lastSelectedCombatSkillId = -1;
+                        ensureBootstrapAttackSkillSelected(self, cfg);
+                        recordRolFarmEvent(@"✨ Tự động học Ngọc Penetration (Skill 52)!");
+                    }
+                }
+            } else {
+                s_orbPenFirstSeenAt = 0;
+            }
+        }
     }
 
     if (now < s_quiverEquipPauseUntil) {
@@ -31604,10 +32255,11 @@ static void hook_GameBootstrap_Update(void *self) {
         return;
     }
     
-    // NẾU ĐANG TRONG TRẠNG THÁI TIẾP TẾ, MUA TRANG BỊ NPC, CẤT THÙNG ĐỒ, HOẶC LÀM Q150 / TRADE: ĐI THẲNG VÀO MAIN FSM
+    // NẾU ĐANG TRONG TRẠNG THÁI TIẾP TẾ, MUA TRANG BỊ NPC, CẤT THÙNG ĐỒ, DẠO PSHOP LORENCIA, HOẶC LÀM Q150 / TRADE: ĐI THẲNG VÀO MAIN FSM
     if (g_botState == ROLBotStateGoingToNPC || g_botState == ROLBotStateBuyingSupplies ||
         g_botState == ROLBotStateGoingToGearShop || g_botState == ROLBotStateBuyingGear ||
         g_botState == ROLBotStateGoingToVault || g_botState == ROLBotStateStashingVault ||
+        g_botState == ROLBotStateBrowsingLorenciaPShops ||
         g_botState == ROLBotStateDoingQuest150 || g_botState == ROLBotStateDoingPostQuestTrade) {
         goto run_main_fsm;
     }
@@ -31855,6 +32507,7 @@ static void hook_GameBootstrap_Update(void *self) {
                             g_botState == ROLBotStateBuyingSupplies ||
                             g_botState == ROLBotStateGoingToGearShop ||
                             g_botState == ROLBotStateBuyingGear ||
+                            g_botState == ROLBotStateBrowsingLorenciaPShops ||
                             g_botState == ROLBotStateDoingQuest150 ||
                             g_botState == ROLBotStateDoingPostQuestTrade ||
                             g_botState == ROLBotStateDeadRecovering);
@@ -31953,6 +32606,7 @@ static void hook_GameBootstrap_Update(void *self) {
                                           g_botState == ROLBotStateBuyingGear ||
                                           g_botState == ROLBotStateGoingToVault ||
                                           g_botState == ROLBotStateStashingVault ||
+                                          g_botState == ROLBotStateBrowsingLorenciaPShops ||
                                           g_botState == ROLBotStateDoingQuest150 ||
                                           g_botState == ROLBotStateDoingPostQuestTrade ||
                                           g_botState == ROLBotStateDeadRecovering);
@@ -31961,9 +32615,9 @@ static void hook_GameBootstrap_Update(void *self) {
                     int curMatchingAmmo = getRemainingArrowCount(self);
                     int curMapIdxB = getCurrentMapIndex(self);
                     bool inTownNowB = isInsideTownSafezone(curMapIdxB, cfg.currentCoord);
-                    // Ngoài bãi farm: CHỈ quay về Noria khi HẾT SẠCH HOÀN TOÀN đạn khớp loại (curMatchingAmmo <= 0, vd đổi Cung <-> Nỏ)!
-                    // Nếu đang đứng sẵn trong làng Noria: mua bù đủ 5 bó ngay tại chỗ.
-                    bool needGoBuyAfterSwap = inTownNowB ? (curMatchingAmmo < targetAmmoQty) : (curMatchingAmmo <= 0);
+                    bool hasLeftoverBowOrArrow = (curAmmoType == 1) && hasObsoleteBowOrArrowInBagForCrossbow(self, loginClient, cfg);
+                    // Khi vừa đổi sang Nỏ (curAmmoType == 1) mà còn Cung cũ / Tên Arrow thừa trong túi HOẶC hết Bolt -> Về Lala bán Cung + Tên thừa & mua Bolt +3 ngay!
+                    bool needGoBuyAfterSwap = hasLeftoverBowOrArrow || (inTownNowB ? (curMatchingAmmo < targetAmmoQty) : (curMatchingAmmo <= 0));
                     if (!needGoBuyAfterSwap) {
                         ROL_Log(@"[ROLAuto BowSwap] ✅ Trong túi vẫn còn %d bó %@ khớp vũ khí mới -> Tiếp tục farm liên tục, không cần về làng!",
                                 curMatchingAmmo, (curAmmoType == 0 ? @"Arrow" : @"Bolt"));
@@ -31986,6 +32640,63 @@ static void hook_GameBootstrap_Update(void *self) {
                                     curGoldB, minGoldNeededB);
                             s_pendingBowSwapAmmoBuy = false;
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // ==============================================================================
+    // CHỦ ĐỘNG VỀ LORENCIA DẠO SHOP NGƯỜI CHƠI (PSHOP) CHO TIÊN NỮ CẤP >= 140:
+    // Tìm mua Ngọc Penetration (12,17) & Bluewing Crossbow + Skill (4,13+Skill) giá < 10,000,000 Zen khi túi đủ Zen!
+    // ==============================================================================
+    static NSTimeInterval s_nextLorenciaPShopVisitAt = 0;
+    static NSTimeInterval s_lastLorenciaPShopVisitEndedAt = 0;
+    static int s_lastLorenciaPShopGoldSnapshot = 0;
+    if (!isDead && cfg.isBotRunning && g_botState == ROLBotStateFarming &&
+        isHeroElfClass(cfg) && cfg.heroLevel >= 140 && cfg.heroLevel < 240 &&
+        !isSuperVipAccount(cfg) && !isStationaryHighLevelFarmer(cfg) && cfg.elfFollowTargetName.length == 0 &&
+        MuLoginClient_TryGetPShopTitle && MuLoginClient_SendPShopItemList && MuLoginClient_SendPShopBuy &&
+        now >= s_quiverEquipPauseUntil && (s_lastWarpTime <= 0 || now - s_lastWarpTime >= 15.0) &&
+        getHeroHpPercent() > 50.0f) {
+        static NSTimeInterval s_lastPShopEligibilityPoll = 0;
+        if (now - s_lastPShopEligibilityPoll >= 10.0) {
+            s_lastPShopEligibilityPoll = now;
+            bool needOrbP = false, needBluewingP = false;
+            getElfLv140AcquisitionNeeds(self, loginClient, cfg, &needOrbP, &needBluewingP, NULL);
+            if (needOrbP || needBluewingP) {
+                int curGoldP = (loginClient && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(loginClient) : 0;
+                // Tự động bật nhặt Zen cho Elf >= 140 khi còn thiếu Ngọc Penetration / Bluewing+Skill và túi < 10M Zen
+                if (curGoldP < 10000000 && !cfg.lootZen && !cfg.highLevelGrassAuto) {
+                    cfg.lootZen = YES;
+                    [cfg save];
+                    ROL_Log(@"[ROLAuto PShop] 💰 Elf Lv%ld cần tích Zen mua Penetration/Bluewing+Skill (hiện có %d Zen) -> Tự bật nhặt Zen!",
+                            (long)cfg.heroLevel, curGoldP);
+                }
+                if (curGoldP >= 1000000) {
+                    if (s_nextLorenciaPShopVisitAt <= 0) {
+                        s_nextLorenciaPShopVisitAt = now + rolHumanRand(20.0, 55.0);
+                    }
+                    bool goldJumpedEnough = (s_lastLorenciaPShopGoldSnapshot > 0 &&
+                                             curGoldP >= s_lastLorenciaPShopGoldSnapshot + 3000000 &&
+                                             (now - s_lastLorenciaPShopVisitEndedAt >= 600.0));
+                    if (now >= s_nextLorenciaPShopVisitAt || goldJumpedEnough) {
+                        bool hasBagRoomForPShop = (!needBluewingP) || (loginClient && findEmpty2x3BagSlot(loginClient, 0) >= 12);
+                        if (!hasBagRoomForPShop) {
+                            ROL_Log(@"[ROLAuto PShop] 🧹 Cần ô trống 2x3 mua Bluewing Crossbow + Skill -> Về Lala dọn rác trước khi dạo chợ Lorencia!");
+                            beginGoingToSupplyNpc(self, cfg, now, @"🧹 Dọn túi 2x3 trước khi dạo chợ Lorencia...");
+                            goto run_main_fsm;
+                        }
+                        s_nextLorenciaPShopVisitAt = now + rolHumanRand(1380.0, 1980.0); // 23-33 phút mới dạo lại nếu chợ chưa ai bán
+                        ensureHelperStopped(self);
+                        g_corridorStepIdx = -1;
+                        g_botState = ROLBotStateBrowsingLorenciaPShops;
+                        g_statusText = @"🛍️ Về chợ Lorencia xem Shop tìm Penetration / Bluewing+Skill...";
+                        ROL_Log(@"[ROLAuto PShop] 🛍️ Elf '%@' (Lv%ld, Zen=%d) về Lorencia dạo Personal Shop tìm %@%@ (< 10M Zen)!",
+                                cfg.characterName ?: @"Elf", (long)cfg.heroLevel, curGoldP,
+                                needOrbP ? @"[Orb Penetration] " : @"",
+                                needBluewingP ? @"[Bluewing Crossbow+Skill]" : @"");
+                        goto run_main_fsm;
                     }
                 }
             }
@@ -32966,7 +33677,7 @@ run_main_fsm:
                 int curIdx = getCurrentMapIndex(self);
                 NSString *curDetailedMap = getDetailedMapName(curIdx, cfg.currentCoord.x, cfg.currentCoord.y);
                 int targetMapIdx = getMapIndexFromName(cfg.targetMapName);
-                if (cfg.targetSpot.x <= 0 || cfg.targetSpot.y <= 0 || curIdx != targetMapIdx) {
+                if (cfg.targetSpot.x <= 0 || cfg.targetSpot.y <= 0 || cfg.targetMapName.length == 0) {
                     cfg.targetSpot = cfg.currentCoord;
                     cfg.targetMapName = curDetailedMap;
                     cfg.currentMapName = curDetailedMap;
@@ -32978,6 +33689,13 @@ run_main_fsm:
                     savePersistentServerIndex(cfg.selectedServerIdx);
                     ROL_Log(@"[ROLAuto Spot] 💾 Đã tự động lưu bãi đánh hiện tại [%@] (%d, %d) làm bãi train mặc định!",
                             curDetailedMap, cfg.targetSpot.x, cfg.targetSpot.y);
+                } else if (targetMapIdx >= 0 && curIdx >= 0 && curIdx != targetMapIdx) {
+                    // Đang ở map cũ nhưng targetMapName đã được chuyển sang map khác (VD chọn Atlans 1/2/3 trong Lộ trình) -> Đi sang map mới ngay!
+                    g_corridorStepIdx = -1;
+                    g_botState = ROLBotStateNavigatingToSpot;
+                    ROL_Log(@"[ROLAuto Spot] 🧭 Phát hiện map hiện tại (%d: %@) != map mục tiêu (%d: %@) -> Chuyển sang NavigatingToSpot để biến sang [%@]!",
+                            curIdx, curDetailedMap, targetMapIdx, cfg.targetMapName, cfg.targetMapName);
+                    break;
                 } else if (now - s_lastSpotAutoSaveTime >= 20.0) {
                     s_lastSpotAutoSaveTime = now;
                     // Bảo đảm bãi đánh gần nhất luôn được lưu và ghi nhớ xuống đĩa
@@ -33587,6 +34305,26 @@ run_main_fsm:
                                     break;
                                 }
                             }
+                        } else if (curMForCrowd == 7 && (cfg.selectedLevelPreset == 4 || cfg.selectedLevelPreset == 7 || cfg.selectedLevelPreset == 9)) {
+                            if (s_lastAtlansCrowdHitAt > 0 && (now - s_lastAtlansCrowdHitAt <= 150.0)) {
+                                s_atlansCrowdStreak++;
+                            } else {
+                                s_atlansCrowdStreak = 1;
+                            }
+                            s_lastAtlansCrowdHitAt = now;
+                            bool heavyCrowdA = (nearbyCompCount >= 2);
+                            int needStreakA = heavyCrowdA ? 1 : 2;
+                            double needDwellA = heavyCrowdA ? 25.0 : (nearbyIsFriendlyFarmer ? 45.0 : 60.0);
+                            bool zoneDwellOkA = (s_atlansSubZoneEnteredAt <= 0 || (now - s_atlansSubZoneEnteredAt) >= needDwellA);
+                            if (s_atlansCrowdStreak >= needStreakA && zoneDwellOkA) {
+                                s_atlansCrowdStreak = 0;
+                                NSString *whyA = heavyCrowdA
+                                    ? [NSString stringWithFormat:@"biển đông %d người", nearbyCompCount]
+                                    : [NSString stringWithFormat:@"tránh KS '%@'", nearbyStranger ?: @"Player"];
+                                if (rotateAtlansSubZoneIfNeeded(cfg, true, whyA)) {
+                                    break;
+                                }
+                            }
                         }
                     } else {
                         if (getCurrentMapIndex(self) == 2 && (cfg.selectedLevelPreset == 2 || cfg.selectedLevelPreset == 3 || cfg.selectedLevelPreset == 16)) {
@@ -33598,6 +34336,18 @@ run_main_fsm:
                             if (s_deviasEmptyStationStreak >= 2 && (s_deviasSubZoneEnteredAt <= 0 || (now - s_deviasSubZoneEnteredAt) >= 35.0)) {
                                 s_deviasEmptyStationStreak = 0;
                                 if (rotateDeviasSubZoneIfNeeded(cfg, true, @"bãi ít quái -> đổi bãi vắng")) {
+                                    break;
+                                }
+                            }
+                        } else if (getCurrentMapIndex(self) == 7 && (cfg.selectedLevelPreset == 4 || cfg.selectedLevelPreset == 7 || cfg.selectedLevelPreset == 9)) {
+                            if (s_cachedMonstersNear <= 1) {
+                                s_atlansEmptyStationStreak++;
+                            } else {
+                                s_atlansEmptyStationStreak = 0;
+                            }
+                            if (s_atlansEmptyStationStreak >= 3 && (s_atlansSubZoneEnteredAt <= 0 || (now - s_atlansSubZoneEnteredAt) >= 40.0)) {
+                                s_atlansEmptyStationStreak = 0;
+                                if (rotateAtlansSubZoneIfNeeded(cfg, true, @"bãi ít quái -> bơi sang rạn mới")) {
                                     break;
                                 }
                             }
@@ -33617,6 +34367,10 @@ run_main_fsm:
                     // Xoay phân khu định kỳ (12-22 phút ngẫu nhiên) tại Devias 3/4 khi đến trạm mà không vướng quái -> không bao giờ lặp 1 vòng duy nhất!
                     if (getCurrentMapIndex(self) == 2 && s_cachedMonstersNear == 0 && !strangerOnStation) {
                         if (rotateDeviasSubZoneIfNeeded(cfg, false, @"xoay vùng định kỳ")) {
+                            break;
+                        }
+                    } else if (getCurrentMapIndex(self) == 7 && s_cachedMonstersNear == 0 && !strangerOnStation) {
+                        if (rotateAtlansSubZoneIfNeeded(cfg, false, @"xoay rạn san hô định kỳ")) {
                             break;
                         }
                     }
@@ -34590,7 +35344,8 @@ run_main_fsm:
                     // Mua Tên/Nỏ thường (+0) chỉ ~70 Zen/bó (5 bó chỉ ~350 Zen) để dồn toàn bộ Zen mua Silk +2 & Cung mới!
                     // Chỉ mua Tên/Nỏ +3 khi đã đủ 5/5 giáp (hoặc Lv >= 35) và có dư >= 35,000 Zen.
                     bool savingZenForGear = (cfg.heroLevel > 0 && cfg.heroLevel < 35 && (ammoArmorPcs < 5 || curGold < 35000));
-                    bool usePlain = (curGold < 15000 || lowLevelAmmo || savingZenForGear || (ammoType == 0 ? s_resolvedArrowSlot < 0 : s_resolvedBoltSlot < 0));
+                    int plainZenMin = (ammoType == 1 && cfg.heroLevel >= 100) ? 5000 : 15000;
+                    bool usePlain = (curGold < plainZenMin || lowLevelAmmo || savingZenForGear || (ammoType == 0 ? s_resolvedArrowSlot < 0 : s_resolvedBoltSlot < 0));
                     int arrowSlot = -1;
                     if (ammoType == 0) {
                         arrowSlot = (usePlain && s_resolvedArrow0Slot >= 0) ? s_resolvedArrow0Slot : ((s_resolvedArrowSlot >= 0) ? s_resolvedArrowSlot : (s_resolvedArrow0Slot >= 0 ? s_resolvedArrow0Slot : s_fallbackArrowSlot));
@@ -35135,6 +35890,11 @@ run_main_fsm:
                             }
                         }
                     }
+                }
+                if (!isDkGearMode) {
+                    bool bagHasPendingXbow = false;
+                    getElfPendingCrossbowStatTargets(login, cfg, NULL, NULL, NULL, &bagHasPendingXbow);
+                    if (bagHasPendingXbow) curLockedRare[0] = true;
                 }
 
                 GearPlanItem bestPerGroup[7];
@@ -35944,6 +36704,16 @@ run_main_fsm:
                     void *obj = ((void **)((uintptr_t)invSlots + 0x20))[s];
                     if (!obj || (uintptr_t)obj < 0x100000000) continue;
                     int16_t t = getItemTypeFromByteObj(obj);
+                    if (isHeroElfClass(cfg)) {
+                        int stCat = (t >= 0) ? (t / 512) : -1;
+                        int stSub = (t >= 0) ? (t % 512) : -1;
+                        uint8_t *stRaw = (uint8_t *)((uintptr_t)obj + 0x20);
+                        bool stSk = ((stRaw[1] & 0x80) != 0);
+                        bool eqXbowSk = false;
+                        getElfPendingCrossbowStatTargets(login, cfg, NULL, NULL, &eqXbowSk, NULL);
+                        if (stCat == 4 && isCrossbowSub(stSub) && stSub >= 13 && stSk && !eqXbowSk) continue; // Giữ Bluewing+Skill trong túi chờ đủ STR đeo!
+                        if (stCat == 12 && stSub == 17 && !(GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(self, 52) >= 0)) continue; // Giữ Orb Penetration trong túi để tự học!
+                    }
                     if (!isItemStashableToVault(t, obj, (int)cfg.heroLevel, s_vaultIncludeJewelsOnTrip)) continue;
                     int w = 1, h = 1;
                     getBagItemGridSize(t, obj, &w, &h);
@@ -35970,11 +36740,19 @@ run_main_fsm:
                     break;
                 }
 
-                // Tiện cất luôn Zen dư (> 5M) nếu bật autoStashZen
+                // Tiện cất luôn Zen dư (> 5M, hoặc > 12M nếu Elf đang tích Zen mua Penetration/Bluewing+Skill) nếu bật autoStashZen
                 int curGold = MuLoginClient_get_Gold ? MuLoginClient_get_Gold(login) : 0;
-                if (cfg.autoStashZen && curGold > 5000000 && MuLoginClient_SendVaultMoney) {
-                    uint32_t toDeposit = (uint32_t)(curGold - 1000000);
-                    ROL_Log(@"[ROLAuto Vault] 💰 Gửi %u Zen vào Thùng đồ bảo toàn!", toDeposit);
+                bool elfKeepForPShopV = false;
+                if (isHeroElfClass(cfg) && cfg.heroLevel >= 130) {
+                    bool nO = false, nX = false;
+                    getElfLv140AcquisitionNeeds(self, login, cfg, &nO, &nX, NULL);
+                    elfKeepForPShopV = (nO || nX);
+                }
+                int vMinGoldTrigger = elfKeepForPShopV ? 12000000 : 5000000;
+                int vKeepGoldBag = elfKeepForPShopV ? 10500000 : 1000000;
+                if (cfg.autoStashZen && curGold > vMinGoldTrigger && MuLoginClient_SendVaultMoney) {
+                    uint32_t toDeposit = (uint32_t)(curGold - vKeepGoldBag);
+                    ROL_Log(@"[ROLAuto Vault] 💰 Gửi %u Zen vào Thùng đồ bảo toàn (giữ lại %d Zen trong túi)!", toDeposit, vKeepGoldBag);
                     MuLoginClient_SendVaultMoney(login, 0, toDeposit);
                 }
 
@@ -35991,6 +36769,342 @@ run_main_fsm:
             if (s_vaultStashStage >= 3) {
                 rolPersistVaultValuablesFlag(cfg, login);
                 exitVaultStashToNext();
+                break;
+            }
+            break;
+        }
+
+        // ==============================================================================
+        // DẠO CHỢ LORENCIA XEM SHOP NGƯỜI CHƠI (PSHOP) CHO ELF CẤP >= 140
+        // Mua Orb of Penetration (12,17) & Bluewing Crossbow + Skill (4,13+Skill) giá < 10M Zen
+        // ==============================================================================
+        case ROLBotStateBrowsingLorenciaPShops: {
+            void *login = getLoginClient(self);
+            int curMapIdx = getCurrentMapIndex(self);
+            static NSTimeInterval s_pshopVisitStartAt = 0;
+            static NSTimeInterval s_pshopLastWarpAt = 0;
+            static int s_pshopLoopIdx = 0;
+            static int s_pshopVisitedWaypoints = 0;
+            static int s_pshopCheckedKeys[96] = {};
+            static uint32_t s_pshopCheckedTitleHashes[96] = {};
+            static int s_pshopCheckedCount = 0;
+            static int s_pshopTargetSellerKey = -1;
+            static uint32_t s_pshopTargetTitleHash = 0;
+            static TileCoord s_pshopTargetSellerCoord = {0, 0};
+            static NSString *s_pshopTargetSellerName = nil;
+            static int s_pshopSubStage = 0; // 0=stroll/scan, 1=walk to seller, 2=wait open, 3=inspect & buy
+            static NSTimeInterval s_pshopStageTimer = 0;
+            static int s_pshopPrevVer = -1;
+            static int s_pshopListReqCount = 0;
+
+            auto resetPShopVisitState = ^{
+                s_pshopVisitStartAt = 0;
+                s_pshopLastWarpAt = 0;
+                s_pshopLoopIdx = 0;
+                s_pshopVisitedWaypoints = 0;
+                s_pshopCheckedCount = 0;
+                s_pshopTargetSellerKey = -1;
+                s_pshopTargetTitleHash = 0;
+                s_pshopTargetSellerName = nil;
+                s_pshopSubStage = 0;
+                s_pshopStageTimer = 0;
+                s_pshopPrevVer = -1;
+                s_pshopListReqCount = 0;
+            };
+
+            auto finishPShopVisitAndReturn = ^(NSString *reason) {
+                if (login && MuLoginClient_get_PShopBuyOpen && MuLoginClient_get_PShopBuyOpen(login) && MuLoginClient_SendPShopLeave) {
+                    @try { MuLoginClient_SendPShopLeave(login); } @catch (id ex) {}
+                }
+                int endGold = (login && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 0;
+                s_lastLorenciaPShopGoldSnapshot = endGold;
+                s_lastLorenciaPShopVisitEndedAt = now;
+                s_nextLorenciaPShopVisitAt = now + rolHumanRand(1380.0, 1980.0);
+                ROL_Log(@"[ROLAuto PShop] 🏁 Kết thúc dạo chợ Lorencia (%@, đã xem %d sạp, Zen còn %d) -> Quay lại bãi [%@]!",
+                        reason ?: @"hoàn tất", s_pshopCheckedCount, endGold, cfg.targetMapName ?: @"Farm");
+                resetPShopVisitState();
+                g_corridorStepIdx = -1;
+                g_botState = ROLBotStateNavigatingToSpot;
+            };
+
+            if (!login || (uintptr_t)login < 0x100000000 || !isHeroElfClass(cfg)) {
+                finishPShopVisitAndReturn(@"không hợp lệ");
+                break;
+            }
+
+            if (s_pshopVisitStartAt == 0) {
+                resetPShopVisitState();
+                s_pshopVisitStartAt = now;
+                s_pshopLoopIdx = (int)(ensureCharacterPatrolPersonality(cfg) % 9u);
+            }
+
+            bool needOrbNow = false, needBluewingNow = false;
+            getElfLv140AcquisitionNeeds(self, login, cfg, &needOrbNow, &needBluewingNow, NULL);
+            int curGold = MuLoginClient_get_Gold ? MuLoginClient_get_Gold(login) : 0;
+            if ((!needOrbNow && !needBluewingNow) || curGold < 150000) {
+                finishPShopVisitAndReturn((!needOrbNow && !needBluewingNow) ? @"đã mua đủ đồ cần tìm" : @"cạn Zen túi");
+                break;
+            }
+            if (now - s_pshopVisitStartAt > 95.0) {
+                finishPShopVisitAndReturn(@"hết 95s dạo chợ");
+                break;
+            }
+
+            // Bước 0: Biến về chợ Lorencia (moveIdx = 2) nếu đang ở bản đồ khác
+            if (curMapIdx != 0) {
+                if (now - s_pshopLastWarpAt >= 4.5) {
+                    s_pshopLastWarpAt = now;
+                    ensureHelperStopped(self);
+                    ROL_Log(@"[ROLAuto PShop] 🚀 Đang ở map %d -> Warp về Lorencia (moveIdx=2) để dạo xem Personal Shop!", curMapIdx);
+                    executeWarp(self, 2);
+                }
+                g_statusText = @"🛍️ Đang biến về chợ Lorencia xem Shop...";
+                break;
+            }
+
+            // Vòng dạo 9 điểm 100%-LOS phủ trọn đài phun nước, quán Bar, Rương đồ & 3 cổng chợ Lorencia
+            static const TileCoord kLorenciaMarketLoop[9] = {
+                {137, 128}, {135, 141}, {133, 132}, {124, 132}, {131, 130},
+                {133, 127}, {134, 118}, {146, 122}, {147, 135}
+            };
+
+            auto hashNsStr = ^uint32_t(NSString *s) {
+                uint32_t h = 2166136261u;
+                const char *u = s ? [s UTF8String] : "";
+                while (u && *u) { h ^= (uint8_t)(*u++); h *= 16777619u; }
+                return h ? h : 1u;
+            };
+            auto wasSellerChecked = ^bool(int key, uint32_t tHash) {
+                for (int i = 0; i < s_pshopCheckedCount; i++) {
+                    if (s_pshopCheckedKeys[i] == key && s_pshopCheckedTitleHashes[i] == tHash) return true;
+                }
+                return false;
+            };
+            auto markSellerChecked = ^(int key, uint32_t tHash) {
+                if (s_pshopCheckedCount < 96) {
+                    s_pshopCheckedKeys[s_pshopCheckedCount] = key;
+                    s_pshopCheckedTitleHashes[s_pshopCheckedCount] = tHash;
+                    s_pshopCheckedCount++;
+                }
+            };
+
+            // Quét người chơi mở PShop trong tầm nhìn quanh chợ Lorencia
+            auto scanNearestUncheckedPShopSeller = ^bool(int *outKey, uint32_t *outHash, TileCoord *outCoord, NSString **outName, NSString **outTitle) {
+                void *npcMgr = (g_offset_npcs > 0) ? *(void **)((uintptr_t)self + g_offset_npcs) : NULL;
+                if (!npcMgr || (uintptr_t)npcMgr < 0x100000000) return false;
+                void *dict = *(void **)((uintptr_t)npcMgr + 0x60);
+                if (!dict || (uintptr_t)dict < 0x100000000) return false;
+                int count = *(int *)((uintptr_t)dict + 0x20);
+                void *entries = *(void **)((uintptr_t)dict + 0x18);
+                if (!entries || count <= 0 || count > 3000) return false;
+
+                float bestDist = 99999.0f;
+                int bestK = -1;
+                uint32_t bestH = 0;
+                TileCoord bestC = {0, 0};
+                NSString *bestN = nil;
+                NSString *bestT = nil;
+
+                for (int i = 0; i < count; i++) {
+                    uintptr_t entry = (uintptr_t)entries + 0x20 + (i * 24);
+                    if (*(int *)entry < 0) continue;
+                    int key = *(int *)(entry + 8);
+                    void *npc = *(void **)(entry + 16);
+                    if (!npc || (uintptr_t)npc < 0x100000000) continue;
+                    if (NpcManager_IsPlayerIndex && !NpcManager_IsPlayerIndex(npcMgr, key)) continue;
+
+                    void *titleObj = NULL;
+                    bool hasShop = false;
+                    @try { hasShop = MuLoginClient_TryGetPShopTitle(login, key, &titleObj); } @catch (id ex) { hasShop = false; }
+                    if (!hasShop || !titleObj) continue;
+                    NSString *shopTitle = il2cpp_string_to_nsstring(titleObj);
+                    if (!shopTitle || shopTitle.length == 0) continue;
+                    uint32_t tHash = hashNsStr(shopTitle);
+                    if (wasSellerChecked(key, tHash)) continue;
+
+                    int tx = (g_offset_npc_tileX > 0) ? *(int *)((uintptr_t)npc + g_offset_npc_tileX) : 0;
+                    int ty = (g_offset_npc_tileY > 0) ? *(int *)((uintptr_t)npc + g_offset_npc_tileY) : 0;
+                    if (tx <= 0 || ty <= 0 || !isInsideTownSafezone(0, (TileCoord){tx, ty})) continue;
+
+                    NSString *pName = nil;
+                    if (NpcManager_TryGetPlayerName) {
+                        void *nmObj = NULL;
+                        @try {
+                            if (NpcManager_TryGetPlayerName(npcMgr, key, &nmObj) && nmObj) {
+                                pName = il2cpp_string_to_nsstring(nmObj);
+                            }
+                        } @catch (id ex) {}
+                    }
+                    if (pName && cfg.characterName && [pName caseInsensitiveCompare:cfg.characterName] == NSOrderedSame) continue;
+
+                    float d = hypotf((float)(cfg.currentCoord.x - tx), (float)(cfg.currentCoord.y - ty));
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestK = key;
+                        bestH = tHash;
+                        bestC = (TileCoord){tx, ty};
+                        bestN = pName ?: @"";
+                        bestT = shopTitle;
+                    }
+                }
+                if (bestK >= 0) {
+                    if (outKey) *outKey = bestK;
+                    if (outHash) *outHash = bestH;
+                    if (outCoord) *outCoord = bestC;
+                    if (outName) *outName = bestN;
+                    if (outTitle) *outTitle = bestT;
+                    return true;
+                }
+                return false;
+            };
+
+            if (s_pshopSubStage == 0) {
+                int sKey = -1; uint32_t sHash = 0; TileCoord sCoord = {0, 0};
+                NSString *sName = nil, *sTitle = nil;
+                if (scanNearestUncheckedPShopSeller(&sKey, &sHash, &sCoord, &sName, &sTitle)) {
+                    s_pshopTargetSellerKey = sKey;
+                    s_pshopTargetTitleHash = sHash;
+                    s_pshopTargetSellerCoord = sCoord;
+                    s_pshopTargetSellerName = [sName copy];
+                    s_pshopSubStage = 1;
+                    s_pshopStageTimer = now;
+                    s_pshopListReqCount = 0;
+                    ROL_Log(@"[ROLAuto PShop] 👀 Phát hiện sạp '%@' của '%@' (idx=%d) tại (%d, %d) -> Tiến lại xem hàng!",
+                            sTitle ?: @"Shop", sName ?: @"Player", sKey, sCoord.x, sCoord.y);
+                    break;
+                }
+
+                TileCoord wp = kLorenciaMarketLoop[s_pshopLoopIdx % 9];
+                float dWp = hypotf((float)(cfg.currentCoord.x - wp.x), (float)(cfg.currentCoord.y - wp.y));
+                if (dWp <= 2.8f) {
+                    s_pshopLoopIdx = (s_pshopLoopIdx + 1) % 9;
+                    s_pshopVisitedWaypoints++;
+                    if (s_pshopVisitedWaypoints >= 9) {
+                        finishPShopVisitAndReturn(@"đã dạo hết vòng chợ Lorencia");
+                        break;
+                    }
+                    wp = kLorenciaMarketLoop[s_pshopLoopIdx % 9];
+                }
+                stepTowardsTarget(self, cfg.currentCoord, wp);
+                g_statusText = [NSString stringWithFormat:@"🛍️ Dạo chợ Lorencia [%d/9] (đã xem %d sạp)...",
+                                MIN(9, s_pshopVisitedWaypoints + 1), s_pshopCheckedCount];
+                break;
+            }
+
+            if (s_pshopSubStage == 1) {
+                float dSeller = hypotf((float)(cfg.currentCoord.x - s_pshopTargetSellerCoord.x),
+                                       (float)(cfg.currentCoord.y - s_pshopTargetSellerCoord.y));
+                if (dSeller > 3.6f && (now - s_pshopStageTimer < 7.5)) {
+                    stepTowardsTarget(self, cfg.currentCoord, s_pshopTargetSellerCoord);
+                    g_statusText = [NSString stringWithFormat:@"🛍️ Tới xem sạp '%@' (%.1f ô)...",
+                                    s_pshopTargetSellerName.length > 0 ? s_pshopTargetSellerName : @"Người chơi", dSeller];
+                    break;
+                }
+                if (dSeller > 5.5f) {
+                    markSellerChecked(s_pshopTargetSellerKey, s_pshopTargetTitleHash);
+                    s_pshopSubStage = 0;
+                    break;
+                }
+                releaseVirtualJoystick(self);
+                if (player && PlayerController_Halt) PlayerController_Halt(player);
+                if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
+                if (MuLoginClient_get_PShopBuyOpen && MuLoginClient_get_PShopBuyOpen(login) &&
+                    MuLoginClient_get_PShopSellerIndex && MuLoginClient_get_PShopSellerIndex(login) != s_pshopTargetSellerKey &&
+                    MuLoginClient_SendPShopLeave) {
+                    @try { MuLoginClient_SendPShopLeave(login); } @catch (id ex) {}
+                }
+                s_pshopPrevVer = MuLoginClient_get_PShopVersion ? MuLoginClient_get_PShopVersion(login) : -1;
+                void *ilName = (p_il2cpp_string_new && s_pshopTargetSellerName) ? p_il2cpp_string_new([s_pshopTargetSellerName UTF8String]) : NULL;
+                @try { MuLoginClient_SendPShopItemList(login, s_pshopTargetSellerKey, ilName); } @catch (id ex) {}
+                s_pshopListReqCount = 1;
+                s_pshopStageTimer = now;
+                s_pshopSubStage = 2;
+                g_statusText = [NSString stringWithFormat:@"🔍 Đang mở sạp của '%@'...", s_pshopTargetSellerName ?: @"Player"];
+                break;
+            }
+
+            if (s_pshopSubStage == 2) {
+                bool buyOpen = MuLoginClient_get_PShopBuyOpen ? MuLoginClient_get_PShopBuyOpen(login) : false;
+                int sellerIdx = MuLoginClient_get_PShopSellerIndex ? MuLoginClient_get_PShopSellerIndex(login) : -1;
+                int curVer = MuLoginClient_get_PShopVersion ? MuLoginClient_get_PShopVersion(login) : -1;
+                if (buyOpen && sellerIdx == s_pshopTargetSellerKey && (curVer != s_pshopPrevVer || (now - s_pshopStageTimer >= 0.85))) {
+                    s_pshopSubStage = 3;
+                    s_pshopStageTimer = now + rolHumanRand(0.45, 0.88); // Nhịp nhìn danh sách hàng tự nhiên như người thật
+                    break;
+                }
+                if (s_pshopListReqCount == 1 && (now - s_pshopStageTimer >= 1.9)) {
+                    void *ilName = (p_il2cpp_string_new && s_pshopTargetSellerName) ? p_il2cpp_string_new([s_pshopTargetSellerName UTF8String]) : NULL;
+                    @try { MuLoginClient_SendPShopItemList(login, s_pshopTargetSellerKey, ilName); } @catch (id ex) {}
+                    s_pshopListReqCount = 2;
+                } else if (now - s_pshopStageTimer >= 3.6) {
+                    markSellerChecked(s_pshopTargetSellerKey, s_pshopTargetTitleHash);
+                    s_pshopSubStage = 0;
+                }
+                break;
+            }
+
+            if (s_pshopSubStage == 3) {
+                if (now < s_pshopStageTimer) break;
+                void *theirsArr = MuLoginClient_GetPShopTheirsSnapshot ? MuLoginClient_GetPShopTheirsSnapshot(login) : *(void **)((uintptr_t)login + 0x750);
+                int boughtSlotLin = -1;
+                NSString *boughtItemDesc = nil;
+                int boughtPrice = 0;
+
+                if (theirsArr && (uintptr_t)theirsArr > 0x100000000) {
+                    uint32_t arrLen = *(uint32_t *)((uintptr_t)theirsArr + 0x18);
+                    for (uint32_t lin = 0; lin < MIN(arrLen, 32u); lin++) {
+                        void *byteObj = ((void **)((uintptr_t)theirsArr + 0x20))[lin];
+                        if (!byteObj || (uintptr_t)byteObj < 0x100000000) continue;
+                        int16_t t = getItemTypeFromByteObj(byteObj);
+                        if (t < 0) continue;
+                        int cat = t / 512;
+                        int sub = t % 512;
+                        uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
+                        int lvl = (raw[1] >> 3) & 0x0F;
+                        bool hasSk = ((raw[1] & 0x80) != 0);
+                        int price = MuLoginClient_PShopTheirPriceOf ? MuLoginClient_PShopTheirPriceOf(login, (int)lin) : 0;
+
+                        // Điều kiện bắt buộc: 0 < giá < 10,000,000 Zen VÀ Zen trong túi >= giá + 30,000 Zen dự phòng biến map/mua tên!
+                        if (price <= 0 || price >= 10000000 || curGold < price + 30000) continue;
+
+                        if (needOrbNow && cat == 12 && sub == 17) {
+                            if (findFirstEmptyBagSlotForQuiver(login) >= 12) {
+                                boughtSlotLin = (int)lin;
+                                boughtPrice = price;
+                                boughtItemDesc = @"Ngọc Penetration (12:17)";
+                                break;
+                            }
+                        } else if (needBluewingNow && cat == 4 && sub == 13 && hasSk) {
+                            if (findEmpty2x3BagSlot(login, 0) >= 12) {
+                                boughtSlotLin = (int)lin;
+                                boughtPrice = price;
+                                boughtItemDesc = [NSString stringWithFormat:@"Bluewing Crossbow +%d +Skill", lvl];
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (boughtSlotLin >= 0) {
+                    ROL_Log(@"[ROLAuto PShop] 💎 CHỐT ĐƠN TẠI SẠP '%@': Mua %@ (ô %d) với giá %d Zen (túi có %d Zen)!",
+                            s_pshopTargetSellerName ?: @"Player", boughtItemDesc, boughtSlotLin, boughtPrice, curGold);
+                    @try { MuLoginClient_SendPShopBuy(login, boughtSlotLin); } @catch (id ex) {}
+                    recordRolFarmEvent([NSString stringWithFormat:@"🛍️ Mua PShop: %@ (%d Zen)", boughtItemDesc, boughtPrice]);
+                    // Đợi 1.35s để Server cập nhật túi đồ & xem sạp này còn món thứ 2 cần mua không!
+                    s_pshopStageTimer = now + rolHumanRand(1.25, 1.65);
+                    markSellerChecked(s_pshopTargetSellerKey, s_pshopTargetTitleHash);
+                    static int s_lastBoughtSellerKey = -1;
+                    if (s_lastBoughtSellerKey != s_pshopTargetSellerKey) {
+                        s_lastBoughtSellerKey = s_pshopTargetSellerKey;
+                        break;
+                    }
+                }
+
+                markSellerChecked(s_pshopTargetSellerKey, s_pshopTargetTitleHash);
+                if (MuLoginClient_get_PShopBuyOpen && MuLoginClient_get_PShopBuyOpen(login) && MuLoginClient_SendPShopLeave) {
+                    @try { MuLoginClient_SendPShopLeave(login); } @catch (id ex) {}
+                }
+                s_pshopSubStage = 0;
                 break;
             }
             break;
@@ -36064,10 +37178,20 @@ run_main_fsm:
                 }
                 closeSebinaQuestWindowIfOpen(login);
                 if (!rolMaybeStartPostQ150ValuablesTrade(self, login, cfg)) {
-                    int postPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
-                    applyLevelPatrolPreset(cfg, postPreset); // Quay thẳng về bãi riêng (DK: Devias 3, Elf: Devias 4) tiếp tục farm!
+                    int curSelAfterQ = (int)cfg.selectedLevelPreset;
+                    bool keepUserMapAfterQ = (curSelAfterQ != 0 && curSelAfterQ != 1 && curSelAfterQ != 2 && curSelAfterQ != 3 &&
+                                              curSelAfterQ != 5 && curSelAfterQ != 8 && curSelAfterQ != 14 && curSelAfterQ != 15 &&
+                                              curSelAfterQ != 16 && curSelAfterQ != 17);
+                    if (keepUserMapAfterQ && curSelAfterQ >= 0) {
+                        applyLevelPatrolPreset(cfg, curSelAfterQ);
+                    } else if (!keepUserMapAfterQ && cfg.activeSavedRouteId.length == 0) {
+                        int postPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
+                        applyLevelPatrolPreset(cfg, postPreset); // Quay thẳng về bãi riêng (DK: Devias 3, Elf: Devias 4) tiếp tục farm!
+                    } else {
+                        g_botState = ROLBotStateNavigatingToSpot;
+                    }
                     [cfg save];
-                    g_statusText = @"❄️ Xong Q150! Đang về bãi Devias tiếp tục farm...";
+                    g_statusText = [NSString stringWithFormat:@"🏆 Xong Q150! Đang về bãi [%@] tiếp tục farm...", cfg.targetMapName ?: @"Devias"];
                 }
                 break;
             }
@@ -38178,6 +39302,33 @@ static BOOL setup_game_hooks() {
             ROL_Log(@"[ROLAuto] Resolved MuLoginClient.SendBuy: %p", MuLoginClient_SendBuy);
         }
 
+        const MethodInfo *mSendItemUse = p_il2cpp_class_get_method_from_name(loginClass, "SendItemUse", 3);
+        if (mSendItemUse) {
+            MuLoginClient_SendItemUse = (void (*)(void *, int, int, int))(*(void **)mSendItemUse);
+            ROL_Log(@"[ROLAuto] Resolved MuLoginClient.SendItemUse: %p", MuLoginClient_SendItemUse);
+        }
+        const MethodInfo *mPShopTitle = p_il2cpp_class_get_method_from_name(loginClass, "TryGetPShopTitle", 2);
+        if (mPShopTitle) MuLoginClient_TryGetPShopTitle = (bool (*)(void *, int, void **))(*(void **)mPShopTitle);
+        const MethodInfo *mPShopList = p_il2cpp_class_get_method_from_name(loginClass, "SendPShopItemList", 2);
+        if (mPShopList) MuLoginClient_SendPShopItemList = (void (*)(void *, int, void *))(*(void **)mPShopList);
+        const MethodInfo *mPShopBuy = p_il2cpp_class_get_method_from_name(loginClass, "SendPShopBuy", 1);
+        if (mPShopBuy) MuLoginClient_SendPShopBuy = (void (*)(void *, int))(*(void **)mPShopBuy);
+        const MethodInfo *mPShopLeave = p_il2cpp_class_get_method_from_name(loginClass, "SendPShopLeave", 0);
+        if (mPShopLeave) MuLoginClient_SendPShopLeave = (void (*)(void *))(*(void **)mPShopLeave);
+        const MethodInfo *mPShopSnap = p_il2cpp_class_get_method_from_name(loginClass, "GetPShopTheirsSnapshot", 0);
+        if (mPShopSnap) MuLoginClient_GetPShopTheirsSnapshot = (void* (*)(void *))(*(void **)mPShopSnap);
+        const MethodInfo *mPShopPrice = p_il2cpp_class_get_method_from_name(loginClass, "PShopTheirPriceOf", 1);
+        if (mPShopPrice) MuLoginClient_PShopTheirPriceOf = (int (*)(void *, int))(*(void **)mPShopPrice);
+        const MethodInfo *mPShopBuyOpen = p_il2cpp_class_get_method_from_name(loginClass, "get_PShopBuyOpen", 0);
+        if (mPShopBuyOpen) MuLoginClient_get_PShopBuyOpen = (bool (*)(void *))(*(void **)mPShopBuyOpen);
+        const MethodInfo *mPShopSellerIdx = p_il2cpp_class_get_method_from_name(loginClass, "get_PShopSellerIndex", 0);
+        if (mPShopSellerIdx) MuLoginClient_get_PShopSellerIndex = (int (*)(void *))(*(void **)mPShopSellerIdx);
+        const MethodInfo *mPShopVer = p_il2cpp_class_get_method_from_name(loginClass, "get_PShopVersion", 0);
+        if (mPShopVer) MuLoginClient_get_PShopVersion = (int (*)(void *))(*(void **)mPShopVer);
+        ROL_Log(@"[ROLAuto] Resolved PShop APIs: Title=%p, List=%p, Buy=%p, Leave=%p, Snap=%p, Price=%p",
+                MuLoginClient_TryGetPShopTitle, MuLoginClient_SendPShopItemList, MuLoginClient_SendPShopBuy,
+                MuLoginClient_SendPShopLeave, MuLoginClient_GetPShopTheirsSnapshot, MuLoginClient_PShopTheirPriceOf);
+
         const MethodInfo *mQuestReq = p_il2cpp_class_get_method_from_name(loginClass, "SendQuestStateRequest", 2);
         if (mQuestReq) {
             MuLoginClient_SendQuestStateRequest = (void (*)(void *, int, int))(*(void **)mQuestReq);
@@ -38759,6 +39910,17 @@ static BOOL setup_game_hooks() {
             if (mName && strcmp(mName, "ExtractType") == 0) {
                 MuItem_ExtractType = (int16_t (*)(void *, int))(*(void **)iInfo);
                 ROL_Log(@"[ROLAuto] Resolved MuItem.ExtractType: %p", MuItem_ExtractType);
+            }
+            if (mName && strcmp(mName, "FromPacket") == 0 && pCount == 2) {
+                MuItem_FromPacket = (void* (*)(void *, int))(*(void **)iInfo);
+                ROL_Log(@"[ROLAuto] Resolved MuItem.FromPacket: %p", MuItem_FromPacket);
+            }
+        }
+        if (!MuItem_FromPacket) {
+            const MethodInfo *mFromPkt = p_il2cpp_class_get_method_from_name(itemClass, "FromPacket", 2);
+            if (mFromPkt) {
+                MuItem_FromPacket = (void* (*)(void *, int))(*(void **)mFromPkt);
+                ROL_Log(@"[ROLAuto] Fallback resolved MuItem.FromPacket: %p", MuItem_FromPacket);
             }
         }
         if (!MuItem_ExtractType) {
