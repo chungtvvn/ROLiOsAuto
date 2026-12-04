@@ -55,6 +55,8 @@ if (!clusterConfig.q150TradeTarget || typeof clusterConfig.q150TradeTarget !== '
 }
 const lastQ150TargetSyncAt = new Map();
 const lastAutoSummonReceiverAt = new Map();
+// Theo dõi phiên Chuyển Đồ Quý + Ngọc 1 lần duy nhất (giữ nhân vật nhận đứng Noria xuyên suốt cho tới khi TẤT CẢ máy gửi xong 100%, không warp đi warp lại!)
+let activeValuableTransferSession = null; // { receiverIp, receiverName, receiverServer, senderIps: Set<string>, senderNames: string[], startedAt, lastSyncAt }
 
 function getBlockedRecord(ip, charName) {
   if (ip && clusterConfig.blockedDevices && clusterConfig.blockedDevices[ip] && clusterConfig.blockedDevices[ip].blocked) {
@@ -1173,8 +1175,10 @@ async function syncQ150TargetAndAutoSummons() {
     }
   }
 
-  // 2) Khi có bất kỳ farmer nào đang trong trạng thái gửi đồ (post_trade_pending = true),
-  // tự động triệu hồi nhân vật đích về Noria (và sau khi trade xong sẽ tự quay lại trạng thái cũ)
+  // 2) Điều phối phiên gom Đồ Quý + Ngọc 1 chuyến duy nhất (tránh tuyệt đối tình trạng Nhân vật nhận warp đi warp lại nhiều lần!):
+  //    - Gom toàn bộ máy đang có post_trade_pending = true (hoặc vừa nhận lệnh đổi server trong 22s đầu của phiên activeValuableTransferSession)
+  //    - Đồng bộ liên tục active_senders cho Nhân vật nhận để đứng nguyên tại Noria nhận hết 100%, sau đó tự cất Ngọc + Đồ vào Thùng đồ rồi mới về bãi!
+  const pendingSendersByReceiver = new Map(); // lowerReceiverName -> { wantedName, senderNames: Set<string>, senderIps: Set<string> }
   for (const [ip, dev] of knownDevices) {
     if (!dev || !dev.online || !dev.data) continue;
     const qt = dev.data.quest_trade || {};
@@ -1182,44 +1186,108 @@ async function syncQ150TargetAndAutoSummons() {
     const senderName = dev.data.character_name || ip;
     const wantedName = (qt.trade_partner_name || (target && target.name) || '').trim();
     if (!wantedName) continue;
+    const rKey = wantedName.toLowerCase();
+    if (!pendingSendersByReceiver.has(rKey)) {
+      pendingSendersByReceiver.set(rKey, { wantedName, senderNames: new Set(), senderIps: new Set() });
+    }
+    const grp = pendingSendersByReceiver.get(rKey);
+    grp.senderNames.add(senderName);
+    grp.senderIps.add(ip);
+  }
 
+  // Nếu vừa bấm lệnh Chuyển Đồ Quý + Ngọc trong vòng 22s (các máy gửi đang thoát ra đổi sang Server nhận nên tạm thời offline 3-8s), vẫn tính vào phiên!
+  if (activeValuableTransferSession && (now - activeValuableTransferSession.startedAt < 360000)) {
+    const sess = activeValuableTransferSession;
+    const rKey = sess.receiverName.toLowerCase();
+    if (!pendingSendersByReceiver.has(rKey)) {
+      pendingSendersByReceiver.set(rKey, { wantedName: sess.receiverName, senderNames: new Set(), senderIps: new Set() });
+    }
+    const grp = pendingSendersByReceiver.get(rKey);
+    for (const sIp of sess.senderIps) {
+      const sDev = knownDevices.get(sIp);
+      const sQt = (sDev && sDev.data && sDev.data.quest_trade) || {};
+      const inSwitchGrace = (now - sess.startedAt < 22000);
+      if ((sDev && sDev.online && sQt.post_trade_pending) || inSwitchGrace) {
+        grp.senderIps.add(sIp);
+        if (sDev && sDev.data && sDev.data.character_name) grp.senderNames.add(sDev.data.character_name);
+      } else {
+        // Máy gửi này đã chuyển xong 100% và thoát khỏi post_trade_pending
+        sess.senderIps.delete(sIp);
+      }
+    }
+  } else if (activeValuableTransferSession) {
+    activeValuableTransferSession = null;
+  }
+
+  for (const [rKey, grp] of pendingSendersByReceiver.entries()) {
+    const activeCount = grp.senderIps.size;
     let recDev = null;
     for (const [, cand] of knownDevices) {
       if (!cand || !cand.online || !cand.data) continue;
-      if (cand.data.character_name && cand.data.character_name.toLowerCase() === wantedName.toLowerCase()) {
+      if (cand.data.character_name && cand.data.character_name.toLowerCase() === rKey) {
         recDev = cand;
         break;
       }
     }
-    if (!recDev || recDev.ip === ip || !recDev.data) continue;
+    if (!recDev || !recDev.data) continue;
     const recQt = recDev.data.quest_trade || {};
     if ((recDev.data.level || 0) < 150 || !recQt.q150_evolved) continue;
 
     const mS = String(recDev.data.server || 'Realm 1').match(/(\d+)/);
     const liveRecSrv = mS ? parseInt(mS[1], 10) : 1;
-    if (Number(qt.trade_partner_server) !== liveRecSrv) {
-      const fixQs = new URLSearchParams({
-        action: 'sync_config',
-        trade_partner_name: wantedName,
-        trade_partner_server: String(liveRecSrv)
-      }).toString();
-      fetchDevice(ip, `/cmd?${fixQs}`, 2000).catch(() => {});
+    for (const sIp of grp.senderIps) {
+      if (sIp === recDev.ip) continue;
+      const sDev = knownDevices.get(sIp);
+      const sQt = (sDev && sDev.data && sDev.data.quest_trade) || {};
+      if (sDev && sDev.online && Number(sQt.trade_partner_server) !== liveRecSrv) {
+        const fixQs = new URLSearchParams({
+          action: 'sync_config',
+          trade_partner_name: grp.wantedName,
+          trade_partner_server: String(liveRecSrv)
+        }).toString();
+        fetchDevice(sIp, `/cmd?${fixQs}`, 2000).catch(() => {});
+      }
     }
 
     const recAct = (recDev.data.activity && recDev.data.activity.state) || '';
-    if (recAct !== 'Đang gom đồ, Ngọc & Zen') {
-      const lastSum = lastAutoSummonReceiverAt.get(recDev.ip) || 0;
-      if (now - lastSum >= 25000) {
-        lastAutoSummonReceiverAt.set(recDev.ip, now);
-        const recQs = new URLSearchParams({
-          action: 'standby_receive_trade',
-          sender: senderName,
-          valuables_only: '1',
-          expected_senders: '1'
-        }).toString();
-        console.log(`[Q150AutoTrade] 🏦 Triệu hồi [${wantedName}] (${recDev.ip}) về Noria nhận Đồ Quý từ [${senderName}] (${ip})!`);
-        fetchDevice(recDev.ip, `/cmd?${recQs}`, 2500).catch(() => {});
+    const recInTradeState = (recAct === 'Đang gom đồ, Ngọc & Zen');
+
+    if (activeCount > 0) {
+      if (!recInTradeState) {
+        const lastSum = lastAutoSummonReceiverAt.get(recDev.ip) || 0;
+        if (now - lastSum >= 20000) {
+          lastAutoSummonReceiverAt.set(recDev.ip, now);
+          const recQs = new URLSearchParams({
+            action: 'standby_receive_trade',
+            sender: Array.from(grp.senderNames).join(','),
+            valuables_only: '1',
+            expected_senders: String(activeCount),
+            active_senders: String(activeCount)
+          }).toString();
+          console.log(`[ValuablesOneShot] 🏦 Triệu hồi 1 chuyến [${grp.wantedName}] (${recDev.ip}) trực Noria nhận hết từ ${activeCount} máy!`);
+          fetchDevice(recDev.ip, `/cmd?${recQs}`, 2500).catch(() => {});
+        }
+      } else {
+        const lastKeep = (activeValuableTransferSession && activeValuableTransferSession.lastSyncAt) || 0;
+        if (!activeValuableTransferSession || (now - lastKeep >= 5000)) {
+          if (activeValuableTransferSession) activeValuableTransferSession.lastSyncAt = now;
+          const keepQs = new URLSearchParams({
+            action: 'keep_receive_standby',
+            active_senders: String(activeCount),
+            sender: Array.from(grp.senderNames).join(',')
+          }).toString();
+          fetchDevice(recDev.ip, `/cmd?${keepQs}`, 2000).catch(() => {});
+        }
       }
+    } else if (activeValuableTransferSession && activeValuableTransferSession.receiverName.toLowerCase() === rKey) {
+      // Toàn bộ máy gửi đã chuyển sạch 100% -> Báo active_senders=0 để Nhân vật nhận tự cất Ngọc + Đồ vào Thùng đồ Noria rồi về bãi!
+      const doneQs = new URLSearchParams({
+        action: 'keep_receive_standby',
+        active_senders: '0'
+      }).toString();
+      console.log(`[ValuablesOneShot] ✅ Tất cả máy gửi đã chuyển sạch cho [${grp.wantedName}] -> Báo Bank tự cất Ngọc + Đồ vào Thùng đồ!`);
+      fetchDevice(recDev.ip, `/cmd?${doneQs}`, 2500).catch(() => {});
+      activeValuableTransferSession = null;
     }
   }
 }
@@ -2205,13 +2273,24 @@ app.post('/api/cluster/consolidate_loot', async (req, res) => {
     eligibleSenders.push({ ip, dev, charName, jewelCount, excCount, ancCount });
   }
 
-  // Đưa nhân vật Bank/Mule về Noria (175, 110) trực nhận giao dịch (xong tự trở lại trạng thái cũ)
+  // Đưa nhân vật Bank/Mule về Noria (175, 110) trực nhận trọn 1 chuyến (xong tự cất sạch Ngọc + Đồ vào Thùng đồ rồi trở lại trạng thái cũ)
   if (eligibleSenders.length > 0 && (muleDev.data.level || 0) >= 150 && muleDev.data.quest_trade && muleDev.data.quest_trade.q150_evolved) {
+    activeValuableTransferSession = {
+      receiverIp: muleDev.ip,
+      receiverName: muleDev.data.character_name,
+      receiverServer,
+      senderIps: new Set(eligibleSenders.map(s => s.ip)),
+      senderNames: eligibleSenders.map(s => s.charName),
+      startedAt: Date.now(),
+      lastSyncAt: Date.now()
+    };
+    lastAutoSummonReceiverAt.set(muleDev.ip, Date.now());
     const bankQs = new URLSearchParams({
       action: 'standby_receive_trade',
       sender: eligibleSenders.map(s => s.charName).join(','),
       valuables_only: '0',
-      expected_senders: String(eligibleSenders.length)
+      expected_senders: String(eligibleSenders.length),
+      active_senders: String(eligibleSenders.length)
     }).toString();
     fetchDevice(muleDev.ip, `/cmd?${bankQs}`, 2000).catch(() => {});
   }
@@ -2373,6 +2452,14 @@ app.post('/api/cluster/transfer_valuables', async (req, res) => {
       skipped.push({ ip, charName, level: lvl, reason: 'Chưa xong Q150 / chưa đủ Lv150' });
       continue;
     }
+    const inv = dev.data.inventory || {};
+    const bagCount = (inv.bless || 0) + (inv.soul || 0) + (inv.chaos || 0) + (inv.life || 0) +
+                     (inv.creation || 0) + (inv.harmony || 0) + (inv.guardian || 0) +
+                     (inv.feather || 0) + (inv.crest || 0) + (inv.excellent_items || 0) + (inv.ancient_items || 0);
+    if (qt.has_valuables_to_trade === false && bagCount === 0) {
+      skipped.push({ ip, charName, level: lvl, reason: 'Balo & Thùng đồ đều trống (0 Ngọc/Đồ quý)' });
+      continue;
+    }
     eligibleSenders.push({ ip, dev, charName });
   }
 
@@ -2386,12 +2473,25 @@ app.post('/api/cluster/transfer_valuables', async (req, res) => {
     });
   }
 
-  // Đưa nhân vật đích về Noria (175, 110) trực nhận đúng số máy gửi -> nhận xong lập tức trở lại trạng thái cũ
+  // Ghi nhận phiên gom 1 lần duy nhất để giữ nhân vật nhận ở Noria cho tới khi TẤT CẢ máy gửi quét & chuyển xong 100%!
+  activeValuableTransferSession = {
+    receiverIp: receiverDev.ip,
+    receiverName,
+    receiverServer,
+    senderIps: new Set(eligibleSenders.map(s => s.ip)),
+    senderNames: eligibleSenders.map(s => s.charName),
+    startedAt: Date.now(),
+    lastSyncAt: Date.now()
+  };
+  lastAutoSummonReceiverAt.set(receiverDev.ip, Date.now());
+
+  // Đưa nhân vật đích về Noria (175, 110) trực nhận trọn 1 chuyến -> nhận xong tự cất Ngọc + Đồ vào Thùng đồ rồi mới trở lại trạng thái cũ
   const recQs = new URLSearchParams({
     action: 'standby_receive_trade',
     sender: eligibleSenders.map(s => s.charName).join(','),
     valuables_only: '1',
-    expected_senders: String(eligibleSenders.length)
+    expected_senders: String(eligibleSenders.length),
+    active_senders: String(eligibleSenders.length)
   }).toString();
   const recRes = await fetchDevice(receiverDev.ip, `/cmd?${recQs}`, 2500);
 
@@ -2745,11 +2845,27 @@ app.post('/api/cluster/sync_daily_trade', async (req, res) => {
   const hInt = Math.max(0, Math.min(23, parseInt(hour, 10) || 23));
   const mInt = Math.max(0, Math.min(59, parseInt(minute, 10) || 0));
 
-  const eligibleTrigCount = (cluster.devices || []).filter(ip => {
+  const eligibleTrigIps = (cluster.devices || []).filter(ip => {
     if (ip === receiverDev.ip) return false;
     const d = knownDevices.get(ip);
     return d && d.online && d.data && (d.data.level || 0) >= 150 && d.data.quest_trade && d.data.quest_trade.q150_evolved;
-  }).length;
+  });
+  const eligibleTrigCount = eligibleTrigIps.length;
+  if (triggerNow && eligibleTrigCount > 0) {
+    activeValuableTransferSession = {
+      receiverIp: receiverDev.ip,
+      receiverName: chosenReceiver,
+      receiverServer,
+      senderIps: new Set(eligibleTrigIps),
+      senderNames: eligibleTrigIps.map(ip => {
+        const d = knownDevices.get(ip);
+        return (d && d.data && d.data.character_name) || ip;
+      }),
+      startedAt: Date.now(),
+      lastSyncAt: Date.now()
+    };
+    lastAutoSummonReceiverAt.set(receiverDev.ip, Date.now());
+  }
 
   const results = await Promise.all((cluster.devices || []).map(async (ip) => {
     const dev = knownDevices.get(ip);
@@ -2770,7 +2886,7 @@ app.post('/api/cluster/sync_daily_trade', async (req, res) => {
     let rTrig = null;
     if (triggerNow && dev && dev.data && (dev.data.level || 0) >= 150 && dev.data.quest_trade && dev.data.quest_trade.q150_evolved && (isBank ? eligibleTrigCount > 0 : true)) {
       const trigPath = isBank
-        ? `/cmd?action=trigger_daily_trade&expected_senders=${eligibleTrigCount}`
+        ? `/cmd?action=trigger_daily_trade&expected_senders=${eligibleTrigCount}&active_senders=${eligibleTrigCount}`
         : `/cmd?action=trigger_daily_trade&relogin_random_free=0`;
       rTrig = await fetchDevice(ip, trigPath, 2500);
     }
