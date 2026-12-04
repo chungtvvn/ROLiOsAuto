@@ -204,6 +204,64 @@ static const ROLLevelPatrolPreset g_levelPatrolPresets[] = {
 };
 static const int g_levelPatrolPresetCount = (int)(sizeof(g_levelPatrolPresets) / sizeof(g_levelPatrolPresets[0]));
 
+typedef struct {
+    const char *name;
+    int pointCount;
+    TileCoord points[12];
+} ROLDeviasSubZone;
+
+// ==============================================================================
+// PHÂN VÙNG ĐỘC LẬP DEVIAS 3 (16 KHU RIÊNG DK: X=128..232) & DEVIAS 4 (16 KHU RIÊNG ELF: X=21..120)
+// 100% verified trên EncTerrain3.att (0 safezone, min_wd >= 2.0, 100% LOS khép kín + chéo sân)
+// ==============================================================================
+static const ROLDeviasSubZone g_dkDevias3Zones[16] = {
+    { "DK0 D3 Bac-Dong",      8, { {165, 228}, {166, 234}, {158, 237}, {151, 233}, {146, 228}, {151, 223}, {158, 219}, {166, 222} } },
+    { "DK1 D3 Bac-Tay",       8, { {148, 230}, {142, 234}, {138, 241}, {130, 238}, {128, 230}, {130, 222}, {138, 219}, {146, 222} } },
+    { "DK2 D3 GiuaBac-Dong",  8, { {172, 206}, {166, 211}, {160, 216}, {151, 214}, {148, 206}, {151, 198}, {160, 196}, {169, 198} } },
+    { "DK3 D3 GiuaBac-Tay",   8, { {149, 206}, {146, 214}, {139, 217}, {132, 214}, {129, 206}, {132, 198}, {139, 195}, {146, 198} } },
+    { "DK4 D3 TrungTam-Dong", 8, { {174, 182}, {171, 190}, {162, 193}, {153, 190}, {150, 182}, {153, 174}, {162, 171}, {170, 175} } },
+    { "DK5 D3 TrungTam-Tay",  8, { {149, 181}, {139, 181}, {139, 191}, {132, 188}, {129, 181}, {132, 174}, {139, 176}, {146, 174} } },
+    { "DK6 D3 Nam-Dong",      8, { {163, 158}, {163, 166}, {156, 169}, {149, 166}, {147, 158}, {149, 150}, {156, 147}, {163, 150} } },
+    { "DK7 D3 Nam-Tay",       8, { {150, 158}, {150, 169}, {136, 170}, {128, 169}, {128, 158}, {128, 147}, {139, 146}, {150, 147} } },
+    { "DK8 D3 CuaNam-Sau",    8, { {161, 138}, {158, 145}, {148, 147}, {138, 145}, {135, 138}, {138, 131}, {148, 129}, {158, 131} } },
+    { "DK9 D3 ThungLungDong", 8, { {232, 177}, {228, 188}, {217, 191}, {206, 188}, {202, 177}, {206, 166}, {217, 163}, {228, 166} } },
+    { "DK10 D3 HoBang-Nam",   8, { {163, 112}, {160, 121}, {150, 121}, {142, 119}, {137, 112}, {140, 103}, {150, 100}, {160, 103} } },
+    { "DK11 D3 DongNam-Sau",  8, { {163,  92}, {162, 100}, {152, 102}, {142, 100}, {139,  92}, {142,  84}, {152,  82}, {158,  87} } },
+    { "DK12 D3 Cong73-Dong",  7, { {228, 198}, {218, 204}, {214, 202}, {208, 198}, {210, 190}, {218, 188}, {226, 190} } },
+    { "DK13 D3 Dong-Giua",    8, { {212, 166}, {208, 175}, {198, 178}, {191, 172}, {186, 166}, {188, 157}, {198, 154}, {208, 157} } },
+    { "DK14 D3 RungDong-Nam", 8, { {182, 118}, {178, 124}, {172, 128}, {164, 126}, {162, 118}, {164, 110}, {172, 108}, {178, 112} } },
+    { "DK15 D3 HoDong-Nam",   8, { {196, 114}, {192, 120}, {186, 120}, {178, 122}, {176, 114}, {183, 111}, {186, 104}, {194, 106} } },
+};
+
+static const ROLDeviasSubZone g_elfDevias4Zones[16] = {
+    { "ELF0 D4 TayBac-Xa",    8, { { 41, 231}, { 41, 237}, { 33, 236}, { 28, 235}, { 23, 231}, { 25, 225}, { 33, 223}, { 36, 229} } },
+    { "ELF1 D4 Bac-Giua",     7, { { 68, 231}, { 68, 236}, { 61, 238}, { 61, 231}, { 54, 226}, { 61, 224}, { 66, 227} } },
+    { "ELF2 D4 Tay-Tren",     8, { { 48, 209}, { 45, 216}, { 36, 219}, { 27, 216}, { 36, 209}, { 29, 204}, { 36, 202}, { 45, 202} } },
+    { "ELF3 D4 Giua-Tren",    8, { { 73, 210}, { 70, 218}, { 61, 220}, { 57, 213}, { 52, 210}, { 52, 202}, { 61, 210}, { 67, 205} } },
+    { "ELF4 D4 TuyetDong-N",  5, { { 92, 184}, { 90, 192}, { 74, 176}, { 82, 174}, { 90, 176} } },
+    { "ELF5 D4 Tay-Giua",     8, { { 56, 152}, { 50, 156}, { 46, 156}, { 42, 156}, { 36, 152}, { 43, 149}, { 46, 148}, { 54, 144} } },
+    { "ELF6 D4 DongBac-D4",   8, { {119, 187}, {116, 195}, {105, 198}, { 94, 195}, { 91, 187}, {105, 187}, {105, 176}, {116, 179} } },
+    { "ELF7 D4 ThungLung-G",  8, { {115, 163}, {112, 171}, {102, 174}, { 92, 171}, { 89, 163}, { 92, 155}, {102, 152}, {112, 155} } },
+    { "ELF8 D4 TayNam-Tuyet", 8, { { 81, 154}, { 78, 162}, { 68, 164}, { 58, 162}, { 55, 154}, { 58, 146}, { 68, 144}, { 78, 146} } },
+    { "ELF9 D4 Nam-Sau",      8, { {111, 141}, {108, 148}, { 98, 151}, { 88, 148}, { 85, 141}, { 88, 134}, { 98, 131}, {108, 134} } },
+    { "ELF10 D4 CanhDong-T",  8, { { 81, 124}, { 78, 132}, { 68, 135}, { 58, 132}, { 55, 124}, { 58, 116}, { 68, 113}, { 78, 116} } },
+    { "ELF11 D4 DongNam-D4",  8, { {110, 120}, {110, 128}, {100, 131}, { 90, 128}, { 86, 120}, { 90, 112}, {100, 109}, {110, 112} } },
+    { "ELF12 D4 RungTuyet-N", 8, { {105, 104}, {102, 112}, { 92, 114}, { 82, 112}, { 79, 104}, { 88, 101}, { 92,  98}, {102,  96} } },
+    { "ELF13 D4 TayNam-D2",   8, { { 42,  74}, { 36,  78}, { 32,  84}, { 24,  82}, { 22,  74}, { 24,  66}, { 32,  64}, { 40,  66} } },
+    { "ELF14 D4 ThungLung-N", 8, { {120,  76}, {117,  82}, {108,  81}, {105,  78}, {102,  76}, {102,  72}, {108,  68}, {117,  70} } },
+    { "ELF15 D4 Giua-Tay",    6, { { 75, 100}, { 75, 107}, { 67, 109}, { 59, 107}, { 67, 100}, { 71,  97} } },
+};
+
+static int s_activeDeviasSubZoneIdx = -1;
+static bool s_activeDeviasSubZoneIsDk = false;
+static int s_deviasRouteVariant = 0; // 0=Vòng quanh, 1=Đan chéo chữ X/sao, 2=So le hình số 8
+static NSTimeInterval s_deviasSubZoneNextRotateAt = 0;
+static NSTimeInterval s_deviasSubZoneVisitedAt[16] = {};
+static NSTimeInterval s_deviasSubZoneCrowdedUntil[16] = {};
+static int s_deviasCrowdStreak = 0;
+static NSTimeInterval s_lastDeviasCrowdHitAt = 0;
+static NSTimeInterval s_deviasSubZoneEnteredAt = 0; // Thời điểm vào phân khu hiện tại (chống đổi phân khu liên tục)
+
 @class ROLSettings;
 
 static id g_outerLoginBar = nil;
@@ -2622,41 +2680,58 @@ static int pickRandomFreeServerIndex(void *srvList, int srvCount, size_t elSize,
     NSArray<NSNumber *> *freeIndices = buildAllowedFreeServerIndices(srvList, srvCount, elSize, cfg);
     if (freeIndices.count == 0) return -1;
 
-    // Phân tầng tải để phân bổ đều farmer trên 8 server free (1,4,6,8,10,12,14,16), ưu tiên server thoáng:
-    // Tầng 1: load < 80% | Tầng 2: load < 90% | Tầng 3: load < 96% | Tầng 4: load < 100% | Tầng 5: mọi server free online
-    NSMutableArray<NSNumber *> *tierUnder80 = [NSMutableArray array];
-    NSMutableArray<NSNumber *> *tierUnder90 = [NSMutableArray array];
-    NSMutableArray<NSNumber *> *tierUnder96 = [NSMutableArray array];
-    NSMutableArray<NSNumber *> *tierUnder100 = [NSMutableArray array];
-    NSMutableArray<NSNumber *> *tierOnline = [NSMutableArray array];
+    // Thu thập các server free đang online kèm % tải thực tế để ưu tiên server thoáng & phân tán đều cả cụm
+    struct FreeSrvEntry { int idx; uint8_t pct; uint32_t tieHash; };
+    struct FreeSrvEntry entries[32];
+    int nOnline = 0;
+    uint32_t devMix = (uint32_t)[(cfg.customDeviceId ?: @"") hash] ^ (uint32_t)[(cfg.characterName ?: @"") hash];
+    if (isHeroDarkKnightClass(cfg)) devMix ^= 0x9E3779B9u;
+
     for (NSNumber *idxNum in freeIndices) {
+        if (nOnline >= 32) break;
         int idx = idxNum.intValue;
         MuServerEntryStruct *pe = (MuServerEntryStruct *)((uintptr_t)srvList + 0x20 + (size_t)idx * elSize);
         if (pe->w1 == 0) continue;
-        [tierOnline addObject:idxNum];
         uint8_t pct = (uint8_t)((pe->w0 >> 16) & 0xff);
-        if (pct < 80) [tierUnder80 addObject:idxNum];
-        if (pct < 90) [tierUnder90 addObject:idxNum];
-        if (pct < 96) [tierUnder96 addObject:idxNum];
-        if (pct < 100) [tierUnder100 addObject:idxNum];
+        uint32_t th = devMix ^ ((uint32_t)(idx + 1) * 2654435761u);
+        th ^= (th >> 16);
+        entries[nOnline++] = (struct FreeSrvEntry){ idx, pct, th };
+    }
+    if (nOnline == 0) {
+        return freeIndices[(NSUInteger)(devMix % (uint32_t)freeIndices.count)].intValue;
     }
 
-    // Trộn nhóm ứng viên có ít nhất 2 server thoáng nhất để không bị dồn toàn bộ cụm vào 1 server duy nhất
-    NSArray<NSNumber *> *candidates = (tierUnder80.count >= 2) ? tierUnder80
-                                    : ((tierUnder90.count >= 2) ? tierUnder90
-                                    : ((tierUnder96.count >= 2) ? tierUnder96
-                                    : (tierUnder100.count > 0 ? tierUnder100
-                                    : (tierOnline.count > 0 ? tierOnline : freeIndices))));
-
-    NSMutableArray<NSNumber *> *rotated = [NSMutableArray array];
-    for (NSNumber *idxNum in candidates) {
-        if (idxNum.intValue != avoidIdx) [rotated addObject:idxNum];
+    // Sắp xếp theo độ thoáng (% tải thấp nhất -> cao nhất), nếu % gần bằng nhau (chênh <= 12%) trộn theo hash thiết bị
+    for (int a = 0; a < nOnline - 1; a++) {
+        for (int b = a + 1; b < nOnline; b++) {
+            int bucketA = entries[a].pct / 12;
+            int bucketB = entries[b].pct / 12;
+            bool swapIt = (bucketB < bucketA) || (bucketB == bucketA && entries[b].tieHash < entries[a].tieHash);
+            if (swapIt) {
+                struct FreeSrvEntry tmp = entries[a];
+                entries[a] = entries[b];
+                entries[b] = tmp;
+            }
+        }
     }
-    NSArray<NSNumber *> *pool = (rotated.count > 0) ? rotated : candidates;
-    // Kết hợp entropy ngẫu nhiên + hash thiết bị để khi cả cụm khởi động cùng lúc vẫn phân tán đều trên 8 server
-    uint32_t devMix = (uint32_t)[(cfg.customDeviceId ?: @"") hash];
-    int randPick = (int)((arc4random_uniform((uint32_t)pool.count) + (devMix % (uint32_t)pool.count)) % (uint32_t)pool.count);
-    return pool[randPick].intValue;
+
+    // Lấy nhóm tối đa 4 server free thoáng nhất (< 96%), ưu tiên tránh avoidIdx nếu còn lựa chọn khác
+    int pool[32];
+    int poolN = 0;
+    for (int i = 0; i < nOnline && poolN < 5; i++) {
+        if (entries[i].pct < 96 && entries[i].idx != avoidIdx) {
+            pool[poolN++] = entries[i].idx;
+        }
+    }
+    if (poolN == 0) {
+        for (int i = 0; i < nOnline; i++) {
+            if (entries[i].idx != avoidIdx) pool[poolN++] = entries[i].idx;
+        }
+    }
+    if (poolN == 0) return entries[0].idx;
+    // Dùng stride theo thiết bị + entropy nhẹ để chia đều ra tất cả 8 server (1,4,6,8,10,12,14,16)
+    int pick = (int)((devMix + arc4random_uniform(2)) % (uint32_t)poolN);
+    return pool[pick];
 }
 
 static void hook_AppController_SelectServer(void *self, MuServerEntryStruct srv) {
@@ -5550,7 +5625,7 @@ static void saveLearnedHotspotsIfDue(NSTimeInterval now, bool force) {
 }
 
 static void recordDenseMonsterObservation(int mapId, TileCoord coord, int monCount, NSTimeInterval now) {
-    if (monCount < 3 || coord.x <= 4 || coord.x >= 252 || coord.y <= 4 || coord.y >= 252) return;
+    if (monCount < 2 || coord.x <= 4 || coord.x >= 252 || coord.y <= 4 || coord.y >= 252) return;
     if (isInsideTownSafezone(mapId, coord)) return;
     loadLearnedHotspotsIfNeeded();
     for (int i = 0; i < s_learnedHotspotCount; i++) {
@@ -5755,6 +5830,40 @@ static NSString *getItemDisplayName(void *item) {
         }
     } @catch (id ex) {}
     return nil;
+}
+
+static NSString *getItemNameByType(int16_t type) {
+    if (type < 0 || !ItemDescriptionTable_GetItemName) return nil;
+    @try {
+        void *nameObj = ItemDescriptionTable_GetItemName(type);
+        if (nameObj && (uintptr_t)nameObj > 0x100000000) {
+            if (p_il2cpp_string_length && p_il2cpp_string_chars) {
+                int32_t len = p_il2cpp_string_length(nameObj);
+                if (len > 0 && len < 128) {
+                    const uint16_t *chars = p_il2cpp_string_chars(nameObj);
+                    return [NSString stringWithCharacters:(const unichar *)chars length:len];
+                }
+            }
+            int32_t len = *(int32_t *)((uintptr_t)nameObj + 0x10);
+            if (len > 0 && len < 128) {
+                const unichar *chars = (const unichar *)((uintptr_t)nameObj + 0x14);
+                return [NSString stringWithCharacters:chars length:len];
+            }
+        }
+    } @catch (id ex) {}
+    return nil;
+}
+
+static inline bool isRealmOrStarItemName(NSString *dispName, int16_t type) {
+    if (!dispName || dispName.length == 0) return false;
+    NSString *low = [dispName lowercaseString];
+    if ([low containsString:@"realm"]) return true;
+    // Với "Star": cho phép tất cả vật phẩm không phải vũ khí trắng thông thường (Morning Star ở cat 2 sub 1 vẫn lọc theo đồ Exc)
+    if ([low containsString:@"star"]) {
+        int cat = (type >= 0) ? (type / 512) : -1;
+        if (cat < 0 || cat > 11) return true;
+    }
+    return false;
 }
 
 static int s_resolvedHpSlot = -1;
@@ -9434,6 +9543,8 @@ static bool isKeepableCleanJunkItem(int16_t t, void *byteObj, ROLSettings *cfg, 
     uint8_t exc = raw[3] & 0x3F;
     bool ancient = ((raw[4] & 0x0F) != 0);
     if (exc != 0 || ancient) return true; // Luôn giữ đồ Exc và Đồ Thần
+    NSString *itemNmByType = getItemNameByType(t);
+    if (isRealmOrStarItemName(itemNmByType, t)) return true; // Luôn giữ vật phẩm chứa "Realm" hoặc "Star"
     
     // Đồ trang bị thường cat <= 11:
     // Giữ lại đồ +3 có +option trở lên khi không ép dọn túi (forceClean == false), và giữ Serpent Sword / kiếm 1 tay cuối cho DK khi chưa ép bán;
@@ -9656,6 +9767,8 @@ static inline bool isValuableTradeItem(int cat, int sub, uint8_t excFlags, bool 
     if (cat == 14 && sub == 11) return true;
     // Rare mounts/pets/feather in Cat 13 (Loch's Feather/Crest 14, Dark Raven 30, Dark Horse 31, Fenrir 37, Cash pets 64..70)
     if (cat == 13 && (sub == 14 || sub == 30 || sub == 31 || sub == 37 || (sub >= 64 && sub <= 70))) return true;
+    int16_t fullType = (int16_t)(cat * 512 + sub);
+    if (isRealmOrStarItemName(getItemNameByType(fullType), fullType)) return true;
     return false;
 }
 
@@ -9818,6 +9931,13 @@ static bool shouldLootItem(void *item) {
     uint8_t excFlags = (MuItem_GetExcellentFlags ? MuItem_GetExcellentFlags(item) : (option1 & 0x3F));
     bool isAncient = (MuItem_GetIsAncient ? MuItem_GetIsAncient(item) : ((extOption & 0x0F) != 0));
     bool isExcOrAncient = (excFlags != 0 || isAncient);
+
+    // ==============================================================================
+    // 0.A VẬT PHẨM ĐẶC BIỆT CHỨA "REALM" HOẶC "STAR" -> TẤT CẢ NHÂN VẬT ĐỀU NHẶT!
+    // ==============================================================================
+    if (isRealmOrStarItemName(dispName, type)) {
+        return true;
+    }
     
     // ==============================================================================
     // 0. KHÓA CHẶN 100% SÁCH PHÉP (SCROLLS - CAT 15) VÀ NGỌC KỸ NĂNG (ORBS - CAT 12)
@@ -10065,7 +10185,7 @@ static bool shouldLootItem(void *item) {
             [lowerName containsString:@"heart of love"] || [lowerName containsString:@"trái tim"] ||
             [lowerName containsString:@"gold medal"] || [lowerName containsString:@"silver medal"] ||
             [lowerName containsString:@"huy chương"] || [lowerName containsString:@"box of luck"] ||
-            [lowerName containsString:@"box of heaven"] || [lowerName containsString:@"star of sacred"] ||
+            [lowerName containsString:@"box of heaven"] ||
             [lowerName containsString:@"remedy of love"] || [lowerName containsString:@"chocolate box"] ||
             [lowerName containsString:@"pumpkin"]) {
             isBloodOrDevilEventItem = true;
@@ -10227,9 +10347,13 @@ static int getItemLootTier(void *item, bool isMoney, NSString **outTierLabel) {
     bool opt380 = (*(uint8_t *)((uintptr_t)item + 0x16) != 0);
 
     // ==============================================================================
-    // TIER 4 (ƯU TIÊN TUYỆT ĐỐI #1 — NGỌC / JEWELS):
-    // Bless, Soul, Chaos, Life, Creation, Guardian, Gemstone, Harmony, Refining
+    // TIER 4 (ƯU TIÊN TUYỆT ĐỐI #1 — NGỌC / JEWELS & VẬT PHẨM REALM/STAR):
+    // Bless, Soul, Chaos, Life, Creation, Guardian, Gemstone, Harmony, Refining, Realm, Star
     // ==============================================================================
+    if (isRealmOrStarItemName(dispName, type)) {
+        if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"🌟 Realm/Star (%@)", dispName ?: @"Special"];
+        return 4;
+    }
     if (cat == 12 && sub == 15) {
         if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"💎 Jewel of Chaos (%@)", dispName ?: @"Chaos"];
         return 4;
@@ -15576,6 +15700,42 @@ static void *telemetry_server_worker(void *arg) {
                 if (g_tradeCompletedAsReceiver < 1) g_tradeCompletedAsReceiver = 1;
                 g_tradeLastCompletedAsReceiverAt = 0.001;
                 msg = @"⏹️ Đã dừng trực nhận Trade Noria -> Trở lại trạng thái cũ.";
+            } else if ([action isEqualToString:@"switch_free_server"]) {
+                int targetSv = [params[@"server"] intValue];
+                if (targetSv >= 1 && targetSv <= 32 && targetSv != 2 && !isSuperVipAccount(cfg)) {
+                    int newIdx = targetSv - 1;
+                    cfg.selectedServerIdx = newIdx;
+                    cfg.lastAutoSelectedServerIdx = newIdx;
+                    cfg.smartFreeServerEnabled = YES;
+                    s_smartServerPickedThisBoot = YES;
+                    s_forceRandomFreeRelogin = NO;
+                    savePersistentServerIndex(newIdx);
+                    [cfg save];
+                    if (s_appControllerInstance) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            @try { safeSwitchToServerList(s_appControllerInstance); } @catch (id ex) {}
+                        });
+                    }
+                    msg = [NSString stringWithFormat:@"🌐 Đang chuyển nhân vật sang Server Free %d để tránh trùng server!", targetSv];
+                } else {
+                    success = NO;
+                    msg = @"Tham số server không hợp lệ hoặc đang ở tài khoản SuperVip";
+                }
+            } else if ([action isEqualToString:@"set_devias_zone"]) {
+                int zReq = [params[@"zone"] intValue];
+                if (zReq >= 0 && zReq < 16 && cfg.combatMode == 2 && (cfg.selectedLevelPreset == 2 || cfg.selectedLevelPreset == 3 || cfg.selectedLevelPreset == 16)) {
+                    bool isDkReq = isHeroDarkKnightClass(cfg);
+                    s_activeDeviasSubZoneIdx = zReq;
+                    s_activeDeviasSubZoneIsDk = isDkReq;
+                    s_deviasSubZoneEnteredAt = [NSDate timeIntervalSinceReferenceDate];
+                    s_deviasSubZoneNextRotateAt = s_deviasSubZoneEnteredAt + 720.0 + (double)arc4random_uniform(600);
+                    populateLevelPatrolPreset(cfg, isDkReq ? 2 : 3);
+                    [cfg save];
+                    msg = [NSString stringWithFormat:@"🧭 Đã chuyển phân khu Devias sang [%d/16] để tránh KS!", zReq + 1];
+                } else {
+                    success = NO;
+                    msg = @"Chỉ áp dụng khi đang tuần tra Devias 3/4 (zone 0..15)";
+                }
             } else if ([action isEqualToString:@"dump_trade"]) {
                 const Il2CppImage *image = get_assembly_csharp_image();
                 int mCount = 0, fCount = 0;
@@ -15996,6 +16156,12 @@ static void *telemetry_server_worker(void *arg) {
             @"hp_percent": @(roundf(hpPct)),
             @"mp_percent": @(roundf(mpPct)),
             @"server": cfg.selectedServerName.length > 0 ? cfg.selectedServerName : [NSString stringWithFormat:@"Realm %d", (int)cfg.selectedServerIdx + 1],
+            @"selected_server_num": @(cfg.selectedServerIdx + 1),
+            @"smart_free_server": @(cfg.smartFreeServerEnabled),
+            @"active_devias_zone": @(s_activeDeviasSubZoneIdx),
+            @"active_devias_zone_name": (s_activeDeviasSubZoneIdx >= 0 && s_activeDeviasSubZoneIdx < 16)
+                ? [NSString stringWithUTF8String:(isHeroDarkKnightClass(cfg) ? g_dkDevias3Zones[s_activeDeviasSubZoneIdx].name : g_elfDevias4Zones[s_activeDeviasSubZoneIdx].name)]
+                : @"",
             @"device_id": cfg.customDeviceId ?: @"",
             @"idfa": cfg.customIdfa ?: @"",
             @"device_name": cfg.customDeviceName ?: @"iPhone",
@@ -18629,7 +18795,8 @@ static bool isFriendlyRosterName(NSString *name) {
     return snap && [snap containsObject:[name lowercaseString]];
 }
 
-static NSString *findNearbyStrangerPlayer(void *self, int maxDist) {
+static NSString *findNearbyCompetingPlayer(void *self, int maxDist, bool includeFriendlyFarmers, bool *outIsFriendly) {
+    if (outIsFriendly) *outIsFriendly = false;
     if (!self) return nil;
     ROLSettings *cfg = [ROLSettings shared];
     
@@ -18644,7 +18811,8 @@ static NSString *findNearbyStrangerPlayer(void *self, int maxDist) {
     if (!entries || count <= 0 || count > 3000) return nil;
     
     float nearestDist = 999.0f;
-    NSString *nearestStranger = nil;
+    NSString *nearestPlayer = nil;
+    bool nearestFriendly = false;
     
     for (int i = 0; i < count; i++) {
         uintptr_t entry = (uintptr_t)entries + 0x20 + (i * 24);
@@ -18678,7 +18846,6 @@ static NSString *findNearbyStrangerPlayer(void *self, int maxDist) {
                     if (cfg.characterName.length > 0 && [pName localizedCaseInsensitiveCompare:cfg.characterName] == NSOrderedSame) continue;
                     if (s_lastKnownHeroName.length > 0 && [pName localizedCaseInsensitiveCompare:s_lastKnownHeroName] == NSOrderedSame) continue;
                     
-                    // Bỏ qua đồng đội trong Cụm Farm / Party
                     bool isClusterMember = false;
                     for (NSString *m in [cfg.partyClusterMembers componentsSeparatedByString:@","]) {
                         NSString *tm = [m stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
@@ -18687,21 +18854,27 @@ static NSString *findNearbyStrangerPlayer(void *self, int maxDist) {
                             break;
                         }
                     }
-                    if (isClusterMember) continue;
-                    // Bỏ qua nhân vật cùng farm (roster do Cluster Manager đồng bộ)
-                    if (isFriendlyRosterName(pName)) continue;
+                    bool isFriendly = isClusterMember || isFriendlyRosterName(pName);
+                    if (isFriendly && !includeFriendlyFarmers) continue;
+                    // Khi đi cùng đối tác trade / party leader / pocket buff thì không coi là tranh bãi
+                    if (isFriendly && cfg.tradePartnerName.length > 0 && [pName localizedCaseInsensitiveCompare:cfg.tradePartnerName] == NSOrderedSame && g_botState == ROLBotStateDoingPostQuestTrade) continue;
                     
-                    // Tìm thấy người chơi lạ gần nhất
                     if (dist < nearestDist) {
                         nearestDist = dist;
-                        nearestStranger = pName;
+                        nearestPlayer = pName;
+                        nearestFriendly = isFriendly;
                     }
                 }
             }
         }
     }
     
-    return nearestStranger;
+    if (outIsFriendly) *outIsFriendly = nearestFriendly;
+    return nearestPlayer;
+}
+
+static NSString *findNearbyStrangerPlayer(void *self, int maxDist) {
+    return findNearbyCompetingPlayer(self, maxDist, false, NULL);
 }
 
 static NSString *getRandomSpotWarningMessage(NSString *strangerName) {
@@ -20636,51 +20809,32 @@ static BOOL setup_game_hooks();
 }
 @end
 
-typedef struct {
-    const char *name;
-    int pointCount;
-    TileCoord points[12];
-} ROLDeviasSubZone;
-
-// ==============================================================================
-// PHÂN VÙNG ĐỘC LẬP DEVIAS 3 (RIÊNG DK: X=128..232) & DEVIAS 4 (RIÊNG ELF: X=21..119)
-// 100% verified trên map_2_walkable.bin & EncTerrain3.att (0 safezone, min_wd >= 2, 100% LOS)
-// Khoảng đệm 9 ô (X=119..128) giữa Elf và DK -> TUYỆT ĐỐI KHÔNG KS LẪN NHAU!
-// ==============================================================================
-static const ROLDeviasSubZone g_dkDevias3Zones[10] = {
-    { "DK0 D3 Bac-Dong",     8, { {167, 224}, {165, 236}, {160, 236}, {146, 229}, {146, 227}, {149, 224}, {158, 220}, {163, 218} } },
-    { "DK1 D3 Bac-Tay",      8, { {147, 230}, {139, 240}, {137, 243}, {128, 239}, {128, 230}, {128, 220}, {137, 218}, {145, 218} } },
-    { "DK2 D3 GiuaBac-Dong", 8, { {171, 198}, {163, 218}, {160, 218}, {150, 214}, {148, 205}, {148, 199}, {160, 194}, {171, 194} } },
-    { "DK3 D3 GiuaBac-Tay",  8, { {150, 206}, {148, 215}, {139, 218}, {128, 213}, {128, 206}, {128, 195}, {139, 194}, {149, 199} } },
-    { "DK4 D3 TrungTam-Dong",8, { {174, 185}, {172, 194}, {161, 194}, {152, 192}, {148, 183}, {150, 172}, {161, 170}, {168, 175} } },
-    { "DK5 D3 TrungTam-Tay", 8, { {150, 182}, {145, 187}, {139, 189}, {128, 192}, {128, 182}, {128, 171}, {136, 170}, {149, 171} } },
-    { "DK6 D3 Nam-Dong",     8, { {161, 158}, {163, 170}, {156, 170}, {148, 168}, {148, 158}, {148, 148}, {156, 146}, {161, 146} } },
-    { "DK7 D3 Nam-Tay",      8, { {150, 158}, {150, 169}, {136, 170}, {128, 169}, {128, 158}, {128, 147}, {139, 146}, {150, 147} } },
-    { "DK8 D3 CuaNam-Sau",   8, { {164, 139}, {158, 148}, {148, 148}, {139, 148}, {133, 139}, {139, 130}, {148, 130}, {158, 130} } },
-    { "DK9 D3 ThungLungDong",8, { {232, 177}, {228, 188}, {217, 193}, {206, 188}, {202, 177}, {206, 166}, {217, 162}, {227, 167} } },
-};
-
-static const ROLDeviasSubZone g_elfDevias4Zones[10] = {
-    { "ELF0 D4 TayBac-Xa",   10, { {44, 232}, {44, 239}, {32, 240}, {23, 239}, {22, 238}, {23, 232}, {21, 230}, {28, 224}, {36, 222}, {42, 225} } },
-    { "ELF1 D4 Bac-Giua",     9, { {66, 232}, {70, 236}, {64, 238}, {56, 237}, {52, 232}, {55, 224}, {63, 224}, {68, 226}, {66, 231} } },
-    { "ELF2 D4 Tay-Tren",     8, { {48, 209}, {44, 220}, {33, 220}, {26, 220}, {24, 211}, {26, 204}, {36, 202}, {44, 198} } },
-    { "ELF3 D4 Giua-Tren",    8, { {74, 213}, {75, 218}, {61, 220}, {51, 220}, {48, 211}, {52, 201}, {60, 199}, {66, 207} } },
-    { "ELF4 D4 Tay-Duoi",     9, { {45, 190}, {43, 196}, {37, 198}, {34, 195}, {24, 194}, {24, 188}, {28, 184}, {36, 184}, {42, 186} } },
-    { "ELF5 D4 Cong74-Bac",   9, { {78, 181}, {69, 181}, {64, 187}, {56, 189}, {52, 187}, {60, 185}, {61, 184}, {70, 178}, {75, 178} } },
-    { "ELF6 D4 DongBac-D4",   8, { {119, 186}, {114, 196}, {104, 198}, {94, 195}, {88, 186}, {93, 175}, {104, 174}, {114, 175} } },
-    { "ELF7 D4 ThungLung-G",  8, { {116, 163}, {113, 174}, {102, 174}, {91, 174}, {86, 163}, {91, 152}, {102, 152}, {113, 152} } },
-    { "ELF8 D4 TayNam-Tuyet", 8, { {82, 154}, {77, 165}, {66, 166}, {58, 159}, {53, 154}, {56, 144}, {66, 144}, {76, 144} } },
-    { "ELF9 D4 Nam-Sau",      8, { {112, 141}, {108, 150}, {99, 152}, {90, 150}, {83, 141}, {88, 130}, {99, 130}, {110, 130} } },
-};
-
-static int s_activeDeviasSubZoneIdx = -1;
-static bool s_activeDeviasSubZoneIsDk = false;
-static NSTimeInterval s_deviasSubZoneNextRotateAt = 0;
-static NSTimeInterval s_deviasSubZoneVisitedAt[10] = {};
-static NSTimeInterval s_deviasSubZoneCrowdedUntil[10] = {};
-static int s_deviasCrowdStreak = 0;
-static NSTimeInterval s_lastDeviasCrowdHitAt = 0;
-static NSTimeInterval s_deviasSubZoneEnteredAt = 0; // Thời điểm vào phân khu hiện tại (chống đổi phân khu liên tục)
+static void appendDeviasZoneWaypointsWithStyle(ROLSettings *cfg, const ROLDeviasSubZone *zone, int style) {
+    if (!cfg || !zone || zone->pointCount <= 0) return;
+    [cfg.customPatrolWaypoints removeAllObjects];
+    int n = zone->pointCount;
+    int order[12];
+    for (int i = 0; i < n && i < 12; i++) order[i] = i;
+    if (n >= 7) {
+        if (style == 1) {
+            // Quét đan chéo ngang tâm sân bãi quái
+            int step = (n == 8) ? 3 : 2;
+            for (int i = 0; i < n; i++) order[i] = (i * step) % n;
+        } else if (style == 2) {
+            // Hình số 8 / cung dây xen kẽ
+            static const int fig8_8[8] = { 0, 2, 5, 7, 4, 6, 1, 3 };
+            if (n == 8) {
+                for (int i = 0; i < 8; i++) order[i] = fig8_8[i];
+            } else {
+                for (int i = 0; i < n; i++) order[i] = (i % 2 == 0) ? (i / 2) : (n - 1 - (i / 2));
+            }
+        }
+    }
+    for (int i = 0; i < n && i < 12; i++) {
+        TileCoord pt = zone->points[order[i]];
+        [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&pt objCType:@encode(TileCoord)]];
+    }
+}
 
 static int getPresetIndexForLevel(int level) {
     if (level < 20) return 0;   // Cấp 1-19: Noria Rừng Siêu Rộng (26 trạm tân thủ / 32 trạm full)
@@ -20711,17 +20865,18 @@ static int pickNextDeviasSubZone(ROLSettings *cfg, bool isDk, bool forceChange, 
         s_activeDeviasSubZoneIsDk = isDk;
         memset(s_deviasSubZoneVisitedAt, 0, sizeof(s_deviasSubZoneVisitedAt));
         memset(s_deviasSubZoneCrowdedUntil, 0, sizeof(s_deviasSubZoneCrowdedUntil));
-        return (int)(seed % 10u);
+        uint32_t svMix = (uint32_t)(cfg ? cfg.selectedServerIdx : 0) * 7u;
+        return (int)((seed + svMix) % 16u);
     }
     if (!forceChange) {
-        return s_activeDeviasSubZoneIdx;
+        return s_activeDeviasSubZoneIdx % 16;
     }
 
-    // Chấm điểm 9 vùng còn lại: ưu tiên vùng chưa ghé lâu nhất và không bị người lạ chiếm bãi, chọn ngẫu nhiên trong top 4
-    int cands[10];
-    double scores[10];
+    // Chấm điểm 15 vùng còn lại: ưu tiên vùng chưa ghé lâu nhất và không bị người lạ / farmer khác chiếm bãi
+    int cands[16];
+    double scores[16];
     int nCand = 0;
-    for (int z = 0; z < 10; z++) {
+    for (int z = 0; z < 16; z++) {
         if (z == s_activeDeviasSubZoneIdx) continue;
         double sc = 0.0;
         if (s_deviasSubZoneVisitedAt[z] <= 0.0) {
@@ -20730,9 +20885,9 @@ static int pickNextDeviasSubZone(ROLSettings *cfg, bool isDk, bool forceChange, 
             sc += MIN(now - s_deviasSubZoneVisitedAt[z], 1200.0);
         }
         if (now < s_deviasSubZoneCrowdedUntil[z]) {
-            sc -= 2000.0; // Tránh xa vùng vừa có người KS
+            sc -= 2000.0; // Tránh xa vùng vừa có người KS / đồng đội farm trùng
         }
-        sc += (double)(arc4random_uniform(180));
+        sc += (double)(arc4random_uniform(220));
         cands[nCand] = z;
         scores[nCand] = sc;
         nCand++;
@@ -20745,8 +20900,8 @@ static int pickNextDeviasSubZone(ROLSettings *cfg, bool isDk, bool forceChange, 
             }
         }
     }
-    int pool = MIN(4, nCand);
-    return (pool > 0) ? cands[arc4random_uniform((uint32_t)pool)] : ((s_activeDeviasSubZoneIdx + 1) % 10);
+    int pool = MIN(5, nCand);
+    return (pool > 0) ? cands[arc4random_uniform((uint32_t)pool)] : ((s_activeDeviasSubZoneIdx + 1) % 16);
 }
 
 static bool rotateDeviasSubZoneIfNeeded(ROLSettings *cfg, bool forceFromCrowd, NSString *reasonTag) {
@@ -20762,36 +20917,32 @@ static bool rotateDeviasSubZoneIfNeeded(ROLSettings *cfg, bool forceFromCrowd, N
         if (now < s_deviasSubZoneNextRotateAt) return false;
     }
 
-    if (s_activeDeviasSubZoneIdx >= 0 && s_activeDeviasSubZoneIdx < 10) {
+    if (s_activeDeviasSubZoneIdx >= 0 && s_activeDeviasSubZoneIdx < 16) {
         s_deviasSubZoneVisitedAt[s_activeDeviasSubZoneIdx] = now;
         if (forceFromCrowd) {
             s_deviasSubZoneCrowdedUntil[s_activeDeviasSubZoneIdx] = now + 720.0; // Né vùng đông người 12 phút
         }
     }
-    // Nếu mọi phân khu khác đều vừa bị đánh dấu đông người -> đổi cũng vô ích, ở lại farm tiếp thay vì chạy vòng quanh map
     if (forceFromCrowd && s_activeDeviasSubZoneIdx >= 0) {
         int freeZones = 0;
-        for (int z = 0; z < 10; z++) {
+        for (int z = 0; z < 16; z++) {
             if (z != s_activeDeviasSubZoneIdx && now >= s_deviasSubZoneCrowdedUntil[z]) freeZones++;
         }
         if (freeZones == 0) {
-            ROL_Log(@"[ROLAuto DeviasZone] ⏸️ Mọi phân khu đều đông người -> ở lại phân khu hiện tại, không chạy vòng (lý do: %@)", reasonTag ?: @"?");
+            ROL_Log(@"[ROLAuto DeviasZone] ⏸️ Mọi phân khu đều đông người -> ở lại phân khu hiện tại (lý do: %@)", reasonTag ?: @"?");
             return false;
         }
     }
     int newZ = pickNextDeviasSubZone(cfg, isDk, true, now);
     s_activeDeviasSubZoneIdx = newZ;
     s_activeDeviasSubZoneIsDk = isDk;
+    s_deviasRouteVariant = (s_deviasRouteVariant + 1 + (int)arc4random_uniform(2)) % 3;
     s_deviasSubZoneEnteredAt = now;
     s_deviasSubZoneNextRotateAt = now + 720.0 + (double)arc4random_uniform(600); // 12..22 phút kế tiếp
 
     const ROLDeviasSubZone *zone = isDk ? &g_dkDevias3Zones[newZ] : &g_elfDevias4Zones[newZ];
     NSString *mapName = isDk ? @"Devias 3" : @"Devias 4";
-    [cfg.customPatrolWaypoints removeAllObjects];
-    for (int i = 0; i < zone->pointCount; i++) {
-        TileCoord pt = zone->points[i];
-        [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&pt objCType:@encode(TileCoord)]];
-    }
+    appendDeviasZoneWaypointsWithStyle(cfg, zone, s_deviasRouteVariant);
     cfg.targetSpot = zone->points[0];
     cfg.targetMapName = mapName;
     cfg.recentMarkedMap = mapName;
@@ -20803,9 +20954,9 @@ static bool rotateDeviasSubZoneIfNeeded(ROLSettings *cfg, bool forceFromCrowd, N
     s_humanProgressTime = now;
     [cfg save];
 
-    ROL_Log(@"[ROLAuto DeviasZone] 🧭 %@ '%@' chuyển sang Phân Khu [%d/10: %s] (%d trạm tại %@, lý do: %@)!",
-            isDk ? @"DK" : @"Elf", cfg.characterName ?: @"?", newZ + 1, zone->name, zone->pointCount, mapName, reasonTag ?: @"xoay vùng");
-    recordRolFarmEvent([NSString stringWithFormat:@"🧭 Đổi sang phân khu %s (%@)", zone->name, reasonTag ?: @"xoay bãi"]);
+    ROL_Log(@"[ROLAuto DeviasZone] 🧭 %@ '%@' chuyển sang Phân Khu [%d/16: %s] (cung đường #%d, %d trạm tại %@, lý do: %@)!",
+            isDk ? @"DK" : @"Elf", cfg.characterName ?: @"?", newZ + 1, zone->name, s_deviasRouteVariant, zone->pointCount, mapName, reasonTag ?: @"xoay vùng");
+    recordRolFarmEvent([NSString stringWithFormat:@"🧭 Đổi sang phân khu %s (#%d, %@)", zone->name, s_deviasRouteVariant, reasonTag ?: @"xoay bãi"]);
     return true;
 }
 
@@ -20944,27 +21095,26 @@ static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
                     wpnSubL, s_charPatrolDir, cfg.characterName, rawLvlL, armorPcsL);
         }
     } else if (idx == 2 || idx == 3 || idx == 16 || [mapName isEqualToString:@"Devias 3"] || [mapName isEqualToString:@"Devias 4"]) {
-        // TÁCH BIỆT HOÀN TOÀN VÙNG ĐÁNH DEVIAS 3 (RIÊNG DK: X=128..232) & DEVIAS 4 (RIÊNG ELF: X=21..119)
-        // Mỗi hệ có 10 phân khu 100%-LOS độc lập, xoay vùng ngẫu nhiên mỗi 12-22 phút hoặc khi bị KS!
+        // TÁCH BIỆT HOÀN TOÀN VÙNG ĐÁNH DEVIAS 3 (16 KHU RIÊNG DK: X=128..232) & DEVIAS 4 (16 KHU RIÊNG ELF: X=21..120)
+        // Mỗi hệ có 16 phân khu 100%-LOS độc lập kết hợp 3 kiểu cung đường khác nhau, xoay vùng khi đến hẹn hoặc khi bị KS!
         bool isDkZone = isHeroDarkKnightClass(cfg);
         NSTimeInterval nowZ = [NSDate timeIntervalSinceReferenceDate];
         int zIdx = pickNextDeviasSubZone(cfg, isDkZone, false, nowZ);
+        if (zIdx < 0 || zIdx >= 16) zIdx = 0;
         s_activeDeviasSubZoneIdx = zIdx;
         s_activeDeviasSubZoneIsDk = isDkZone;
+        s_deviasRouteVariant = (int)(charSeed % 3u);
         if (s_deviasSubZoneNextRotateAt <= nowZ) {
             s_deviasSubZoneNextRotateAt = nowZ + 720.0 + (double)arc4random_uniform(600);
         }
         const ROLDeviasSubZone *zone = isDkZone ? &g_dkDevias3Zones[zIdx] : &g_elfDevias4Zones[zIdx];
         mapName = isDkZone ? @"Devias 3" : @"Devias 4";
         idx = isDkZone ? 2 : 3;
-        for (int i = 0; i < zone->pointCount; i++) {
-            TileCoord pt = zone->points[i];
-            [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&pt objCType:@encode(TileCoord)]];
-        }
+        appendDeviasZoneWaypointsWithStyle(cfg, zone, s_deviasRouteVariant);
         cfg.targetSpot = zone->points[0];
         totalAdded = zone->pointCount;
-        ROL_Log(@"[ROLAuto DeviasZone] ❄️ Nạp Phân Khu %@ [%d/10: %s] (%d trạm, %@) cho '%@' (Lv=%ld, dir=%d)!",
-                isDkZone ? @"DK" : @"Elf", zIdx + 1, zone->name, totalAdded, mapName, cfg.characterName ?: @"?", (long)cfg.heroLevel, s_charPatrolDir);
+        ROL_Log(@"[ROLAuto DeviasZone] ❄️ Nạp Phân Khu %@ [%d/16: %s] (cung #%d, %d trạm, %@) cho '%@' (Lv=%ld, dir=%d)!",
+                isDkZone ? @"DK" : @"Elf", zIdx + 1, zone->name, s_deviasRouteVariant, totalAdded, mapName, cfg.characterName ?: @"?", (long)cfg.heroLevel, s_charPatrolDir);
     } else {
         int count = p->pointCount > 0 ? p->pointCount : 4;
         for (int i = 0; i < count; i++) {
@@ -32197,44 +32347,66 @@ run_main_fsm:
                 // - Chỉ dò người lạ tối đa 1 lần/giây (trước đây quét toàn bộ NPC mỗi tick ~12 lần/giây)
                 // - Người lạ phải LẢNG VẢNG liên tục >= 6s trong 6 ô mới tính là tranh bãi (bỏ qua người chạy ngang qua)
                 // - Sau 1 lần né, nghỉ né 20s
+                // Dò cả người chơi lạ lẫn farmer khác khi đi tuần tra độc lập (tránh tình trạng các farmer đứng đè bãi KS lẫn nhau!):
+                // - Chỉ bỏ qua đồng đội khi đang bật Party Follow Leader / Elf Pocket Buff
+                // - Nếu 2 farmer cùng cụm đứng cạnh nhau >= 4s: bên có tên sắp xếp lớn hơn nhường trước để không chạy loạn cùng lúc!
                 static NSTimeInterval s_lastCrowdSkipTime = 0;
                 static NSTimeInterval s_lastStrangerProbeAt = 0;
                 static NSTimeInterval s_crowdFirstSeenAt = 0;
                 static NSTimeInterval s_crowdLastSeenAt = 0;
                 NSString *nearbyStranger = nil;
-                if (now - s_lastCrowdSkipTime >= 20.0 && now - s_lastStrangerProbeAt >= 1.0) {
+                bool nearbyIsFriendlyFarmer = false;
+                bool checkFriendlySpread = (cfg.isFarmer && cfg.combatMode == 2 && !cfg.partyFollowLeaderEnabled && !cfg.elfPocketBuffEnabled);
+                if (now - s_lastCrowdSkipTime >= 16.0 && now - s_lastStrangerProbeAt >= 1.0) {
                     s_lastStrangerProbeAt = now;
-                    NSString *probeStranger = findNearbyStrangerPlayer(self, 6);
-                    if (probeStranger) {
+                    bool isFriend = false;
+                    NSString *probeCompetitor = findNearbyCompetingPlayer(self, 7, checkFriendlySpread, &isFriend);
+                    if (probeCompetitor) {
                         if (s_crowdFirstSeenAt <= 0 || now - s_crowdLastSeenAt > 4.0) s_crowdFirstSeenAt = now;
                         s_crowdLastSeenAt = now;
-                        if (now - s_crowdFirstSeenAt >= 6.0) nearbyStranger = probeStranger;
+                        double minOverlap = isFriend ? 4.0 : 6.0;
+                        if (now - s_crowdFirstSeenAt >= minOverlap) {
+                            bool shouldYield = true;
+                            if (isFriend && cfg.characterName.length > 0) {
+                                // Phá đối xứng sạch sẽ: 1 farmer nhường ngay sau 4s, farmer còn lại giữ bãi (hoặc nhường nếu kẹt >= 22s)
+                                NSComparisonResult cmp = [cfg.characterName localizedCaseInsensitiveCompare:probeCompetitor];
+                                if (cmp < 0 && (now - s_crowdFirstSeenAt) < 22.0) {
+                                    shouldYield = false;
+                                }
+                            }
+                            if (shouldYield) {
+                                nearbyStranger = probeCompetitor;
+                                nearbyIsFriendlyFarmer = isFriend;
+                            }
+                        }
                     } else if (now - s_crowdLastSeenAt > 4.0) {
                         s_crowdFirstSeenAt = 0;
                     }
                 }
-                bool strangerOnStation = (nearbyStranger != nil && (distToTarget <= 4.5f || s_cachedMonstersNear <= 1));
+                bool strangerOnStation = (nearbyStranger != nil && (nearbyIsFriendlyFarmer || distToTarget <= 4.5f || s_cachedMonstersNear <= 1));
                 if (distToTarget <= s_patrolArriveRadius || strangerOnStation) {
                     if (strangerOnStation) {
                         s_lastCrowdSkipTime = now;
                         s_crowdFirstSeenAt = 0;
                         int curMForCrowd = getCurrentMapIndex(self);
-                        markHotspotCrowded(curMForCrowd, cfg.currentCoord, now + 75.0);
-                        ROL_Log(@"[ROLAuto AntiKS] 👋 Bãi đông người ('%@' tại %d,%d) -> Lướt sang bãi đông quái khác!",
-                                nearbyStranger ?: @"Player", cfg.currentCoord.x, cfg.currentCoord.y);
-                        recordRolFarmEvent([NSString stringWithFormat:@"👋 Né bãi đông người ('%@'), đổi bãi quái", nearbyStranger ?: @"Player"]);
+                        markHotspotCrowded(curMForCrowd, cfg.currentCoord, now + (nearbyIsFriendlyFarmer ? 120.0 : 75.0));
+                        ROL_Log(@"[ROLAuto AntiKS] 👋 Tránh KS %@ ('%@' tại %d,%d) -> Đổi sang bãi thoáng!",
+                                nearbyIsFriendlyFarmer ? @"Farmer cùng cụm" : @"Người lạ", nearbyStranger ?: @"Player", cfg.currentCoord.x, cfg.currentCoord.y);
+                        recordRolFarmEvent([NSString stringWithFormat:@"👋 Né %@ ('%@'), đổi bãi quái",
+                                            nearbyIsFriendlyFarmer ? @"trùng bãi" : @"KS", nearbyStranger ?: @"Player"]);
 
-                        // Tại Devias 3/4: chỉ nhảy phân khu khi bị tranh bãi >= 3 lần trong 120s VÀ đã ở phân khu hiện tại >= 3 phút
-                        // (tránh vòng lặp đi bộ xuyên map liên tục, mất EXP/h)
+                        // Tại Devias 3/4: nhảy phân khu ngay sau 2 lần gặp farmer trùng bãi (dwell >= 90s) hoặc 3 lần gặp người lạ (dwell >= 150s)
                         if (curMForCrowd == 2 && (cfg.selectedLevelPreset == 2 || cfg.selectedLevelPreset == 3 || cfg.selectedLevelPreset == 16)) {
-                            if (s_lastDeviasCrowdHitAt > 0 && (now - s_lastDeviasCrowdHitAt <= 120.0)) {
+                            if (s_lastDeviasCrowdHitAt > 0 && (now - s_lastDeviasCrowdHitAt <= 150.0)) {
                                 s_deviasCrowdStreak++;
                             } else {
                                 s_deviasCrowdStreak = 1;
                             }
                             s_lastDeviasCrowdHitAt = now;
-                            bool zoneDwellOk = (s_deviasSubZoneEnteredAt <= 0 || (now - s_deviasSubZoneEnteredAt) >= 180.0);
-                            if (s_deviasCrowdStreak >= 3 && zoneDwellOk) {
+                            int needStreak = nearbyIsFriendlyFarmer ? 2 : 3;
+                            double needDwell = nearbyIsFriendlyFarmer ? 90.0 : 150.0;
+                            bool zoneDwellOk = (s_deviasSubZoneEnteredAt <= 0 || (now - s_deviasSubZoneEnteredAt) >= needDwell);
+                            if (s_deviasCrowdStreak >= needStreak && zoneDwellOk) {
                                 s_deviasCrowdStreak = 0;
                                 if (rotateDeviasSubZoneIfNeeded(cfg, true, [NSString stringWithFormat:@"tránh KS '%@'", nearbyStranger ?: @"Player"])) {
                                     break;

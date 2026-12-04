@@ -2912,6 +2912,143 @@ app.all('/api/device/:ip/touch', (req, res) => {
   }
 });
 
+// ==============================================================================
+// PHÂN BỔ SERVER FREE & PHÂN KHU DEVIAS 3/4 TRÁNH TRÙNG LẶP / KS LẪN NHAU
+// ==============================================================================
+const FREE_SERVERS = [1, 4, 6, 8, 10, 12, 14, 16];
+const lastServerHopAt = new Map(); // ip -> timestamp ms
+const lastZonePushAt = new Map();  // ip -> timestamp ms
+
+async function rebalanceFreeServersAndZones({ forceServerHop = false, reason = 'auto' } = {}) {
+  const now = Date.now();
+  const onlineFarmers = [];
+  for (const [ip, dev] of knownDevices.entries()) {
+    if (!dev || !dev.online || !dev.data) continue;
+    const d = dev.data;
+    const charName = (d.character_name || '').trim();
+    if (!charName || charName === 'Đang cập nhật...') continue;
+    const isSupVip = charName.toLowerCase().includes('supervip');
+    const isFarmer = d.is_farmer !== false && !isSupVip;
+    if (!isFarmer) continue;
+    if (d.smart_free_server === false && !forceServerHop) continue;
+    const stText = (d.status_text || '').toLowerCase();
+    const isBusy = stText.includes('giao dịch') || stText.includes('trade') || stText.includes('q150') ||
+                   stText.includes('shop') || stText.includes('nghỉ');
+    const svNum = Number(d.selected_server_num || 0);
+    const isDk = (d.character_class || '').toLowerCase().includes('knight') || (d.character_class || '').toLowerCase().includes('dk');
+    onlineFarmers.push({
+      ip,
+      charName,
+      isDk,
+      svNum: FREE_SERVERS.includes(svNum) ? svNum : 0,
+      presetIdx: Number(d.patrol_preset?.selected_index ?? -1),
+      combatMode: Number(d.combat_mode ?? 0),
+      zoneIdx: Number(d.active_devias_zone ?? -1),
+      sessionMin: Number(d.farm_stats?.session_min ?? 0),
+      botRunning: !!d.bot_running,
+      isBusy
+    });
+  }
+  if (onlineFarmers.length === 0) return { serverMoves: [], zoneMoves: [] };
+
+  // 1. Phân bổ đều sang 8 Server Free (ưu tiên tách riêng DK sang các server khác nhau trước, sau đó dàn đều Elf max 2/sv)
+  const serverLoads = new Map(FREE_SERVERS.map(s => [s, []]));
+  onlineFarmers.forEach(f => {
+    if (f.svNum && serverLoads.has(f.svNum)) serverLoads.get(f.svNum).push(f);
+  });
+
+  const maxPerServer = Math.max(2, Math.ceil(onlineFarmers.length / FREE_SERVERS.length));
+  const serverMoves = [];
+  const HOP_COOLDOWN_MS = forceServerHop ? (60 * 1000) : (25 * 60 * 1000);
+
+  // Tách DK trùng server trước, rồi tách các server vượt quá maxPerServer
+  const candidates = [...onlineFarmers].sort((a, b) => (b.isDk ? 1 : 0) - (a.isDk ? 1 : 0));
+  for (const f of candidates) {
+    if (f.isBusy || !f.botRunning) continue;
+    if (!forceServerHop && f.sessionMin < 2) continue;
+    if (now - (lastServerHopAt.get(f.ip) || 0) < HOP_COOLDOWN_MS) continue;
+
+    const curList = f.svNum ? (serverLoads.get(f.svNum) || []) : [];
+    const dkConflict = f.isDk && f.svNum && curList.filter(x => x.isDk).length > 1;
+    const overCap = !f.svNum || curList.length > maxPerServer;
+    if (!dkConflict && !overCap) continue;
+
+    // Chọn server free có ít máy nhất (và 0 DK nếu f là DK)
+    const sortedTargets = [...FREE_SERVERS].sort((sa, sb) => {
+      const la = serverLoads.get(sa) || [];
+      const lb = serverLoads.get(sb) || [];
+      const dkA = f.isDk ? la.filter(x => x.isDk).length * 10 : 0;
+      const dkB = f.isDk ? lb.filter(x => x.isDk).length * 10 : 0;
+      return (dkA + la.length) - (dkB + lb.length);
+    });
+    const bestSv = sortedTargets[0];
+    const bestList = serverLoads.get(bestSv) || [];
+    if (bestSv && bestSv !== f.svNum && (bestList.length + 1 < curList.length || (dkConflict && !bestList.some(x => x.isDk)) || !f.svNum)) {
+      if (f.svNum && serverLoads.has(f.svNum)) {
+        const idx = curList.indexOf(f);
+        if (idx >= 0) curList.splice(idx, 1);
+      }
+      bestList.push(f);
+      f.svNum = bestSv;
+      lastServerHopAt.set(f.ip, now);
+      serverMoves.push({ ip: f.ip, charName: f.charName, toServer: bestSv });
+      console.log(`[ClusterSpread] 🌐 Điều phối ${f.charName} (${f.ip}, ${f.isDk ? 'DK' : 'ELF'}) -> Server Free ${bestSv} (${reason})`);
+      fetchDevice(f.ip, `/cmd?action=switch_free_server&server=${bestSv}`, 2500).catch(() => {});
+    }
+  }
+
+  // 2. Trên cùng 1 Server Free: nếu >= 2 farmer cùng hệ đứng cùng Phân Khu Devias 3/4 -> tách ngay sang Phân Khu 0..15 khác!
+  const zoneMoves = [];
+  const ZONE_COOLDOWN_MS = 180 * 1000;
+  const groupsBySvClass = new Map();
+  for (const f of onlineFarmers) {
+    if (!f.svNum || f.isBusy || !f.botRunning || f.combatMode !== 2) continue;
+    if (f.presetIdx !== 2 && f.presetIdx !== 3 && f.presetIdx !== 16) continue;
+    if (f.zoneIdx < 0 || f.zoneIdx >= 16) continue;
+    const gk = `${f.svNum}_${f.isDk ? 'DK' : 'ELF'}`;
+    if (!groupsBySvClass.has(gk)) groupsBySvClass.set(gk, []);
+    groupsBySvClass.get(gk).push(f);
+  }
+  for (const [gk, grp] of groupsBySvClass.entries()) {
+    if (grp.length <= 1) continue;
+    const usedZones = new Set();
+    for (const f of grp) {
+      if (!usedZones.has(f.zoneIdx)) {
+        usedZones.add(f.zoneIdx);
+        continue;
+      }
+      if (now - (lastZonePushAt.get(f.ip) || 0) < ZONE_COOLDOWN_MS) continue;
+      const freeZ = [];
+      for (let z = 0; z < 16; z++) {
+        if (!usedZones.has(z)) freeZ.push(z);
+      }
+      if (freeZ.length === 0) continue;
+      const pickZ = freeZ[Math.floor(Math.random() * freeZ.length)];
+      usedZones.add(pickZ);
+      lastZonePushAt.set(f.ip, now);
+      zoneMoves.push({ ip: f.ip, charName: f.charName, sv: f.svNum, group: gk, toZone: pickZ + 1 });
+      console.log(`[ClusterSpread] 🧭 Tách trùng bãi [${gk}] ${f.charName} (${f.ip}) -> Phân khu [${pickZ + 1}/16] (${reason})`);
+      fetchDevice(f.ip, `/cmd?action=set_devias_zone&zone=${pickZ}`, 2500).catch(() => {});
+    }
+  }
+  return { serverMoves, zoneMoves };
+}
+
+setInterval(() => {
+  rebalanceFreeServersAndZones({ forceServerHop: false, reason: 'periodic' }).catch(() => {});
+}, 120 * 1000);
+
+app.post('/api/cluster/rebalance_free_servers', async (req, res) => {
+  try {
+    await pollActiveDevices();
+    const force = req.body?.force !== false;
+    const result = await rebalanceFreeServersAndZones({ forceServerHop: force, reason: 'manual' });
+    res.json({ success: true, ...result });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`====================================================`);
   console.log(`🚀 ROL Farm Cluster Management Server running at:`);
