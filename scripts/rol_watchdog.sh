@@ -237,12 +237,13 @@ while true; do
         # Fallback: trên một số thiết bị sandbox chặn game ghi vào /private/var/tmp/rol_watchdog_enabled,
         # hoặc /private/var/tmp bị xóa sau reboot -> kiểm tra rol_relogin.conf (kể cả trong Documents của game)
         find_docs_dir
-        for RCONF in "/private/var/tmp/rol_relogin.conf" "/var/mobile/Library/Preferences/rol_relogin.conf" "${DOCS_DIR}/rol_relogin.conf"; do
+        for RCONF in "${DOCS_DIR}/rol_relogin.conf" "/private/var/tmp/rol_relogin.conf" "/var/mobile/Library/Preferences/rol_relogin.conf"; do
             if [ -n "$RCONF" ] && [ -f "$RCONF" ]; then
                 RVAL=$(cat "$RCONF" 2>/dev/null | tr -d '\r\n ')
                 if [ "$RVAL" = "1" ] || [ "$RVAL" = "true" ]; then
                     WD_ENABLED=1
                     echo "1" > "$FLAG_FILE" 2>/dev/null && chmod 0666 "$FLAG_FILE" 2>/dev/null
+                    echo "1" > "/var/mobile/Library/Preferences/rol_relogin.conf" 2>/dev/null && chmod 0666 "/var/mobile/Library/Preferences/rol_relogin.conf" 2>/dev/null
                     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] 🔄 Khôi phục cờ Watchdog=1 từ $RCONF" >> "$LOG_FILE"
                     break
                 elif [ "$RVAL" = "0" ] || [ "$RVAL" = "false" ]; then
