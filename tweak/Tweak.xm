@@ -3289,13 +3289,14 @@ static void hook_AppController_Update(void *self) {
     // Cập nhật trạng thái hiển thị Thanh điều khiển ngoài game (giao diện ngoài game)
     int phaseForOuter = *(int *)((uintptr_t)self + 0x48);
     bool spawnedForOuter = *(bool *)((uintptr_t)self + 0x78);
-    bool isOuterGameNow = (phaseForOuter < 5 || !spawnedForOuter);
+    bool isOuterGameNow = (phaseForOuter < 5 || !spawnedForOuter) && (g_bootstrapInstance == NULL);
     if (g_outerLoginBar) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIView *bar = (UIView *)g_outerLoginBar;
             if (bar.hidden != !isOuterGameNow) {
                 bar.hidden = !isOuterGameNow;
             }
+            bar.userInteractionEnabled = isOuterGameNow;
             if (isOuterGameNow) {
                 [bar performSelector:@selector(refreshOuterInfo)];
             }
@@ -4185,9 +4186,9 @@ static void (*PlayerController_PlayAttack)(void *player) = NULL;
 static void (*PlayerController_PlayAttackNow)(void *player) = NULL;
 static void (*MuLoginClient_SendItemMove)(void *client, int srcSlot, int dstSlot) = NULL;
 static void (*MuLoginClient_SendItemGet)(void *client, int itemKey) = NULL;
-static void (*orig_MuLoginClient_SendItemGet)(void *client, int itemKey) = NULL;
+static void (*orig_MuLoginClient_SendItemGet)(void *client, int itemKey, const void *method) = NULL;
 static bool (*GameBootstrap_SendPickup)(void *self, int itemKey) = NULL;
-static bool (*orig_GameBootstrap_SendPickup)(void *self, int itemKey) = NULL;
+static bool (*orig_GameBootstrap_SendPickup)(void *self, int itemKey, const void *method) = NULL;
 static size_t g_offset_invSlots = 0;
 static size_t g_offset_extInvLevel = 0;
 static int16_t (*MuItem_ExtractType)(void *packetBytes, int offset) = NULL;
@@ -6133,10 +6134,7 @@ static void executeWarp(void *bootstrap, int moveIndex) {
     // Gọi phương thức chính thức của Game Engine (đánh dấu bot đang chủ động warp để phân biệt với warp thủ công của người chơi)
     s_isBotExecutingWarp = true;
     @try {
-        if (orig_GameBootstrap_SendWarpRequest) {
-            orig_GameBootstrap_SendWarpRequest(bootstrap, moveIndex);
-            ROL_Log(@"[ROLAuto Warp] Called orig_GameBootstrap_SendWarpRequest(bootstrap=%p, moveIndex=%d)", bootstrap, moveIndex);
-        } else if (GameBootstrap_SendWarpRequest) {
+        if (GameBootstrap_SendWarpRequest) {
             GameBootstrap_SendWarpRequest(bootstrap, moveIndex);
             ROL_Log(@"[ROLAuto Warp] Called GameBootstrap.SendWarpRequest(bootstrap=%p, moveIndex=%d)", bootstrap, moveIndex);
         } else if (login && MuLoginClient_SendWarp) {
@@ -6173,11 +6171,11 @@ static void (*GameBootstrap_JoyPressBegan)(void *self, UnityVector2 screenPos) =
 static void (*GameBootstrap_JoyDragStep)(void *self, UnityVector2 screenPos) = NULL;
 static void (*GameBootstrap_JoyReleaseHandled)(void *self) = NULL;
 
-static void (*orig_GameBootstrap_JoyPressBegan)(void *self, UnityVector2 screenPos) = NULL;
-static void (*orig_GameBootstrap_JoyDragStep)(void *self, UnityVector2 screenPos) = NULL;
-static void (*orig_GameBootstrap_JoyReleaseHandled)(void *self) = NULL;
+static void (*orig_GameBootstrap_JoyPressBegan)(void *self, UnityVector2 screenPos, const void *method) = NULL;
+static void (*orig_GameBootstrap_JoyDragStep)(void *self, UnityVector2 screenPos, const void *method) = NULL;
+static void (*orig_GameBootstrap_JoyReleaseHandled)(void *self, const void *method) = NULL;
 
-static void hook_GameBootstrap_JoyPressBegan(void *self, UnityVector2 screenPos) {
+static void hook_GameBootstrap_JoyPressBegan(void *self, UnityVector2 screenPos, const void *method) {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (!s_isInjectingTouch && !s_internalJoyRelease &&
         (s_activeGameTouchCount > 0 || (s_lastGameTouchEventTime > 0 && now - s_lastGameTouchEventTime < 0.8))) {
@@ -6187,11 +6185,11 @@ static void hook_GameBootstrap_JoyPressBegan(void *self, UnityVector2 screenPos)
         s_lastUserManualInteractionTime = now;
     }
     if (orig_GameBootstrap_JoyPressBegan) {
-        orig_GameBootstrap_JoyPressBegan(self, screenPos);
+        orig_GameBootstrap_JoyPressBegan(self, screenPos, method);
     }
 }
 
-static void hook_GameBootstrap_JoyDragStep(void *self, UnityVector2 screenPos) {
+static void hook_GameBootstrap_JoyDragStep(void *self, UnityVector2 screenPos, const void *method) {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (!s_isInjectingTouch && !s_internalJoyRelease &&
         (s_activeGameTouchCount > 0 || (s_lastGameTouchEventTime > 0 && now - s_lastGameTouchEventTime < 0.8))) {
@@ -6201,11 +6199,11 @@ static void hook_GameBootstrap_JoyDragStep(void *self, UnityVector2 screenPos) {
         s_lastUserManualInteractionTime = now;
     }
     if (orig_GameBootstrap_JoyDragStep) {
-        orig_GameBootstrap_JoyDragStep(self, screenPos);
+        orig_GameBootstrap_JoyDragStep(self, screenPos, method);
     }
 }
 
-static void hook_GameBootstrap_JoyReleaseHandled(void *self) {
+static void hook_GameBootstrap_JoyReleaseHandled(void *self, const void *method) {
     if (!s_internalJoyRelease) {
         bool hadRealTouch = (s_userManualJoyActive || s_activeGameTouchCount > 0);
         s_userManualJoyActive = false;
@@ -6217,7 +6215,7 @@ static void hook_GameBootstrap_JoyReleaseHandled(void *self) {
         }
     }
     if (orig_GameBootstrap_JoyReleaseHandled) {
-        orig_GameBootstrap_JoyReleaseHandled(self);
+        orig_GameBootstrap_JoyReleaseHandled(self, method);
     }
 }
 
@@ -6610,7 +6608,7 @@ static bool (*PlayerController_IsCrossbowRight)(void *player) = NULL;
 static UnityVector3 (*PlayerController_TileCenter)(void *player, int x, int y) = NULL;
 static void (*PlayerController_MoveTo)(void *player, UnityVector3 worldPoint, float stopDistance, bool picked) = NULL;
 static bool (*PlayerController_InstallPath)(void *player, TileCoord from, int tx, int ty, float stopDistance) = NULL;
-static bool (*orig_PlayerController_InstallPath)(void *player, TileCoord from, int tx, int ty, float stopDistance) = NULL;
+static bool (*orig_PlayerController_InstallPath)(void *player, TileCoord from, int tx, int ty, float stopDistance, const void *method) = NULL;
 
 // LoadedWorld & WorldPath Native Map Methods
 static bool (*LoadedWorld_Blocked)(void *world, float wx, float wz) = NULL;
@@ -6619,13 +6617,13 @@ static bool (*WorldPath_BlockedTile)(void *world, int x, int y) = NULL;
 static bool (*WorldPath_IsOccupied)(int x, int y) = NULL;
 static bool (*WorldPath_CornerBlocked)(void *world, int x0, int y0, int x1, int y1) = NULL;
 static void* (*WorldPath_FindPath)(void *world, int xStart, int yStart, int xEnd, int yEnd, int maxExpand, float fDistance) = NULL;
-static bool hook_PlayerController_InstallPath(void *player, TileCoord from, int tx, int ty, float stopDistance) {
+static bool hook_PlayerController_InstallPath(void *player, TileCoord from, int tx, int ty, float stopDistance, const void *method) {
     static int s_ipLog = 0;
     if (++s_ipLog % 60 == 1) {
         ROL_Log(@"[HOOK InstallPath #%d] player=%p, from=(%d, %d), to=(%d, %d), stopDist=%.2f",
                 s_ipLog, player, from.x, from.y, tx, ty, stopDistance);
     }
-    if (orig_PlayerController_InstallPath) return orig_PlayerController_InstallPath(player, from, tx, ty, stopDistance);
+    if (orig_PlayerController_InstallPath) return orig_PlayerController_InstallPath(player, from, tx, ty, stopDistance, method);
     return false;
 }
 static void releaseVirtualJoystick(void *self);
@@ -7299,10 +7297,11 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
                     g_isLegacyLowRamDevice ? 0.70f : 1.0f);
         }
 
-        // 2. Giữ cố định 1 mức targetFrameRate ổn định (20 FPS trên 2GB/A9, 30 FPS trên máy >=3GB) tránh đổi FPS liên tục gây khựng Metal
+        // 2. Khi tạm dừng Auto (!cfg.isBotRunning): trả ngay về 60 FPS để thao tác tay (Warp, nhặt đồ, di chuyển) mượt như game gốc;
+        //    khi bật Auto: giữ mức FPS tiết kiệm ổn định (20 FPS trên 2GB/A9, 30 FPS trên máy >=3GB).
         if (!bsOn && UnityApplication_set_targetFrameRate) {
             static int s_lastAppliedFps = -1;
-            int targetFps = g_isLegacyLowRamDevice ? 20 : 30;
+            int targetFps = (!cfg.isBotRunning) ? 60 : (g_isLegacyLowRamDevice ? 20 : 30);
             if (s_lastAppliedFps != targetFps) {
                 s_lastAppliedFps = targetFps;
                 UnityApplication_set_targetFrameRate(targetFps);
@@ -7572,6 +7571,8 @@ static TileCoord s_liveDangerMonCoords[32] = {};
 static int s_liveDangerMonLevels[32] = {};
 static int s_liveDangerMonCount = 0;
 static NSTimeInterval s_liveDangerMonUpdatedAt = 0;
+static int s_lastSelectedTargetMonLevel = 0;
+static int s_overLvlMeleeCloseCount = 0;
 
 static inline float rolMinDistToLiveDangerMonsters(TileCoord pt, NSTimeInterval now, int *outMaxDangerLvl) {
     if (outMaxDangerLvl) *outMaxDangerLvl = 0;
@@ -7595,6 +7596,8 @@ static inline bool rolIsSegmentSafeFromDangerMonsters(TileCoord a, TileCoord b) 
     if (now - s_liveDangerMonUpdatedAt > 2.5) return true;
     ROLSettings *cfg = [ROLSettings shared];
     if (!cfg || cfg.heroLevel <= 0 || cfg.heroLevel >= 80) return true;
+    // Chỉ chặn đi xuyên sát thân quái vượt cấp (< 1.6 ô) khi máu đang thấp (< 50%), còn lại nhường cho cơ chế Hit-and-Run xử lý mượt mà!
+    if (getHeroHpPercent() >= 50.0f) return true;
 
     float abx = (float)(b.x - a.x);
     float aby = (float)(b.y - a.y);
@@ -7612,9 +7615,8 @@ static inline bool rolIsSegmentSafeFromDangerMonsters(TileCoord a, TileCoord b) 
             float py = (float)a.y + t * aby;
             dSeg = hypotf((float)m.x - px, (float)m.y - py);
         }
-        if (dSeg < 4.8f) {
-            // Cho phép bước thoát thẳng ra xa nếu đang bị kẹt sát trong vùng < 4.8 ô của quái vượt cấp
-            if (dStart < 4.8f && dEnd > dStart + 0.6f && dSeg >= dStart - 0.3f) {
+        if (dSeg < 1.6f) {
+            if (dStart < 1.8f && dEnd > dStart + 0.5f) {
                 continue;
             }
             return false;
@@ -7678,26 +7680,26 @@ static inline bool isSummonKeyFromBootstrap(void *bootstrap, int key) {
     return isSummonMonsterEntity(npcMgr, key, -1);
 }
 
-static void (*orig_GameBootstrap_HelperEngage)(void *self, int targetKey) = NULL;
-static void hook_GameBootstrap_HelperEngage(void *self, int targetKey) {
+static void (*orig_GameBootstrap_HelperEngage)(void *self, int targetKey, const void *method) = NULL;
+static void hook_GameBootstrap_HelperEngage(void *self, int targetKey, const void *method) {
     if (targetKey >= 0 && isSummonKeyFromBootstrap(self, targetKey)) {
         clearBootstrapTargetLock(self);
         return;
     }
-    if (orig_GameBootstrap_HelperEngage) orig_GameBootstrap_HelperEngage(self, targetKey);
+    if (orig_GameBootstrap_HelperEngage) orig_GameBootstrap_HelperEngage(self, targetKey, method);
 }
 
-static void (*orig_GameBootstrap_ArmMonsterLock)(void *self, int target, UnityVector3 pos) = NULL;
-static void hook_GameBootstrap_ArmMonsterLock(void *self, int target, UnityVector3 pos) {
+static void (*orig_GameBootstrap_ArmMonsterLock)(void *self, int target, UnityVector3 pos, const void *method) = NULL;
+static void hook_GameBootstrap_ArmMonsterLock(void *self, int target, UnityVector3 pos, const void *method) {
     if (target >= 0 && isSummonKeyFromBootstrap(self, target)) {
         clearBootstrapTargetLock(self);
         return;
     }
-    if (orig_GameBootstrap_ArmMonsterLock) orig_GameBootstrap_ArmMonsterLock(self, target, pos);
+    if (orig_GameBootstrap_ArmMonsterLock) orig_GameBootstrap_ArmMonsterLock(self, target, pos, method);
 }
 
-static void (*orig_MuLoginClient_SendAttack)(void *client, int targetKey, int arg2, int arg3) = NULL;
-static void hook_MuLoginClient_SendAttack(void *client, int targetKey, int arg2, int arg3) {
+static void (*orig_MuLoginClient_SendAttack)(void *client, int targetKey, int arg2, int arg3, const void *method) = NULL;
+static void hook_MuLoginClient_SendAttack(void *client, int targetKey, int arg2, int arg3, const void *method) {
     if (s_sendAttackParamCount >= 1 && targetKey >= 0 && g_bootstrapInstance && isSummonKeyFromBootstrap(g_bootstrapInstance, targetKey)) {
         clearBootstrapTargetLock(g_bootstrapInstance);
         static NSTimeInterval s_lastSummonAtkBlockLog = 0;
@@ -7711,11 +7713,11 @@ static void hook_MuLoginClient_SendAttack(void *client, int targetKey, int arg2,
     uint64_t sig = ((uint64_t)(uint32_t)targetKey << 16) ^ ((uint64_t)(uint32_t)arg2 << 4) ^ (uint64_t)(uint32_t)arg3;
     if (!rolPacketGuardAllow(ROLPktAttack, sig, true)) return;
     emitCorrelatedHumanInput(0, 0.0f, 0.0f);
-    if (orig_MuLoginClient_SendAttack) orig_MuLoginClient_SendAttack(client, targetKey, arg2, arg3);
+    if (orig_MuLoginClient_SendAttack) orig_MuLoginClient_SendAttack(client, targetKey, arg2, arg3, method);
 }
 
-static void (*orig_MuLoginClient_SendSkill)(void *client, int skillId, int targetKey, int arg3) = NULL;
-static void hook_MuLoginClient_SendSkill(void *client, int skillId, int targetKey, int arg3) {
+static void (*orig_MuLoginClient_SendSkill)(void *client, int skillId, int targetKey, int arg3, const void *method) = NULL;
+static void hook_MuLoginClient_SendSkill(void *client, int skillId, int targetKey, int arg3, const void *method) {
     if (s_sendSkillParamCount >= 2 && targetKey >= 0 && g_bootstrapInstance && isSummonKeyFromBootstrap(g_bootstrapInstance, targetKey)) {
         clearBootstrapTargetLock(g_bootstrapInstance);
         static NSTimeInterval s_lastSummonSkillBlockLog = 0;
@@ -7729,7 +7731,7 @@ static void hook_MuLoginClient_SendSkill(void *client, int skillId, int targetKe
     uint64_t sig = ((uint64_t)(uint32_t)skillId << 32) ^ ((uint64_t)(uint32_t)targetKey << 8) ^ (uint64_t)(uint32_t)arg3;
     if (!rolPacketGuardAllow(ROLPktSkill, sig, true)) return;
     emitCorrelatedHumanInput(0, 0.0f, 0.0f);
-    if (orig_MuLoginClient_SendSkill) orig_MuLoginClient_SendSkill(client, skillId, targetKey, arg3);
+    if (orig_MuLoginClient_SendSkill) orig_MuLoginClient_SendSkill(client, skillId, targetKey, arg3, method);
 }
 
 // ==============================================================================
@@ -7930,9 +7932,17 @@ static void hook_MuLoginClient_SendWarp(void *client, int moveIndex, void *metho
     static int s_lastWarpIdx = -999;
     static NSTimeInterval s_lastWarpAt = 0;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (!s_isBotExecutingWarp) {
-        rolMarkManualWarpInitiated(moveIndex);
-    } else if (!isUserManuallyInteracting() && moveIndex == s_lastWarpIdx && (now - s_lastWarpAt) < 2.0) {
+    ROLSettings *cfg = [ROLSettings shared];
+    if (!s_isBotExecutingWarp || !cfg || !cfg.isBotRunning) {
+        if (!s_isBotExecutingWarp) {
+            rolMarkManualWarpInitiated(moveIndex);
+        }
+        s_lastWarpIdx = moveIndex;
+        s_lastWarpAt = now;
+        if (orig_MuLoginClient_SendWarp) orig_MuLoginClient_SendWarp(client, moveIndex, methodInfo);
+        return;
+    }
+    if (!isUserManuallyInteracting() && moveIndex == s_lastWarpIdx && (now - s_lastWarpAt) < 2.0) {
         __sync_fetch_and_add(&s_blockedWarpCount, 1);
         ROL_Log(@"[ROLPacketGuard] ⛔ Chặn lặp SendWarp(moveIndex=%d, dt=%.2fs)", moveIndex, now - s_lastWarpAt);
         return;
@@ -7947,7 +7957,8 @@ static void hook_MuLoginClient_SendGateMove(void *client, int gate, void *method
     static int s_lastGateId = -999;
     static NSTimeInterval s_lastGateAt = 0;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (!isUserManuallyInteracting() && gate == s_lastGateId && (now - s_lastGateAt) < 2.0) {
+    ROLSettings *cfg = [ROLSettings shared];
+    if (cfg && cfg.isBotRunning && !isUserManuallyInteracting() && gate == s_lastGateId && (now - s_lastGateAt) < 2.0) {
         __sync_fetch_and_add(&s_blockedWarpCount, 1);
         ROL_Log(@"[ROLPacketGuard] ⛔ Chặn lặp SendGateMove(gate=%d, dt=%.2fs)", gate, now - s_lastGateAt);
         return;
@@ -8022,7 +8033,7 @@ static void hook_MuLoginClient_SendDeleteCharacter(void *client, uintptr_t a1, u
 static void (*orig_MuLoginClient_SendCashShopBuy)(void *client, int packageSeq, int displaySeq, int priceSeq, int itemCode, int cashType, void *methodInfo) = NULL;
 static void hook_MuLoginClient_SendCashShopBuy(void *client, int packageSeq, int displaySeq, int priceSeq, int itemCode, int cashType, void *methodInfo) {
     ROLSettings *cfg = [ROLSettings shared];
-    if ((cfg && cfg.isBotRunning) || !isUserManuallyInteracting()) {
+    if (cfg && cfg.isBotRunning && !isUserManuallyInteracting()) {
         __sync_fetch_and_add(&s_blockedPolicyDropCount, 1);
         s_lastBlockedNetEvent = @"SendCashShopBuy";
         ROL_Log(@"[ROLFarmLock] 🛡️ Chặn SendCashShopBuy(pkg=%d, item=%d) khi đang auto/không chạm tay!", packageSeq, itemCode);
@@ -8034,7 +8045,7 @@ static void hook_MuLoginClient_SendCashShopBuy(void *client, int packageSeq, int
 static void (*orig_MuLoginClient_SendCashShopGift)(void *client, int packageSeq, int displaySeq, int priceSeq, int itemCode, int cashType, void *toName, void *message, void *methodInfo) = NULL;
 static void hook_MuLoginClient_SendCashShopGift(void *client, int packageSeq, int displaySeq, int priceSeq, int itemCode, int cashType, void *toName, void *message, void *methodInfo) {
     ROLSettings *cfg = [ROLSettings shared];
-    if ((cfg && cfg.isBotRunning) || !isUserManuallyInteracting()) {
+    if (cfg && cfg.isBotRunning && !isUserManuallyInteracting()) {
         __sync_fetch_and_add(&s_blockedPolicyDropCount, 1);
         s_lastBlockedNetEvent = @"SendCashShopGift";
         ROL_Log(@"[ROLFarmLock] 🛡️ Chặn SendCashShopGift(pkg=%d, item=%d) khi đang auto/không chạm tay!", packageSeq, itemCode);
@@ -8142,12 +8153,12 @@ static void* hook_GameBootstrap_WarpLoad(void *self, int mapNumber, int tileX, i
 static void* (*GameBootstrap_MapName)(int mapIdx) = NULL; // Static method in C# (no self)
 static void (*GameBootstrap_HelperTryLoot)(void *self) = NULL;
 static bool (*GameBootstrap_HelperDropPassesFilter)(void *self, void *item) = NULL;
-static bool (*orig_GameBootstrap_HelperDropPassesFilter)(void *self, void *item) = NULL;
+static bool (*orig_GameBootstrap_HelperDropPassesFilter)(void *self, void *item, const void *method) = NULL;
 static bool (*GameBootstrap_HelperWantsDrop)(void *self, void *drop) = NULL;
-static bool (*orig_GameBootstrap_HelperWantsDrop)(void *self, void *drop) = NULL;
+static bool (*orig_GameBootstrap_HelperWantsDrop)(void *self, void *drop, const void *method) = NULL;
 static bool (*GameBootstrap_HelperUpkeepBuffs)(void *self) = NULL;
-static bool (*orig_GameBootstrap_HelperUpkeepBuffs)(void *self) = NULL;
-static bool hook_GameBootstrap_HelperUpkeepBuffs(void *self);
+static bool (*orig_GameBootstrap_HelperUpkeepBuffs)(void *self, const void *method) = NULL;
+static bool hook_GameBootstrap_HelperUpkeepBuffs(void *self, const void *method);
 static NSTimeInterval s_lastElfInfinityCastTime = 0;
 static void (*GameBootstrap_StopWalkForCast)(void *self) = NULL;
 static int getHeroCurrentMp(void *bootstrap);
@@ -8255,7 +8266,11 @@ static void sanitizeMuHelperSkillsAndLog(void *self, void *helperObj, ROLSetting
     }
 }
 
-static bool hook_GameBootstrap_HelperUpkeepBuffs(void *self) {
+static bool hook_GameBootstrap_HelperUpkeepBuffs(void *self, const void *method) {
+    ROLSettings *cfg = [ROLSettings shared];
+    if (!cfg || !cfg.isBotRunning) {
+        return orig_GameBootstrap_HelperUpkeepBuffs ? orig_GameBootstrap_HelperUpkeepBuffs(self, method) : false;
+    }
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     static NSTimeInterval s_lastNativeUpkeepTrueTime = 0;
 
@@ -8284,7 +8299,7 @@ static bool hook_GameBootstrap_HelperUpkeepBuffs(void *self) {
         }
     }
 
-    bool res = orig_GameBootstrap_HelperUpkeepBuffs ? orig_GameBootstrap_HelperUpkeepBuffs(self) : false;
+    bool res = orig_GameBootstrap_HelperUpkeepBuffs ? orig_GameBootstrap_HelperUpkeepBuffs(self, method) : false;
     if (res) {
         s_lastNativeUpkeepTrueTime = now;
         if (isHeroUsingBow(self)) s_lastElfInfinityCastTime = now;
@@ -10687,16 +10702,17 @@ static bool isDropWanted(void *bootstrap, int key) {
     return false;
 }
 
-static bool hook_GameBootstrap_SendPickup(void *self, int itemKey) {
+static bool hook_GameBootstrap_SendPickup(void *self, int itemKey, const void *method) {
     if (!self) self = g_bootstrapInstance;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    ROLSettings *cfg = [ROLSettings shared];
     bool manualUserAction = (!s_isBotAutoPicking &&
-                             (isUserManuallyInteracting() ||
-                              (s_lastRealUserTouchTime > 0 && now - s_lastRealUserTouchTime < 6.0) ||
-                              ![ROLSettings shared].isBotRunning));
+                             (!cfg || !cfg.isBotRunning ||
+                              isUserManuallyInteracting() ||
+                              (s_lastRealUserTouchTime > 0 && now - s_lastRealUserTouchTime < 6.0)));
     if (manualUserAction) {
-        // Cho phép người chơi chạm tay nhặt bất kỳ món đồ nào trực tiếp trên màn hình không bị bộ lọc chặn!
-        return orig_GameBootstrap_SendPickup ? orig_GameBootstrap_SendPickup(self, itemKey) : true;
+        // Khi tạm dừng Auto hoặc thao tác tay: cho phép người chơi nhặt mọi món đồ không bị bộ lọc chặn!
+        return orig_GameBootstrap_SendPickup ? orig_GameBootstrap_SendPickup(self, itemKey, method) : true;
     }
     // CHẶN TRIỆT ĐỂ 100% ĐỒ TRẮNG, ĐỒ RÁC, LINH TINH KHÔNG MONG MUỐN KHI BOT / HELPER TỰ NHẶT!
     if (self && !isDropWanted(self, itemKey)) {
@@ -10707,19 +10723,20 @@ static bool hook_GameBootstrap_SendPickup(void *self, int itemKey) {
         return false;
     }
     if (orig_GameBootstrap_SendPickup) {
-        return orig_GameBootstrap_SendPickup(self, itemKey);
+        return orig_GameBootstrap_SendPickup(self, itemKey, method);
     }
     return true;
 }
 
-static void hook_MuLoginClient_SendItemGet(void *client, int itemKey) {
+static void hook_MuLoginClient_SendItemGet(void *client, int itemKey, const void *method) {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    ROLSettings *cfg = [ROLSettings shared];
     bool manualUserAction = (!s_isBotAutoPicking &&
-                             (isUserManuallyInteracting() ||
-                              (s_lastRealUserTouchTime > 0 && now - s_lastRealUserTouchTime < 6.0) ||
-                              ![ROLSettings shared].isBotRunning));
+                             (!cfg || !cfg.isBotRunning ||
+                              isUserManuallyInteracting() ||
+                              (s_lastRealUserTouchTime > 0 && now - s_lastRealUserTouchTime < 6.0)));
     if (manualUserAction) {
-        if (orig_MuLoginClient_SendItemGet) orig_MuLoginClient_SendItemGet(client, itemKey);
+        if (orig_MuLoginClient_SendItemGet) orig_MuLoginClient_SendItemGet(client, itemKey, method);
         return;
     }
     // CHẶN TRIỆT ĐỂ GÓI TIN NHẶT ĐỒ TRẮNG / RÁC GỬI LÊN SERVER TỪ BẤT KỲ NGUỒN TỰ ĐỘNG NÀO!
@@ -10735,13 +10752,16 @@ static void hook_MuLoginClient_SendItemGet(void *client, int itemKey) {
     }
     emitCorrelatedHumanInput(2, 0.0f, 0.0f);
     if (orig_MuLoginClient_SendItemGet) {
-        orig_MuLoginClient_SendItemGet(client, itemKey);
+        orig_MuLoginClient_SendItemGet(client, itemKey, method);
     }
 }
 
-static bool hook_GameBootstrap_HelperDropPassesFilter(void *self, void *item) {
+static bool hook_GameBootstrap_HelperDropPassesFilter(void *self, void *item, const void *method) {
     if (!self || !item || (uintptr_t)item < 0x100000000) return false;
     ROLSettings *cfg = [ROLSettings shared];
+    if (!cfg || !cfg.isBotRunning) {
+        return orig_GameBootstrap_HelperDropPassesFilter ? orig_GameBootstrap_HelperDropPassesFilter(self, item, method) : true;
+    }
     // Chế độ 2: Tắt Nhặt hoàn toàn
     if (cfg.lootMode == 2) {
         return false;
@@ -10754,7 +10774,7 @@ static bool hook_GameBootstrap_HelperDropPassesFilter(void *self, void *item) {
     // Nếu chọn theo Helper (lootMode == 1), tôn trọng thêm bộ lọc riêng của Game Helper nếu Helper từ chối
     if (cfg.lootMode == 1) {
         if (orig_GameBootstrap_HelperDropPassesFilter) {
-            return orig_GameBootstrap_HelperDropPassesFilter(self, item);
+            return orig_GameBootstrap_HelperDropPassesFilter(self, item, method);
         }
     }
     
@@ -10766,9 +10786,12 @@ static bool hook_GameBootstrap_HelperDropPassesFilter(void *self, void *item) {
     return true;
 }
 
-static bool hook_GameBootstrap_HelperWantsDrop(void *self, void *drop) {
+static bool hook_GameBootstrap_HelperWantsDrop(void *self, void *drop, const void *method) {
     if (!self || !drop || (uintptr_t)drop < 0x100000000) return false;
     ROLSettings *cfg = [ROLSettings shared];
+    if (!cfg || !cfg.isBotRunning) {
+        return orig_GameBootstrap_HelperWantsDrop ? orig_GameBootstrap_HelperWantsDrop(self, drop, method) : true;
+    }
     if (cfg.lootMode == 2) return false;
     void *item = (g_offset_drop_item > 0) ? *(void **)((uintptr_t)drop + g_offset_drop_item) : NULL;
     int money = (g_offset_drop_money > 0) ? *(int32_t *)((uintptr_t)drop + g_offset_drop_money) : 0;
@@ -10788,7 +10811,7 @@ static bool hook_GameBootstrap_HelperWantsDrop(void *self, void *drop) {
         bool pass = shouldLootItem(item);
         if (!pass) return false; // Chặn triệt để rác ở cả 2 chế độ!
         if (cfg.lootMode == 1 && orig_GameBootstrap_HelperDropPassesFilter) {
-            return orig_GameBootstrap_HelperDropPassesFilter(self, item);
+            return orig_GameBootstrap_HelperDropPassesFilter(self, item, NULL);
         }
         return true;
     }
@@ -10963,12 +10986,16 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
         int key;
         int tx, ty;
         int monType;
+        int monLvl;
         float dist;
         bool hasLos;
         float baseScore;
     };
     ROLScanMonCand cands[64];
     int candCount = 0;
+    int closestMonLvl = 0;
+    int overLvlCloseCnt = 0;
+    int maxHuntableOverLvl = maxSafeMonLvl + (isHeroUsingBow(self) ? 22 : 15);
 
     for (int i = 0; i < count; i++) {
         uintptr_t entry = (uintptr_t)entries + 0x20 + (i * 24);
@@ -11046,37 +11073,29 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
             }
         }
 
-        // 7. BẢO VỆ NHÂN VẬT CẤP THẤP / FARMER CHƯA CÓ ĐỒ:
-        if (enforceLowLvlSafety && monType >= 0) {
-            int monLvl = getMonsterLevelByType(monType);
-            if (monLvl > maxSafeMonLvl) {
-                if (dist < nearestDanger.dist) {
-                    nearestDanger.key = key;
-                    nearestDanger.monType = monType;
-                    nearestDanger.monLevel = monLvl;
-                    nearestDanger.coord = (TileCoord){tx, ty};
-                    nearestDanger.dist = dist;
-                    nearestDanger.seenAt = nowSec;
-                }
+        // 7. CHẾ ĐỘ ĐÁNH HIT-AND-RUN QUÁI CẤP CAO HƠN (< Lv 80):
+        // Cho phép chọn và tiêu diệt cả quái cấp cao hơn nhân vật bằng chiến thuật Hit-and-Run giữ khoảng cách (chỉ bỏ qua boss chênh lệch quá lớn > +15..22 cấp).
+        int curCandMonLvl = (monType >= 0) ? getMonsterLevelByType(monType) : 0;
+        if (enforceLowLvlSafety && curCandMonLvl > maxSafeMonLvl) {
+            if (dist < nearestDanger.dist) {
+                nearestDanger.key = key;
+                nearestDanger.monType = monType;
+                nearestDanger.monLevel = curCandMonLvl;
+                nearestDanger.coord = (TileCoord){tx, ty};
+                nearestDanger.dist = dist;
+                nearestDanger.seenAt = nowSec;
+            }
+            if (dist <= 3.8f) {
+                overLvlCloseCnt++;
+            }
+            if (curCandMonLvl > maxHuntableOverLvl) {
                 static NSTimeInterval s_lastSkipOverLvlLog = 0;
-                if (nowSec - s_lastSkipOverLvlLog >= 5.0 && dist <= 9.0f) {
+                if (nowSec - s_lastSkipOverLvlLog >= 6.0 && dist <= 9.0f) {
                     s_lastSkipOverLvlLog = nowSec;
-                    ROL_Log(@"[ROLAuto Evade] 🛡️ Bỏ qua quái vượt cấp key=%d type=%d (Lv%d > ngưỡng an toàn Lv%d, giáp=%d/5, dist=%.1f)",
-                            key, monType, monLvl, maxSafeMonLvl, heroArmorPieces, dist);
+                    ROL_Log(@"[ROLAuto HitRun] 🛡️ Bỏ qua quái boss chênh quá xa key=%d type=%d (Lv%d > trần Hit&Run Lv%d, dist=%.1f)",
+                            key, monType, curCandMonLvl, maxHuntableOverLvl, dist);
                 }
                 continue;
-            }
-            if (dangerCoordCount > 0 && !(isHeroUnderAtk && dist <= 2.0f && nearestDanger.dist > 6.5f)) {
-                bool tooCloseToDanger = false;
-                float safeMonBuf = isHeroUsingBow(self) ? 4.2f : 5.2f;
-                for (int dc = 0; dc < dangerCoordCount; dc++) {
-                    float dMonToDanger = hypotf((float)(tx - dangerCoords[dc].x), (float)(ty - dangerCoords[dc].y));
-                    if (dMonToDanger <= safeMonBuf) {
-                        tooCloseToDanger = true;
-                        break;
-                    }
-                }
-                if (tooCloseToDanger) continue;
             }
         }
 
@@ -11096,28 +11115,33 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
             crowdSumY += ty;
         }
         float score = dist;
+        bool isCurrentAimTgt = (g_offset_aimTarget > 0 && key == *(int32_t *)((uintptr_t)self + g_offset_aimTarget));
         if (!hasLos) {
             score += 48.0f; // Tránh chạy vòng qua tường trong Lost Tower / Dungeon khi có quái thẳng tầm nhìn
-        } else if (g_offset_aimTarget > 0 && key == *(int32_t *)((uintptr_t)self + g_offset_aimTarget)) {
-            score -= 2.2f; // Hysteresis giữ mục tiêu đang đánh
+        } else if (isCurrentAimTgt) {
+            score -= 2.6f; // Hysteresis giữ mục tiêu đang đánh / đang Hit-and-Run dứt điểm
         }
-        if (scanCfg && scanCfg.combatMode != 0 && scanCfg.heroLevel > 0 && scanCfg.heroLevel < 120 && monType >= 0) {
-            int mLvlExp = getMonsterLevelByType(monType);
-            if (mLvlExp > 0) {
-                int diffExp = mLvlExp - (int)scanCfg.heroLevel;
-                if (diffExp >= -4 && diffExp <= 6) score -= 1.6f;
-                else if (diffExp < -10) score += 3.0f;
+        if (scanCfg && scanCfg.combatMode != 0 && scanCfg.heroLevel > 0 && scanCfg.heroLevel < 120 && curCandMonLvl > 0) {
+            int diffExp = curCandMonLvl - (int)scanCfg.heroLevel;
+            if (enforceLowLvlSafety && curCandMonLvl > maxSafeMonLvl) {
+                // Ưu tiên dọn gọn quái ngang cấp đứng sát trước rồi Hit-and-Run quái vượt cấp ngay sau đó
+                if (!isCurrentAimTgt && dist > 2.8f) score += 2.0f;
+            } else if (diffExp >= -4 && diffExp <= 6) {
+                score -= 1.6f;
+            } else if (diffExp < -10) {
+                score += 3.0f;
             }
         }
         if (dist <= 3.5f) score -= 300.0f;
         if (isHeroUnderAtk && dist <= 4.5f) score -= 500.0f;
 
         if (candCount < 64) {
-            cands[candCount++] = (ROLScanMonCand){ key, tx, ty, monType, dist, hasLos, score };
+            cands[candCount++] = (ROLScanMonCand){ key, tx, ty, monType, curCandMonLvl, dist, hasLos, score };
         } else if (score < bestScore) {
             bestScore = score;
             closestKey = key;
             closestCoord = (TileCoord){tx, ty};
+            closestMonLvl = curCandMonLvl;
         }
     }
 
@@ -11142,20 +11166,23 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
             bestScore = finalScore;
             closestKey = cands[a].key;
             closestCoord = (TileCoord){ cands[a].tx, cands[a].ty };
+            closestMonLvl = cands[a].monLvl;
         }
     }
     
     if (doLogDiag) {
-        ROL_Log(@"[ScanMonDiag Done] monCount=%d, closestKey=%d, coord=(%d, %d), dangerKey=%d(Lv%d, d=%.1f)",
-                monCount, closestKey, closestCoord.x, closestCoord.y,
+        ROL_Log(@"[ScanMonDiag Done] monCount=%d, closestKey=%d(Lv%d), coord=(%d, %d), dangerKey=%d(Lv%d, d=%.1f)",
+                monCount, closestKey, closestMonLvl, closestCoord.x, closestCoord.y,
                 nearestDanger.key, nearestDanger.monLevel, nearestDanger.dist);
     }
     
-    // Luôn cập nhật mối đe doạ quái vượt cấp khi bảo vệ cấp thấp bật (để cả Mode 0, Patrol và A* đều thấy tức thì)
+    // Luôn cập nhật thông tin quái vượt cấp để bộ điều khiển Hit-and-Run giữ khoảng cách chuẩn xác
     if (enforceLowLvlSafety || outNearestKey) {
         s_lastScanDangerMon = nearestDanger;
     }
     if (outNearestKey) {
+        s_lastSelectedTargetMonLevel = closestMonLvl;
+        s_overLvlMeleeCloseCount = overLvlCloseCnt;
         s_lastScanMeleeCrowdCount = meleeCrowdCount;
         if (meleeCrowdCount > 0) {
             s_lastScanCrowdCentroid = (TileCoord){ crowdSumX / meleeCrowdCount, crowdSumY / meleeCrowdCount };
@@ -11435,7 +11462,7 @@ static int scanGroundDrops(
             if (item && (uintptr_t)item > 0x100000000) {
                 wanted = shouldLootItem(item);
                 if (wanted && orig_GameBootstrap_HelperDropPassesFilter) {
-                    @try { wanted = orig_GameBootstrap_HelperDropPassesFilter(self, item); } @catch (id ex) {}
+                    @try { wanted = orig_GameBootstrap_HelperDropPassesFilter(self, item, NULL); } @catch (id ex) {}
                 }
             } else if (isMoney) {
                 wanted = cfg.lootZen;
@@ -20114,25 +20141,18 @@ static std::vector<TileCoord> runAStarInternal(void *bootstrap, TileCoord start,
                 }
             }
 
-            // Trường đẩy A* né quái cấp cao hơn nhân vật (dành cho nhân vật cấp thấp < Lv 80):
-            // Tự động bẻ cong đường đi vòng qua mọi quái vượt cấp thay vì đi xuyên qua mặt chúng!
+            // Đệm tránh đi xuyên thẳng qua thân quái vượt cấp khi lướt di chuyển / Hit-and-Run (không tạo tường chắn chặn đường đánh!)
             float monDangerPen = 0.0f;
             if (curCfg && curCfg.heroLevel > 0 && curCfg.heroLevel < 80 && s_liveDangerMonCount > 0 &&
                 ([NSDate timeIntervalSinceReferenceDate] - s_liveDangerMonUpdatedAt <= 2.5)) {
+                bool woundedHero = (getHeroHpPercent() < 45.0f);
                 for (int dmIdx = 0; dmIdx < s_liveDangerMonCount; dmIdx++) {
                     TileCoord dmC = s_liveDangerMonCoords[dmIdx];
                     float dm = hypotf((float)(nx - dmC.x), (float)(ny - dmC.y));
-                    if (dm <= 6.8f) {
-                        float dmStart = hypotf((float)(start.x - dmC.x), (float)(start.y - dmC.y));
-                        if (dmStart <= 4.5f && dm > dmStart + 0.25f) {
-                            monDangerPen += (6.8f - dm) * 4.0f; // Cho phép thoát thẳng ra ngoài nếu lỡ ở sát quái mạnh
-                        } else if (dm <= 2.2f) {
-                            monDangerPen += 260.0f;
-                        } else if (dm <= 4.5f) {
-                            monDangerPen += 115.0f;
-                        } else {
-                            monDangerPen += (6.8f - dm) * 24.0f;
-                        }
+                    if (dm <= 1.8f && !(nx == goal.x && ny == goal.y)) {
+                        monDangerPen += woundedHero ? 95.0f : 22.0f;
+                    } else if (woundedHero && dm <= 3.5f && !(nx == goal.x && ny == goal.y)) {
+                        monDangerPen += (3.6f - dm) * 24.0f;
                     }
                 }
             }
@@ -20674,7 +20694,7 @@ static bool installPathAndSendMove(void *self, void *player, TileCoord from, int
 
     bool ok = false;
     if (orig_PlayerController_InstallPath) {
-        ok = orig_PlayerController_InstallPath(player, cur, tx, ty, stopDist);
+        ok = orig_PlayerController_InstallPath(player, cur, tx, ty, stopDist, NULL);
     } else if (PlayerController_InstallPath) {
         ok = PlayerController_InstallPath(player, cur, tx, ty, stopDist);
     }
@@ -21101,6 +21121,46 @@ static void ensureHelperStopped(void *self) {
     // Xoá mục tiêu auto-attack cũ chỉ khi KHÔNG có quái gần xung quanh
     if (s_cachedMonstersNear == 0 && s_cachedAttackersNear == 0) {
         setAutoAttackTarget(self, -1, false);
+    }
+}
+
+// Giải phóng 100% cờ khóa mục tiêu, lộ trình, joystick, PK & giới hạn FPS khi người chơi bấm Tạm Dừng Auto
+static void rolReleaseAllBotLocksForManualPlay(void *bootstrap) {
+    s_manualGotoActive = NO;
+    g_corridorStepIdx = -1;
+    g_botState = ROLBotStateIdle;
+    resetStepSubTarget();
+    s_finalTarget = (TileCoord){ -1, -1 };
+    s_humanActiveTarget = (TileCoord){ -1, -1 };
+    g_pkEngaged = NO;
+    g_currentPkTargetIdx = -1;
+    s_batterySaverAutoEntered = false;
+    s_partyBrightnessReduced = false;
+    s_multiPointBrightnessDimmed = false;
+
+    if (bootstrap && (uintptr_t)bootstrap > 0x100000000) {
+        releaseVirtualJoystick(bootstrap);
+        ensureHelperStoppedKeepTarget(bootstrap);
+        clearBootstrapTargetLock(bootstrap);
+        setAutoAttackTarget(bootstrap, -1, false);
+        if (g_offset_cfgPkHold > 0) {
+            *(bool *)((uintptr_t)bootstrap + g_offset_cfgPkHold) = false;
+        }
+        if (GameBootstrap_HaltWalkOnTile) {
+            @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
+        }
+        void *p = (GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL);
+        if (p && PlayerController_Halt) {
+            @try { PlayerController_Halt(p); } @catch (id ex) {}
+        }
+    }
+    if (BatterySaver_Exit) {
+        @try { BatterySaver_Exit(); } @catch (id ex) {}
+    }
+    setScreenDimmed(false);
+    applyUltraSmoothEngineAndClearRam(false, false);
+    if (UnityApplication_set_targetFrameRate) {
+        @try { UnityApplication_set_targetFrameRate(60); } @catch (id ex) {}
     }
 }
 
@@ -25483,27 +25543,12 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
             unlink("/private/var/tmp/rol_watchdog_enabled");
         }
         
-        g_botState = ROLBotStateIdle;
         g_statusText = @"Đã tạm dừng bot.";
-        g_corridorStepIdx = -1;
         s_farmingStartTime = 0;
-        s_batterySaverAutoEntered = false;
         s_lastBatterySaverPeriodicCheck = 0;
         updateFloatingBallManualOrAutoUI(false, true);
-        if (g_bootstrapInstance) {
-            releaseVirtualJoystick(g_bootstrapInstance);
-            ensureHelperStopped(g_bootstrapInstance);
-            if (GameBootstrap_HaltWalkOnTile) {
-                GameBootstrap_HaltWalkOnTile(g_bootstrapInstance);
-            }
-            void *p = (GameBootstrap_get_Player ? GameBootstrap_get_Player(g_bootstrapInstance) : NULL);
-            if (p && PlayerController_Halt) {
-                PlayerController_Halt(p);
-            }
-            if (BatterySaver_Exit) {
-                BatterySaver_Exit();
-            }
-        }
+        rolReleaseAllBotLocksForManualPlay(g_bootstrapInstance);
+        [cfg save];
         [self closePanel];
     }
     
@@ -25725,6 +25770,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     [self syncAllControlStates];
 
     self.hidden = NO;
+    self.userInteractionEnabled = YES;
     self.transform = CGAffineTransformMakeScale(0.85, 0.85);
     if (self.superview) [self.superview bringSubviewToFront:self];
     [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.5 options:0 animations:^{
@@ -25740,11 +25786,14 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 
 - (void)closePanel {
     restorePartyBatteryAndBrightness();
+    self.userInteractionEnabled = NO;
     [UIView animateWithDuration:0.2 animations:^{
         self.alpha = 0.0;
         self.transform = CGAffineTransformMakeScale(0.85, 0.85);
     } completion:^(BOOL finished) {
-        self.hidden = YES;
+        if (self.alpha < 0.05) {
+            self.hidden = YES;
+        }
     }];
 }
 @end
@@ -25822,13 +25871,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         ROL_Log(@"[ROLAuto] ⚡ Double-tap Floating Ball: BẬT AUTOPLAY (mode=%ld)!", (long)cfg.combatMode);
     } else {
         [cfg save];
-        if (g_bootstrapInstance) {
-            releaseVirtualJoystick(g_bootstrapInstance);
-            ensureHelperStopped(g_bootstrapInstance);
-            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(g_bootstrapInstance);
-            void *p = (GameBootstrap_get_Player ? GameBootstrap_get_Player(g_bootstrapInstance) : NULL);
-            if (p && PlayerController_Halt) PlayerController_Halt(p);
-        }
+        rolReleaseAllBotLocksForManualPlay(g_bootstrapInstance);
         g_statusText = @"⏸ Đã chuyển sang chế độ điều khiển tay (Manual).";
         _titleLabel.text = @"TAY\n(MAN)";
         _titleLabel.textColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0];
@@ -26107,16 +26150,26 @@ static void showOverlayUI() {
         }
     }
 
+    bool inWorldNow = (g_bootstrapInstance != NULL || s_inGameWorldActive);
     if (!g_outerLoginBar) {
         g_outerLoginBar = [[ROLOuterLoginBar alloc] initWithFrame:CGRectMake(74, 50, 310, 48)];
-        [topView addSubview:(UIView *)g_outerLoginBar];
+        UIView *outerView = (UIView *)g_outerLoginBar;
+        outerView.hidden = inWorldNow;
+        outerView.userInteractionEnabled = !inWorldNow;
+        [topView addSubview:outerView];
     } else {
         UIView *outerView = (UIView *)g_outerLoginBar;
+        if (inWorldNow) {
+            outerView.hidden = YES;
+            outerView.userInteractionEnabled = NO;
+        }
         if (outerView.superview != topView) {
             [outerView removeFromSuperview];
             [topView addSubview:outerView];
         }
-        [topView bringSubviewToFront:outerView];
+        if (!outerView.hidden) {
+            [topView bringSubviewToFront:outerView];
+        }
     }
 
     // Banner đỏ cảnh báo Proxy chết tức thì ngay trên đầu màn hình (chỉ hiện khi Proxy lỗi 3 lần liên tiếp hoặc đang chạy Backup!)
@@ -26220,8 +26273,13 @@ static bool isTouchOnTweakOrAlertUI(UIWindow *win, UITouch *t) {
     if (v) {
         if (g_floatingBall && (v == g_floatingBall || [v isDescendantOfView:g_floatingBall])) return true;
         if (g_floatingBall && g_floatingBall.panel && !g_floatingBall.panel.hidden &&
+            g_floatingBall.panel.userInteractionEnabled && g_floatingBall.panel.alpha > 0.05 &&
             (v == g_floatingBall.panel || [v isDescendantOfView:g_floatingBall.panel])) return true;
-        if (g_outerLoginBar && (v == (UIView *)g_outerLoginBar || [v isDescendantOfView:(UIView *)g_outerLoginBar])) return true;
+        if (g_outerLoginBar) {
+            UIView *ob = (UIView *)g_outerLoginBar;
+            if (!ob.hidden && ob.userInteractionEnabled && ob.alpha > 0.05 &&
+                (v == ob || [v isDescendantOfView:ob])) return true;
+        }
         if ([v isKindOfClass:[UIControl class]] || [v isKindOfClass:[UITextField class]]) return true;
         NSString *vc = NSStringFromClass([v class]);
         if ([vc containsString:@"Alert"] || [vc containsString:@"Popover"] || [vc hasPrefix:@"ROL"]) return true;
@@ -26233,15 +26291,18 @@ static bool isTouchOnTweakOrAlertUI(UIWindow *win, UITouch *t) {
     if (g_floatingBall) {
         CGPoint ptBall = [t locationInView:g_floatingBall];
         if (CGRectContainsPoint(g_floatingBall.bounds, ptBall)) return true;
-        if (g_floatingBall.panel && !g_floatingBall.panel.hidden) {
+        if (g_floatingBall.panel && !g_floatingBall.panel.hidden &&
+            g_floatingBall.panel.userInteractionEnabled && g_floatingBall.panel.alpha > 0.05) {
             CGPoint ptPanel = [t locationInView:g_floatingBall.panel];
             if (CGRectContainsPoint(g_floatingBall.panel.bounds, ptPanel)) return true;
         }
     }
     if (g_outerLoginBar) {
         UIView *ob = (UIView *)g_outerLoginBar;
-        CGPoint ptOb = [t locationInView:ob];
-        if (CGRectContainsPoint(ob.bounds, ptOb)) return true;
+        if (!ob.hidden && ob.userInteractionEnabled && ob.alpha > 0.05) {
+            CGPoint ptOb = [t locationInView:ob];
+            if (CGRectContainsPoint(ob.bounds, ptOb)) return true;
+        }
     }
     return false;
 }
@@ -26454,25 +26515,6 @@ static void* hook_GameBootstrap_WarpLoad(void *self, int mapNumber, int tileX, i
     }
     rolApplyManualWarpDestinationIfNeeded(self, mapNumber, tileX, tileY);
     return ret;
-}
-
-static void hook_GameBootstrap_SendWarpRequest(void *self, int moveIndex) {
-    static int s_lastBootWarpIdx = -999;
-    static NSTimeInterval s_lastBootWarpAt = 0;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (!s_isBotExecutingWarp) {
-        rolMarkManualWarpInitiated(moveIndex);
-    } else if (!isUserManuallyInteracting() && moveIndex == s_lastBootWarpIdx && (now - s_lastBootWarpAt) < 2.0) {
-        __sync_fetch_and_add(&s_blockedWarpCount, 1);
-        ROL_Log(@"[ROLPacketGuard] ⛔ Chặn lặp GameBootstrap.SendWarpRequest(moveIndex=%d, dt=%.2fs)", moveIndex, now - s_lastBootWarpAt);
-        return;
-    }
-    s_lastBootWarpIdx = moveIndex;
-    s_lastBootWarpAt = now;
-    ROL_Log(@"[ROLAuto] >>> GameBootstrap.SendWarpRequest INTERCEPTED: moveIndex=%d (manual=%d) <<<", moveIndex, s_isBotExecutingWarp ? 0 : 1);
-    if (orig_GameBootstrap_SendWarpRequest) {
-        orig_GameBootstrap_SendWarpRequest(self, moveIndex);
-    }
 }
 
 static void hook_GameBootstrap_Awake(void *self) {
@@ -27649,6 +27691,7 @@ static int s_lastSelectedCombatSkillId = -1;
 static void tryBuffElfSkill220(void *bootstrap) {
     if (!bootstrap) return;
     ROLSettings *cfg = [ROLSettings shared];
+    if (!cfg || !cfg.isBotRunning) return;
     if (cfg.heroLevel > 0 && cfg.heroLevel < 220) return;
     if (!isHeroUsingBow(bootstrap)) return;
     
@@ -28259,13 +28302,31 @@ static bool tryRunPatrolCombatOrLoot(
     bool hasDirectLos = (nearestKey >= 0 && nearestMonCoord.x > 0) ?
         ((monDist <= 1.5f || heroUnderAtk || atkNear > 0) ? true : SafeAStar::hasLineOfSight(self, cfg.currentCoord, nearestMonCoord, false)) : false;
 
+    bool isWizardHero = ([hClass containsString:@"wizard"] || [hClass containsString:@"soul"] ||
+                         [hClass containsString:@"pháp sư"] || [hClass containsString:@"phù thủy"]);
+    bool isRangedOrMagicHero = (usingBow || isWizardHero);
+    int maxSafeCombatLvl = 999;
+    int heroArmorCombatPcs = 5;
+    bool lowLvlHitRunActive = getLowLevelFarmerMaxSafeMonLevel(self, cfg, &maxSafeCombatLvl, &heroArmorCombatPcs);
+
     // Mối đe doạ cận chiến nguy hiểm (quái vật đứng sát bên người <= 4.5 ô hoặc đang cắn hero hoặc hero đang mất máu):
     bool hasCloseMonsterDanger = (nearestKey >= 0 && (monDist <= 4.5f || atkNear > 0 || heroUnderAtk));
+    bool dangerMonFresh = (lowLvlHitRunActive && s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5));
+    bool fightingHigherLvlMon = (lowLvlHitRunActive &&
+                                 ((nearestKey >= 0 && s_lastSelectedTargetMonLevel > maxSafeCombatLvl) ||
+                                  (dangerMonFresh && s_lastScanDangerMon.monLevel > maxSafeCombatLvl && s_lastScanDangerMon.dist <= 5.8f)));
+    if (fightingHigherLvlMon) {
+        if (usingBow) {
+            approachStopDist = 5.85f; // Giữ cự ly bắn xa tối đa 5.8-6.3 ô khi Hit-and-Run quái cấp cao
+        } else if (isWizardHero) {
+            approachStopDist = 4.95f;
+        }
+    }
 
     // ==============================================================================
-    // GIAI ĐOẠN 0: NÉ QUÁI VƯỢT CẤP CÓ CAM KẾT RÚT AN TOÀN (KHÔNG GIẬT QUA LẠI!)
-    // - Khi gặp quái vượt cấp hoặc máu thấp (< 45% lúc chưa đủ giáp): cam kết rút dứt khoát 2.0s tới vùng an toàn (>= 9.5 ô)
-    // - Tại Noria (chưa đủ giáp): luôn ưu tiên rút về đồng cỏ Cổng Bắc an toàn (X<=176, Y<=164), không bao giờ chạy sâu về Đông (bãi Agon)!
+    // GIAI ĐOẠN 0: RÚT KHẨN CẤP BẢO TOÀN MẠNG SỐNG (CHỈ KHI MÁU CẠN KỊCH SÀN HOẶC BOSS CHÊNH QUÁ LỚN!)
+    // - Quái vượt cấp thông thường: ĐƯỢC ĐÁNH CHỦ ĐỘNG BẰNG HIT-AND-RUN ở Giai Đoạn 2 bên dưới!
+    // - Chỉ rút khẩn cấp khi máu nguy kịch (< 28% còn máu hoặc < 38% hết bình máu đang bị đánh) hoặc gặp Boss vượt trần > +15..22 cấp!
     // ==============================================================================
     {
         static NSTimeInterval s_evadeCommitUntil = 0;
@@ -28273,25 +28334,26 @@ static bool tryRunPatrolCombatOrLoot(
         static int s_evadeLastMonLvl = 0;
         static int s_evadeLastMaxSafe = 0;
 
-        int maxSafeMonLvl = 999;
-        int heroArmorPcs = 5;
-        bool lowLvlEvasionOn = getLowLevelFarmerMaxSafeMonLevel(self, cfg, &maxSafeMonLvl, &heroArmorPcs);
+        int maxSafeMonLvl = maxSafeCombatLvl;
+        int heroArmorPcs = heroArmorCombatPcs;
+        bool lowLvlEvasionOn = lowLvlHitRunActive;
         if (lowLvlEvasionOn) {
-            bool dangerFresh = (s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5));
-            // NÉ NGAY MỌI QUÁI CÓ LEVEL > maxSafeMonLvl (không cộng đệm +2!) từ cự ly 7.0 ô trước khi bị đánh trúng!
+            bool dangerFresh = dangerMonFresh;
+            int maxHuntableOverLvl = maxSafeMonLvl + (isRangedOrMagicHero ? 22 : 15);
             bool hasOverLvlDanger = (dangerFresh &&
-                                     (s_lastScanDangerMon.dist <= 7.0f || ((heroUnderAtk || atkNear > 0) && s_lastScanDangerMon.dist <= 9.5f)) &&
-                                     s_lastScanDangerMon.monLevel > maxSafeMonLvl);
-            bool hasLowHpPanic = (cfg.heroLevel < 75 &&
-                                  heroHpPctStart > 0.0f && heroHpPctStart < 45.0f &&
+                                     (s_lastScanDangerMon.dist <= 7.0f || ((heroUnderAtk || atkNear > 0) && s_lastScanDangerMon.dist <= 9.0f)) &&
+                                     s_lastScanDangerMon.monLevel > maxHuntableOverLvl);
+            float criticalHpFloor = (getRemainingHpCount(self) > 0) ? 28.0f : 42.0f;
+            bool hasLowHpPanic = (cfg.heroLevel < 80 &&
+                                  heroHpPctStart > 0.0f && heroHpPctStart < criticalHpFloor &&
                                   (heroUnderAtk || atkNear > 0) &&
-                                  ((nearestKey >= 0 && monDist <= 6.0f) || dangerFresh));
+                                  ((nearestKey >= 0 && monDist <= 5.5f) || dangerFresh));
 
-            // Kiểm tra xem đang trong đợt rút né cam kết hay chưa: chỉ kết thúc khi cách xa MỌI quái vượt cấp >= 9.5 ô!
+            // Kiểm tra xem đang trong đợt rút hồi máu khẩn cấp hay chưa
             float curMinDangerDist = rolMinDistToLiveDangerMonsters(cfg.currentCoord, now, NULL);
             if (s_evadeCommitUntil > 0 && now < s_evadeCommitUntil && s_evadeCommitTarget.x > 0) {
                 float dToCommit = hypotf((float)(cfg.currentCoord.x - s_evadeCommitTarget.x), (float)(cfg.currentCoord.y - s_evadeCommitTarget.y));
-                bool clearOfDanger = (!dangerFresh || s_lastScanDangerMon.dist >= 9.5f) && (curMinDangerDist >= 9.5f) && !hasLowHpPanic;
+                bool clearOfDanger = (!hasOverLvlDanger || curMinDangerDist >= 8.5f) && !hasLowHpPanic;
                 if (dToCommit <= 2.0f && clearOfDanger) {
                     s_evadeCommitUntil = 0;
                     s_evadeCommitTarget = (TileCoord){ 0, 0 };
@@ -28301,7 +28363,6 @@ static bool tryRunPatrolCombatOrLoot(
                 s_evadeCommitTarget = (TileCoord){ 0, 0 };
             }
 
-            // Cần tính lại hướng thoát nếu chưa có đích cam kết HOẶC bất kỳ quái vượt cấp nào tiến sát gần đích cam kết (< 6.5 ô)
             bool needRecomputeEscape = false;
             if (hasOverLvlDanger || hasLowHpPanic) {
                 if (s_evadeCommitTarget.x <= 0 || now >= s_evadeCommitUntil) {
@@ -28312,7 +28373,7 @@ static bool tryRunPatrolCombatOrLoot(
                         ? hypotf((float)(s_evadeCommitTarget.x - s_lastScanDangerMon.coord.x),
                                  (float)(s_evadeCommitTarget.y - s_lastScanDangerMon.coord.y))
                         : 999.0f;
-                    if (fminf(dCommitToAnyDanger, dThreatToCommit) < 6.5f) {
+                    if (fminf(dCommitToAnyDanger, dThreatToCommit) < 5.5f) {
                         needRecomputeEscape = true;
                     }
                 }
@@ -28325,12 +28386,10 @@ static bool tryRunPatrolCombatOrLoot(
                 int threatMonType = hasOverLvlDanger ? s_lastScanDangerMon.monType : -1;
                 int threatMonLvl = hasOverLvlDanger ? s_lastScanDangerMon.monLevel : s_evadeLastMonLvl;
 
-                // Uống máu bảo vệ sinh mạng ngay lập tức nếu trong túi có bình máu
-                if (heroHpPctStart < 82.0f && GameBootstrap_HelperDrinkHpPotion) {
+                if (heroHpPctStart < 85.0f && GameBootstrap_HelperDrinkHpPotion) {
                     @try { GameBootstrap_HelperDrinkHpPotion(self); } @catch (id ex) {}
                 }
 
-                // Ngắt ngay mọi hành động đánh/khóa mục tiêu để không đứng lại ăn đòn
                 if (*ioWasInCombat || curAutoTgt >= 0) {
                     *ioWasInCombat = false;
                     setAutoAttackTarget(self, -1, false);
@@ -28339,7 +28398,7 @@ static bool tryRunPatrolCombatOrLoot(
                     *ioTrackedSince = 0;
                 }
                 stopHelperOnlyIfActive(self);
-                if (threatKey >= 0 && (hasOverLvlDanger || hasLowHpPanic)) {
+                if (threatKey >= 0 && hasOverLvlDanger) {
                     blacklistMonsterKey(threatKey, now + 14.0);
                 }
 
@@ -28347,8 +28406,6 @@ static bool tryRunPatrolCombatOrLoot(
                     TileCoord townSafe = (curM == 3) ? (TileCoord){160, 152} :
                                          ((curM == 0) ? (TileCoord){130, 127} :
                                          ((curM == 2) ? (TileCoord){209, 40} : cfg.targetSpot));
-                    bool noriaHasUpgradedWpnEv = hasHeroUpgradedWeapon(self, NULL);
-                    bool noriaUndergeared = (curM == 3 && !noriaHasUpgradedWpnEv && heroArmorPcs <= 2 && cfg.heroLevel <= 9);
                     float dxAway = (float)(cfg.currentCoord.x - threatCoord.x);
                     float dyAway = (float)(cfg.currentCoord.y - threatCoord.y);
                     float lenAway = hypotf(dxAway, dyAway);
@@ -28367,7 +28424,7 @@ static bool tryRunPatrolCombatOrLoot(
                     float bestEscapeScore = -99999.0f;
                     for (int ai = 0; ai < 13; ai++) {
                         float rad = baseAngle + kAnglesDeg[ai] * (3.14159265f / 180.0f);
-                        for (int stepDist = 12; stepDist >= 6; stepDist -= 2) {
+                        for (int stepDist = 9; stepDist >= 5; stepDist -= 2) {
                             int ex = cfg.currentCoord.x + (int)roundf(cosf(rad) * (float)stepDist);
                             int ey = cfg.currentCoord.y + (int)roundf(sinf(rad) * (float)stepDist);
                             if (ex <= 5 || ex >= 250 || ey <= 5 || ey >= 250) continue;
@@ -28380,17 +28437,11 @@ static bool tryRunPatrolCombatOrLoot(
                             float dFromAllDanger = rolMinDistToLiveDangerMonsters(cand, now, NULL);
                             float minThreatClearance = fminf(dFromPrimary, dFromAllDanger);
                             float dToSafe = hypotf((float)(ex - townSafe.x), (float)(ey - townSafe.y));
-                            bool losOk = SafeAStar::hasLineOfSight(self, cfg.currentCoord, cand, false) &&
-                                         rolIsSegmentSafeFromDangerMonsters(cfg.currentCoord, cand);
-                            float safePullWeight = noriaUndergeared ? 1.2f : ((curM == 3) ? 0.06f : 0.22f);
-                            float sc = minThreatClearance * 4.2f - dToSafe * safePullWeight +
-                                       (losOk ? 12.0f : 0.0f) - (isHardWall ? 8.0f : 0.0f) - fabsf(kAnglesDeg[ai]) * 0.03f;
-                            if (minThreatClearance < 6.5f) {
-                                sc -= (6.5f - minThreatClearance) * 28.0f; // Không bao giờ né con này lại đâm đầu vào con vượt cấp khác!
-                            }
-                            if (noriaUndergeared) {
-                                if (ey > 196) sc -= (float)(ey - 196) * 2.5f;
-                                if (ey < 134) sc -= 20.0f;
+                            bool losOk = SafeAStar::hasLineOfSight(self, cfg.currentCoord, cand, false);
+                            float sc = minThreatClearance * 4.0f - dToSafe * 0.12f +
+                                       (losOk ? 10.0f : 0.0f) - (isHardWall ? 8.0f : 0.0f) - fabsf(kAnglesDeg[ai]) * 0.03f;
+                            if (minThreatClearance < 5.5f) {
+                                sc -= (5.5f - minThreatClearance) * 24.0f;
                             }
                             if (sc > bestEscapeScore) {
                                 bestEscapeScore = sc;
@@ -28401,45 +28452,26 @@ static bool tryRunPatrolCombatOrLoot(
                     }
 
                     s_evadeCommitTarget = bestEscape;
-                    s_evadeCommitUntil = now + 2.2;
+                    s_evadeCommitUntil = now + (hasOverLvlDanger ? 2.0 : 1.45);
                     s_evadeLastMonLvl = threatMonLvl;
-                    s_evadeLastMaxSafe = maxSafeMonLvl;
-
-                    // Xoá mục tiêu trạm cũ & chuyển sang trạm tuần tra xa vùng quái vượt cấp để không quay lại nộp mạng!
-                    s_humanActiveTarget = (TileCoord){ -1, -1 };
-                    static NSTimeInterval s_lastEvadeAdvanceStation = 0;
-                    if (cfg.combatMode == 2 && cfg.customPatrolWaypoints.count > 1 && (now - s_lastEvadeAdvanceStation >= 2.5)) {
-                        s_lastEvadeAdvanceStation = now;
-                        int wpN = (int)cfg.customPatrolWaypoints.count;
-                        int bestSafeWpIdx = (s_patrolStationIdx + 1) % wpN;
-                        for (int stepTry = 1; stepTry <= wpN; stepTry++) {
-                            int candIdx = ((s_patrolStationIdx + stepTry * s_charPatrolDir) % wpN + wpN) % wpN;
-                            TileCoord wpCand;
-                            [cfg.customPatrolWaypoints[candIdx] getValue:&wpCand];
-                            if (rolMinDistToLiveDangerMonsters(wpCand, now, NULL) >= 9.0f) {
-                                bestSafeWpIdx = candIdx;
-                                break;
-                            }
-                        }
-                        s_patrolStationIdx = bestSafeWpIdx;
-                    }
+                    s_evadeLastMaxSafe = maxHuntableOverLvl;
 
                     static NSTimeInterval s_lastEvadeLog = 0;
                     if (now - s_lastEvadeLog >= 2.0) {
                         s_lastEvadeLog = now;
                         if (hasOverLvlDanger) {
-                            ROL_Log(@"[ROLAuto Evade] 🏃 Nhân vật Lv%ld (giáp=%d/5, HP=%.0f%%) NÉ quái cấp cao hơn type=%d (Lv%d > Lv%d, dist=%.1f) -> Rút sang (%d, %d)!",
-                                    (long)cfg.heroLevel, heroArmorPcs, heroHpPctStart, threatMonType, threatMonLvl, maxSafeMonLvl, threatDist, bestEscape.x, bestEscape.y);
+                            ROL_Log(@"[ROLAuto Evade] 🏃 Nhân vật Lv%ld (giáp=%d/5, HP=%.0f%%) tránh Boss quá tầm type=%d (Lv%d > Lv%d, dist=%.1f) -> (%d, %d)!",
+                                    (long)cfg.heroLevel, heroArmorPcs, heroHpPctStart, threatMonType, threatMonLvl, maxHuntableOverLvl, threatDist, bestEscape.x, bestEscape.y);
                         } else {
-                            ROL_Log(@"[ROLAuto Evade] 🏃 Nhân vật Lv%ld (giáp=%d/5, HP=%.0f%% < 45%%) đang bị đánh -> Rút né an toàn sang (%d, %d)!",
-                                    (long)cfg.heroLevel, heroArmorPcs, heroHpPctStart, bestEscape.x, bestEscape.y);
+                            ROL_Log(@"[ROLAuto HitRun] ❤️ Máu nguy kịch (HP=%.0f%%) -> Lùi nhanh hồi máu sang (%d, %d) rồi đánh tiếp!",
+                                    heroHpPctStart, bestEscape.x, bestEscape.y);
                         }
                     }
                 }
 
                 g_statusText = (s_evadeLastMonLvl > 0)
-                    ? [NSString stringWithFormat:@"🏃 Né quái vượt cấp (Lv%d > Lv%d) -> (%d,%d)...", s_evadeLastMonLvl, s_evadeLastMaxSafe, s_evadeCommitTarget.x, s_evadeCommitTarget.y]
-                    : [NSString stringWithFormat:@"🏃 Máu thấp (%.0f%%) -> Rút né an toàn...", heroHpPctStart];
+                    ? [NSString stringWithFormat:@"🏃 Tránh Boss quá cấp (Lv%d) -> (%d,%d)...", s_evadeLastMonLvl, s_evadeCommitTarget.x, s_evadeCommitTarget.y]
+                    : [NSString stringWithFormat:@"🏃 Giữ mạng hồi máu (%.0f%%) -> (%d,%d)...", heroHpPctStart, s_evadeCommitTarget.x, s_evadeCommitTarget.y];
                 stepTowardsTarget(self, cfg.currentCoord, s_evadeCommitTarget);
                 return true;
             }
@@ -28472,21 +28504,23 @@ static bool tryRunPatrolCombatOrLoot(
     }
 
     // ==============================================================================
-    // TÍNH NĂNG 5 + HIT-AND-RUN TỰ NHIÊN CHO FARMER XẠ THỦ (CHỈ MODE 1/2, KHÔNG PHÁ CẮM BÃI MODE 0!)
-    // Gồm 3 tầng di chuyển thông minh như người chơi Cung/Nỏ thật:
-    //  1) Emergency Crowd Kite: bị >= 3 quái vây sát (HP < 82%) hoặc tân thủ bị >= 2 quái vây (HP < 62%) -> lùi ngay 3-4 ô!
-    //  2) Hit-and-Run chủ động (Bắn 1-3 phát -> Lùi chéo 3-4 ô -> Bắn tiếp): khi quái cận chiến áp sát <= 2.9 ô (Lv < 140 hoặc đang bị đánh)
-    //  3) Combat Strafe chống đứng tượng (Anti-Turret): bắn liên tục 6-11 phát tại đúng 1 ô -> bước nhẹ 1-2 ô sang ngang đổi góc bắn!
+    // GIAI ĐOẠN 2: CHIẾN THUẬT HIT-AND-RUN THÔNG MINH HẠ QUÁI VƯỢT CẤP KHÔNG CHẾT (CẢ ĐÁNH XA & CẬN CHIẾN!)
+    //  - Đánh xa / Phép (Elf, DW): Khi gặp quái cấp cao hơn nhân vật, chủ động giữ khoảng cách an toàn 4.8-6.2 ô ngay từ 100% HP:
+    //    bắn 1-2 nhịp rồi lùi chéo 3.5-5.0 ô trước khi quái chạm tầm cận chiến (<= 3.6..4.3 ô), quay lại bắn tiếp liên hoàn đến chết!
+    //  - Cận chiến (DK): Khi gặp quái cấp cao hơn nhân vật, chém 1-2 chiêu rồi lách chéo ra ngoài 3-4 ô (né nhịp vung đòn & tách bầy quái),
+    //    sau đó lao vào chém nhịp kế tiếp để hạ quái vượt cấp mà không đứng tank mất máu chết!
     // ==============================================================================
-    if (cfg.combatMode != 0 && isHeroUsingBow(self) && !isInsideTownSafezone(getCurrentMapIndex(self), cfg.currentCoord)) {
+    bool allowSmartHitAndRun = ((cfg.combatMode != 0 || fightingHigherLvlMon) &&
+                                !isInsideTownSafezone(curM, cfg.currentCoord));
+    if (allowSmartHitAndRun && (isRangedOrMagicHero || fightingHigherLvlMon)) {
         static NSTimeInterval s_lastKiteStepTime = 0;
-        static double s_nextKiteCooldown = 2.6;
+        static double s_nextKiteCooldown = 1.2;
         static int s_hnrRequiredBurst = 2;
+        static int s_hnrMeleeBurstReq = 1;
         static int s_strafeRequiredBurst = 7;
         static NSTimeInterval s_lastStrafeTime = 0;
         static double s_nextStrafeCooldown = 7.0;
 
-        // Nếu nhân vật vừa di chuyển sang ô khác -> đặt lại đếm số phát bắn tại 1 chỗ
         if (cfg.currentCoord.x != s_hnrLastShotCoord.x || cfg.currentCoord.y != s_hnrLastShotCoord.y) {
             s_hnrLastShotCoord = cfg.currentCoord;
             s_hnrShotsFiredOnSpot = 0;
@@ -28495,24 +28529,52 @@ static bool tryRunPatrolCombatOrLoot(
         if (s_kiteCommitUntil > now && s_kiteCommitTarget.x > 0) {
             float dToKite = hypotf((float)(cfg.currentCoord.x - s_kiteCommitTarget.x), (float)(cfg.currentCoord.y - s_kiteCommitTarget.y));
             if (dToKite > 1.15f) {
+                if (!isRangedOrMagicHero && curAutoTgt >= 0) {
+                    setAutoAttackTarget(self, -1, false);
+                    curAutoTgt = -1;
+                }
                 stepTowardsTarget(self, cfg.currentCoord, s_kiteCommitTarget);
                 return true;
             }
             s_kiteCommitUntil = 0;
         }
 
-        bool needCrowdKite = (s_lastScanMeleeCrowdCount >= 3 && heroHpPctStart < 72.0f) ||
-                             (s_lastScanMeleeCrowdCount >= 2 && heroHpPctStart < 50.0f && cfg.heroLevel > 0 && cfg.heroLevel < 50);
-        bool needHitAndRun = (!needCrowdKite && nearestKey >= 0 && monDist <= 2.4f &&
-                              s_hnrShotsFiredOnSpot >= s_hnrRequiredBurst &&
-                              (heroHpPctStart < 72.0f || (cfg.heroLevel < 35 && heroHpPctStart < 85.0f)));
-        bool needOrganicStrafe = (!needCrowdKite && !needHitAndRun && nearestKey >= 0 &&
-                                  monDist >= 3.5f && monDist <= 5.5f &&
+        float closestOverLvlDist = (dangerMonFresh && s_lastScanDangerMon.monLevel > maxSafeCombatLvl)
+            ? fminf(monDist, s_lastScanDangerMon.dist) : monDist;
+
+        bool needCrowdKite = isRangedOrMagicHero &&
+                             ((s_lastScanMeleeCrowdCount >= 3 && heroHpPctStart < 75.0f) ||
+                              (s_lastScanMeleeCrowdCount >= 2 && heroHpPctStart < 55.0f && cfg.heroLevel > 0 && cfg.heroLevel < 60));
+
+        bool woundedRangedCaution = (isRangedOrMagicHero && heroHpPctStart > 0.0f && heroHpPctStart < 60.0f && nearestKey >= 0);
+        bool needOverLvlRangedKite = (isRangedOrMagicHero && (fightingHigherLvlMon || woundedRangedCaution) &&
+                                      ((closestOverLvlDist <= 3.85f) ||
+                                       (closestOverLvlDist <= 4.85f && s_hnrShotsFiredOnSpot >= 1) ||
+                                       (closestOverLvlDist <= 5.40f && s_hnrShotsFiredOnSpot >= (1 + (int)(potPersona.seed & 1u)))));
+
+        bool needOverLvlMeleeKite = (!isRangedOrMagicHero && fightingHigherLvlMon &&
+                                     ((monDist <= 2.6f && s_hnrShotsFiredOnSpot >= s_hnrMeleeBurstReq) ||
+                                      (s_overLvlMeleeCloseCount >= 2 && (s_hnrShotsFiredOnSpot >= 1 || heroHpPctStart < 78.0f)) ||
+                                      (heroHpPctStart < 58.0f && (heroUnderAtk || atkNear > 0))));
+
+        bool needNormalRangedHitRun = (isRangedOrMagicHero && !fightingHigherLvlMon && !woundedRangedCaution && !needCrowdKite &&
+                                       nearestKey >= 0 && monDist <= 2.6f &&
+                                       s_hnrShotsFiredOnSpot >= s_hnrRequiredBurst &&
+                                       (heroHpPctStart < 72.0f || (cfg.heroLevel < 35 && heroHpPctStart < 85.0f)));
+
+        bool needOrganicStrafe = (isRangedOrMagicHero && cfg.combatMode != 0 &&
+                                  !needCrowdKite && !needOverLvlRangedKite && !needNormalRangedHitRun &&
+                                  nearestKey >= 0 && monDist >= 3.5f && monDist <= 5.6f &&
                                   s_hnrShotsFiredOnSpot >= s_strafeRequiredBurst &&
                                   (now - s_lastStrafeTime >= s_nextStrafeCooldown));
 
-        if ((needCrowdKite || needHitAndRun) && (now - s_lastKiteStepTime >= s_nextKiteCooldown)) {
-            TileCoord refThreat = (needCrowdKite && s_lastScanCrowdCentroid.x > 0) ? s_lastScanCrowdCentroid : nearestMonCoord;
+        bool urgentCloseOverLvl = (needOverLvlRangedKite && closestOverLvlDist <= 3.85f);
+        double effKiteCd = urgentCloseOverLvl ? 0.35 : s_nextKiteCooldown;
+
+        if ((needCrowdKite || needOverLvlRangedKite || needOverLvlMeleeKite || needNormalRangedHitRun) &&
+            (now - s_lastKiteStepTime >= effKiteCd)) {
+            TileCoord refThreat = (needCrowdKite && s_lastScanCrowdCentroid.x > 0) ? s_lastScanCrowdCentroid :
+                                  ((fightingHigherLvlMon && dangerMonFresh && s_lastScanDangerMon.dist < monDist) ? s_lastScanDangerMon.coord : nearestMonCoord);
             if (refThreat.x > 0 && refThreat.y > 0) {
                 float awayX = (float)(cfg.currentCoord.x - refThreat.x);
                 float awayY = (float)(cfg.currentCoord.y - refThreat.y);
@@ -28520,18 +28582,24 @@ static bool tryRunPatrolCombatOrLoot(
                 if (aLen < 0.01f) { awayX = -1.0f; awayY = 0.0f; }
                 else { awayX /= aLen; awayY /= aLen; }
 
-                // Ngẫu nhiên thiên hướng lách trái hoặc phải mỗi lần lùi để quỹ đạo chạy tự nhiên, không bao giờ cứng 1 đường thẳng!
                 float sidePref = (arc4random_uniform(2) == 0) ? 1.0f : -1.0f;
-                const float kKiteAngles[7] = { 0.0f, 28.0f * sidePref, -28.0f * sidePref, 55.0f * sidePref, -55.0f * sidePref, 85.0f * sidePref, -85.0f * sidePref };
+                const float kKiteAngles[9] = {
+                    0.0f, 26.0f * sidePref, -26.0f * sidePref, 52.0f * sidePref, -52.0f * sidePref,
+                    78.0f * sidePref, -78.0f * sidePref, 105.0f * sidePref, -105.0f * sidePref
+                };
                 TileCoord bestKite = { 0, 0 };
                 float bestKiteScore = -99999.0f;
-                int maxStepDist = needCrowdKite ? 4 : (3 + (int)arc4random_uniform(2)); // 3..4 ô
-                for (int ai = 0; ai < 7; ai++) {
+                int maxStepDist = (needOverLvlRangedKite || needCrowdKite) ? (4 + (int)arc4random_uniform(2)) : (3 + (int)arc4random_uniform(2));
+                int minStepDist = needOverLvlRangedKite ? 3 : 2;
+                float idealMinD = usingBow ? 4.7f : (isWizardHero ? 4.1f : 3.2f);
+                float idealMaxD = usingBow ? 6.1f : (isWizardHero ? 5.3f : 4.6f);
+
+                for (int ai = 0; ai < 9; ai++) {
                     float rad = kKiteAngles[ai] * (3.14159265f / 180.0f);
                     float cs = cosf(rad), sn = sinf(rad);
                     float dx = awayX * cs - awayY * sn;
                     float dy = awayX * sn + awayY * cs;
-                    for (int distTry = maxStepDist; distTry >= 2; distTry--) {
+                    for (int distTry = maxStepDist; distTry >= minStepDist; distTry--) {
                         int kx = cfg.currentCoord.x + (int)roundf(dx * (float)distTry);
                         int ky = cfg.currentCoord.y + (int)roundf(dy * (float)distTry);
                         if (kx <= 5 || kx >= 250 || ky <= 5 || ky >= 250) continue;
@@ -28539,12 +28607,23 @@ static bool tryRunPatrolCombatOrLoot(
                         TileCoord cand = { kx, ky };
                         if (!SafeAStar::hasLineOfSight(self, cfg.currentCoord, cand, false)) continue;
                         float dThreat = hypotf((float)(kx - refThreat.x), (float)(ky - refThreat.y));
-                        // Giữ quái trong tầm bắn lý tưởng (3.8..5.5 ô) sau khi lùi để bắn tiếp ngay lập tức
-                        float idealRangeBonus = (dThreat >= 3.6f && dThreat <= 5.6f) ? 6.0f : 0.0f;
-                        float sc = dThreat * 2.8f + idealRangeBonus - fabsf(kKiteAngles[ai]) * 0.03f;
-                        if (s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 3.0)) {
-                            float dDanger = hypotf((float)(kx - s_lastScanDangerMon.coord.x), (float)(ky - s_lastScanDangerMon.coord.y));
-                            if (dDanger < 7.5f) sc -= (7.5f - dDanger) * 12.0f;
+                        float dTarget = (nearestMonCoord.x > 0)
+                            ? hypotf((float)(kx - nearestMonCoord.x), (float)(ky - nearestMonCoord.y)) : dThreat;
+                        bool losToMon = (nearestMonCoord.x > 0 && isRangedOrMagicHero)
+                            ? SafeAStar::hasLineOfSight(self, cand, nearestMonCoord, false) : true;
+                        float idealRangeBonus = (dTarget >= idealMinD && dTarget <= idealMaxD && losToMon) ? 16.0f : (losToMon ? 4.0f : -6.0f);
+                        float sc = dThreat * 2.5f + idealRangeBonus - fabsf(kKiteAngles[ai]) * 0.03f;
+                        if (dTarget > idealMaxD + 0.8f && isRangedOrMagicHero && !needCrowdKite) {
+                            sc -= (dTarget - idealMaxD) * 4.5f; // Không lùi quá tầm bắn để vừa dừng chân là xả đạn ngay!
+                        }
+                        float dAllDanger = rolMinDistToLiveDangerMonsters(cand, now, NULL);
+                        float minSafeClear = isRangedOrMagicHero ? 4.1f : 3.0f;
+                        if (dAllDanger < minSafeClear) {
+                            sc -= (minSafeClear - dAllDanger) * 20.0f;
+                        }
+                        if (cfg.combatMode == 0 && cfg.targetSpot.x > 0) {
+                            float dAnchor = hypotf((float)(kx - cfg.targetSpot.x), (float)(ky - cfg.targetSpot.y));
+                            if (dAnchor > 10.0f) sc -= (dAnchor - 10.0f) * 3.0f;
                         }
                         if (sc > bestKiteScore) {
                             bestKiteScore = sc;
@@ -28555,13 +28634,34 @@ static bool tryRunPatrolCombatOrLoot(
                 }
                 if (bestKite.x > 0 && bestKite.y > 0) {
                     s_lastKiteStepTime = now;
-                    s_nextKiteCooldown = needCrowdKite ? rolHumanRand(2.0, 3.2) : rolHumanRand(2.4, 4.2);
+                    if (needOverLvlRangedKite) {
+                        s_nextKiteCooldown = rolHumanRand(0.46, 0.78);
+                        s_kiteCommitUntil = now + rolHumanRand(0.44, 0.65);
+                        s_hnrRequiredBurst = 1 + (int)arc4random_uniform(2); // Bắn 1-2 nhịp -> lùi chéo giữ tầm -> bắn tiếp!
+                    } else if (needOverLvlMeleeKite) {
+                        s_nextKiteCooldown = rolHumanRand(0.95, 1.55);
+                        s_kiteCommitUntil = now + rolHumanRand(0.48, 0.72);
+                        s_hnrMeleeBurstReq = (heroHpPctStart < 70.0f || s_overLvlMeleeCloseCount >= 2) ? 1 : (1 + (int)arc4random_uniform(2));
+                        if (curAutoTgt >= 0) {
+                            setAutoAttackTarget(self, -1, false);
+                            curAutoTgt = -1;
+                        }
+                        stopHelperOnlyIfActive(self);
+                    } else {
+                        s_nextKiteCooldown = needCrowdKite ? rolHumanRand(1.8, 2.9) : rolHumanRand(2.2, 3.8);
+                        s_kiteCommitUntil = now + rolHumanRand(0.52, 0.75);
+                        s_hnrRequiredBurst = 3 + (int)arc4random_uniform(3);
+                    }
                     s_kiteCommitTarget = bestKite;
-                    s_kiteCommitUntil = now + rolHumanRand(0.55, 0.78);
                     s_hnrShotsFiredOnSpot = 0;
-                    s_hnrRequiredBurst = 4 + (int)arc4random_uniform(3); // 4..6 phát bắn rồi mới lùi khi máu thấp
                     s_statsKiteCount++;
-                    if (needCrowdKite) {
+                    int dispOverLvl = MAX(s_lastSelectedTargetMonLevel, s_lastScanDangerMon.monLevel);
+                    if (needOverLvlRangedKite || needOverLvlMeleeKite) {
+                        g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run quái Lv%d (%.1f ô) -> (%d,%d)",
+                                        dispOverLvl, monDist, bestKite.x, bestKite.y];
+                        ROL_Log(@"[ROLAuto HitRun] ⚡ Hit & Run hạ quái vượt cấp Lv%d (Hero Lv%ld, dist=%.1f ô, HP=%.0f%%) -> Lách sang (%d, %d)!",
+                                dispOverLvl, (long)cfg.heroLevel, monDist, heroHpPctStart, bestKite.x, bestKite.y);
+                    } else if (needCrowdKite) {
                         g_statusText = [NSString stringWithFormat:@"🏃 Kite né %d quái vây (HP %.0f%%) -> (%d,%d)",
                                         s_lastScanMeleeCrowdCount, heroHpPctStart, bestKite.x, bestKite.y];
                         ROL_Log(@"[ROLAuto Kite] 🏹 Bị %d quái vây sát (HP=%.0f%%) -> Lùi chiến thuật sang (%d, %d) giữ tầm bắn!",
@@ -28569,8 +28669,6 @@ static bool tryRunPatrolCombatOrLoot(
                     } else {
                         g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run giữ tầm (quái %.1f ô) -> (%d,%d)",
                                         monDist, bestKite.x, bestKite.y];
-                        ROL_Log(@"[ROLAuto HitRun] 🏹 Hit & Run: Quái áp sát %.1f ô -> Lùi chéo sang (%d, %d) rồi bắn tiếp!",
-                                monDist, bestKite.x, bestKite.y);
                     }
                     stepTowardsTarget(self, cfg.currentCoord, bestKite);
                     return true;
@@ -29693,10 +29791,8 @@ static void hook_GameBootstrap_Update(void *self) {
     if (g_remoteCmdStop) {
         g_remoteCmdStop = NO;
         restorePartyBatteryAndBrightness();
-        releaseVirtualJoystick(self);
-        ensureHelperStopped(self);
-        if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
-        ROL_Log(@"[ROLCluster] ⏸️ Đã tạm dừng Bot trên Unity thread!");
+        rolReleaseAllBotLocksForManualPlay(self);
+        ROL_Log(@"[ROLCluster] ⏸️ Đã tạm dừng Bot & giải phóng 100%% điều khiển tay trên Unity thread!");
     }
     if (g_remoteCmdRepair) {
         g_remoteCmdRepair = NO;
@@ -30214,10 +30310,10 @@ static void hook_GameBootstrap_Update(void *self) {
                     // Sau khi hoàn tất 2 nhiệm vụ Lv150, quay lại phân khu tách biệt (DK: Devias 3 [2], Elf: Devias 4 [3])
                     desiredPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
                 }
-            } else if (lvl >= 37 && readyForDevias3) {
-                desiredPreset = isHeroDarkKnightClass(cfg) ? 2 : 3; // Lên Devias 3/4 khi đạt Lv 37+ (> Elite Yeti Lv 36) để không bị quái vượt cấp giết!
-            } else if (lvl >= 26 && readyForDevias2) {
-                desiredPreset = 15; // Devias 2 (Lv 26-36: săn Worm 20, Ice Monster 22, Hommerd 24, Assassin 26, Yeti 30; né Elite Yeti 36)
+            } else if (lvl >= 35 && readyForDevias3) {
+                desiredPreset = isHeroDarkKnightClass(cfg) ? 2 : 3; // Devias 3/4 từ Lv 35+ kết hợp Hit-and-Run hạ Elite Yeti / Ice Queen an toàn!
+            } else if (lvl >= 25 && readyForDevias2) {
+                desiredPreset = 15; // Devias 2 từ Lv 25+ kết hợp Hit-and-Run hạ Yeti / Elite Yeti an toàn!
             } else if (lvl >= 20 && readyForDevias1) {
                 desiredPreset = 14; // Devias 1 (Lv 20-25: săn Worm 20, Ice Monster 22, Hommerd 24)
             } else {
@@ -30523,7 +30619,7 @@ static void hook_GameBootstrap_Update(void *self) {
     }
     
     // --- TỰ ĐỘNG TĂNG STATS KHI LÊN LEVEL VỚI NHỊP BẤM TAY NGƯỜI THẬT (KHÔNG BẮN 8.3 CLICK/GIÂY!) ---
-    if (cfg.autoAddStatsEnabled && MuLoginClient_SendAddStatPoint && now >= s_addStatBackoffUntil) {
+    if (cfg.isBotRunning && cfg.autoAddStatsEnabled && MuLoginClient_SendAddStatPoint && now >= s_addStatBackoffUntil) {
         void *loginPtr = s_currentLoginClient ? s_currentLoginClient : getLoginClient(self);
         if (loginPtr && (uintptr_t)loginPtr > 0x100000000 && g_offset_login_unspent > 0) {
             int unspent = *(int32_t *)((uintptr_t)loginPtr + g_offset_login_unspent);
@@ -30702,12 +30798,12 @@ static void hook_GameBootstrap_Update(void *self) {
         
         // NẾU ĐÂY LÀ GIAO DỊCH THỦ CÔNG CỦA NGƯỜI CHƠI (MANUAL TRADE: g_autoTradeActive == false):
         if (!g_autoTradeActive) {
-            // Tạm dừng mọi hành vi di chuyển / tấn công của Bot để người chơi kéo/thả đồ, nhập Zen và bấm OK thủ công!
-            // TUYỆT ĐỐI KHÔNG can thiệp nút OK, KHÔNG tự động hủy sau 15s!
-            releaseVirtualJoystick(self);
-            if (player && PlayerController_Halt) PlayerController_Halt(player);
-            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
-            g_statusText = @"🤝 Đang mở cửa sổ giao dịch thủ công (Trade)...";
+            if (cfg.isBotRunning) {
+                releaseVirtualJoystick(self);
+                if (player && PlayerController_Halt) PlayerController_Halt(player);
+                if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
+                g_statusText = @"🤝 Đang mở cửa sổ giao dịch thủ công (Trade)...";
+            }
             return;
         }
         
@@ -30995,24 +31091,23 @@ static void hook_GameBootstrap_Update(void *self) {
         }
     }
     
-    // If bot not running: VẪN HỖ TRỢ NHẶT ZEN / NGỌC / ĐỒ QUÝ KHI NGƯỜI CHƠI BẬT MU HELPER THỦ CÔNG!
+    // Khi tạm dừng Auto (!cfg.isBotRunning): giải phóng sạch mọi cờ khóa mục tiêu/di chuyển đúng 1 lần khi chuyển trạng thái,
+    // trả 60 FPS mượt mà và nhường 100% toàn bộ chức năng game gốc (Warp, nhặt mọi loại đồ, di chuyển, skill, shop) cho người chơi!
+    static bool s_wasBotRunningOnUnity = false;
     if (!cfg.isBotRunning) {
+        if (s_wasBotRunningOnUnity) {
+            s_wasBotRunningOnUnity = false;
+            rolReleaseAllBotLocksForManualPlay(self);
+            ROL_Log(@"[ROLAuto Manual] ✋ Đã nhường 100%% quyền điều khiển tay (60 FPS, mở khóa Warp/Nhặt đồ/Di chuyển)!");
+        }
         s_wasManualInteractingFlag = false;
         updateFloatingBallManualOrAutoUI(false, true);
         checkAndRestoreMultiPointBrightness();
-        if (player && cfg.currentCoord.x > 0 && cfg.currentCoord.y > 0 && cfg.lootMode != 2 &&
-            isHelperActive(self) && !isUserManuallyInteracting()) {
-            int curMManual = getCurrentMapIndex(self);
-            if (!isInsideTownSafezone(curMManual, cfg.currentCoord)) {
-                configureHelperLootMode(self, false);
-                static NSTimeInterval s_lastManualHelperLoot = 0;
-                if (now - s_lastManualHelperLoot >= 0.20) {
-                    s_lastManualHelperLoot = now;
-                    scanGroundDrops(self, cfg.currentCoord, 2.45f, NULL, NULL, NULL);
-                }
-            }
-        }
         return;
+    }
+    if (!s_wasBotRunningOnUnity) {
+        s_wasBotRunningOnUnity = true;
+        applyUltraSmoothEngineAndClearRam(false, false);
     }
     
     // AN TOÀN ĐĂNG NHẬP & CHỌN NHÂN VẬT: Không chạy bot nếu nhân vật chưa vào map thực tế
@@ -32593,10 +32688,14 @@ run_main_fsm:
                     scanMonstersNearHero(self, cfg.currentCoord, 8.5f, &navMonKey, &navMonCoord);
                 }
 
-                // BẢO VỆ NHÂN VẬT LEVEL THẤP DỌC ĐƯỜNG ĐI: NÉ DỨT KHOÁT QUÁI CÓ LEVEL CAO HƠN (KỂ CẢ KHI BỊ BẮN/ĐÁNH!)
-                if (lowLvlNavProtect && s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5) &&
-                    s_lastScanDangerMon.monLevel > maxSafeNavLvl &&
-                    (s_lastScanDangerMon.dist <= 7.0f || (heroNavUnderAtk && s_lastScanDangerMon.dist <= 9.5f))) {
+                // TRÊN ĐƯỜNG ĐI: CHỈ NÉ BOSS VƯỢT TRẦN QUÁ LỚN HOẶC KHI MÁU NGUY KỊCH (< 35%);
+                // CÒN QUÁI VƯỢT CẤP THÔNG THƯỜNG THÌ ĐÁNH HIT-AND-RUN TIÊU DIỆT NGAY DỌC ĐƯỜNG!
+                int maxNavHuntLvl = maxSafeNavLvl + (isHeroUsingBow(self) ? 22 : 15);
+                bool navExtremeBossOrPanic = (lowLvlNavProtect &&
+                                              ((s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5) &&
+                                                s_lastScanDangerMon.monLevel > maxNavHuntLvl && s_lastScanDangerMon.dist <= 7.0f) ||
+                                               (getHeroHpPercent() > 0.0f && getHeroHpPercent() < 35.0f && heroNavUnderAtk)));
+                if (navExtremeBossOrPanic) {
                     navMonKey = -1;
                     if (s_wasInNavDefenseCombat) {
                         s_wasInNavDefenseCombat = false;
@@ -32606,9 +32705,10 @@ run_main_fsm:
                     if (getHeroHpPercent() < 80.0f && GameBootstrap_HelperDrinkHpPotion) {
                         @try { GameBootstrap_HelperDrinkHpPotion(self); } @catch (id ex) {}
                     }
-                    if (s_lastScanDangerMon.dist <= 6.2f || !rolIsSegmentSafeFromDangerMonsters(cfg.currentCoord, targetWp)) {
-                        float dxAway = (float)(cfg.currentCoord.x - s_lastScanDangerMon.coord.x);
-                        float dyAway = (float)(cfg.currentCoord.y - s_lastScanDangerMon.coord.y);
+                    TileCoord refAvoid = (s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5)) ? s_lastScanDangerMon.coord : navMonCoord;
+                    if (refAvoid.x > 0) {
+                        float dxAway = (float)(cfg.currentCoord.x - refAvoid.x);
+                        float dyAway = (float)(cfg.currentCoord.y - refAvoid.y);
                         if (hypotf(dxAway, dyAway) < 0.1f) { dxAway = -1.0f; dyAway = 0.0f; }
                         float baseAng = atan2f(dyAway, dxAway);
                         float toGoalAng = atan2f((float)(targetWp.y - cfg.currentCoord.y), (float)(targetWp.x - cfg.currentCoord.x));
@@ -32617,21 +32717,17 @@ run_main_fsm:
                         float bestNavDodgeScore = -99999.0f;
                         for (int di = 0; di < 11; di++) {
                             float rad = baseAng + kNavDodgeDeg[di] * (3.14159265f / 180.0f);
-                            for (int sd = 10; sd >= 5; sd -= 2) {
+                            for (int sd = 9; sd >= 5; sd -= 2) {
                                 int nx = cfg.currentCoord.x + (int)roundf(cosf(rad) * (float)sd);
                                 int ny = cfg.currentCoord.y + (int)roundf(sinf(rad) * (float)sd);
                                 if (nx <= 5 || nx >= 250 || ny <= 5 || ny >= 250) continue;
                                 if (!SafeAStar::isRawWalkable(self, nx, ny)) continue;
                                 TileCoord cand = { nx, ny };
-                                float minDng = fminf(hypotf((float)(nx - s_lastScanDangerMon.coord.x), (float)(ny - s_lastScanDangerMon.coord.y)),
-                                                     rolMinDistToLiveDangerMonsters(cand, now, NULL));
-                                if (minDng < 5.5f) continue;
+                                float minDng = hypotf((float)(nx - refAvoid.x), (float)(ny - refAvoid.y));
+                                if (minDng < 5.0f) continue;
                                 float angDiffGoal = fabsf(atan2f(sinf(rad - toGoalAng), cosf(rad - toGoalAng)));
                                 float sc = minDng * 3.5f - angDiffGoal * 3.2f;
-                                if (SafeAStar::hasLineOfSight(self, cfg.currentCoord, cand, false) &&
-                                    rolIsSegmentSafeFromDangerMonsters(cfg.currentCoord, cand)) {
-                                    sc += 10.0f;
-                                }
+                                if (SafeAStar::hasLineOfSight(self, cfg.currentCoord, cand, false)) sc += 10.0f;
                                 if (sc > bestNavDodgeScore) {
                                     bestNavDodgeScore = sc;
                                     bestNavDodge = cand;
@@ -32641,13 +32737,14 @@ run_main_fsm:
                         }
                         if (bestNavDodge.x > 0 && bestNavDodge.y > 0) {
                             s_navCoordChangeTime = now;
-                            g_statusText = [NSString stringWithFormat:@"🏃 Né quái cấp cao trên đường (Lv%d > Lv%ld)...", s_lastScanDangerMon.monLevel, (long)cfg.heroLevel];
+                            g_statusText = [NSString stringWithFormat:@"🏃 Giữ khoảng cách an toàn trên đường -> (%d,%d)...", bestNavDodge.x, bestNavDodge.y];
                             stepTowardsTarget(self, cfg.currentCoord, bestNavDodge);
                             break;
                         }
                     }
                 }
                 
+                bool fightingOverLvlNav = (lowLvlNavProtect && navMonKey >= 0 && s_lastSelectedTargetMonLevel > maxSafeNavLvl);
                 bool inNavDefense = (navMonKey >= 0);
                 if (inNavDefense) {
                     s_lastNavDefenseMonsterTime = now;
@@ -32663,15 +32760,16 @@ run_main_fsm:
                     s_navDefenseChainStart = 0;
                 }
                 
-                // Giới hạn 5.8s cho TỪNG con quái (chống kẹt) và 16s cho mỗi cụm quái dọc đường nếu còn xa bãi đích >20 ô (để vẫn tiến về bãi đích!)
-                if (s_wasInNavDefenseCombat && s_navDefenseStartTime > 0 && (now - s_navDefenseStartTime > 5.8)) {
+                // Quái vượt cấp Hit-and-Run cho phép tới 11.5s để vừa lùi vừa bắn hạ gọn; quái thường 5.8s
+                double maxSingleNavMonSec = fightingOverLvlNav ? 11.5 : 5.8;
+                if (s_wasInNavDefenseCombat && s_navDefenseStartTime > 0 && (now - s_navDefenseStartTime > maxSingleNavMonSec)) {
                     if (navMonKey >= 0) blacklistMonsterKey(navMonKey, now + 12.0);
                     inNavDefense = false;
                     s_wasInNavDefenseCombat = false;
                     s_navDefenseMonKey = -1;
                     setAutoAttackTarget(self, -1, false);
                 } else if (s_wasInNavDefenseCombat && !heroNavUnderAtk && distToFinalDest > 20.0f &&
-                           s_navDefenseChainStart > 0 && (now - s_navDefenseChainStart > 16.0)) {
+                           s_navDefenseChainStart > 0 && (now - s_navDefenseChainStart > 18.0)) {
                     s_navDefenseChainCooldownUntil = now + 4.5;
                     inNavDefense = false;
                     s_wasInNavDefenseCombat = false;
@@ -32682,15 +32780,26 @@ run_main_fsm:
                 
                 if (inNavDefense && navMonKey >= 0) {
                     s_navCoordChangeTime = now;
+                    bool navBow = isHeroUsingBow(self);
                     float defDist = (navMonCoord.x > 0) ? hypotf((float)(navMonCoord.x - cfg.currentCoord.x), (float)(navMonCoord.y - cfg.currentCoord.y)) : 999.0f;
-                    float maxAtkDist = isHeroUsingBow(self) ? 5.6f : 2.2f;
+                    float maxAtkDist = navBow ? (fightingOverLvlNav ? 6.1f : 5.6f) : 2.2f;
+                    static int s_navHnrShotsOnSpot = 0;
+                    static TileCoord s_navHnrLastCoord = { 0, 0 };
+                    static NSTimeInterval s_navKiteUntil = 0;
+                    static TileCoord s_navKiteTarget = { 0, 0 };
+                    static NSTimeInterval s_lastNavKiteAt = 0;
+                    if (cfg.currentCoord.x != s_navHnrLastCoord.x || cfg.currentCoord.y != s_navHnrLastCoord.y) {
+                        s_navHnrLastCoord = cfg.currentCoord;
+                        s_navHnrShotsOnSpot = 0;
+                    }
 
                     if (!s_wasInNavDefenseCombat) {
                         s_wasInNavDefenseCombat = true;
                         s_navDefenseStartTime = now;
-                        ROL_Log(@"[ROLAuto NavDefense] ⚔️ Gặp quái trên đường key=%d tại (%d,%d) (dist=%.1f ô) -> Áp sát tiêu diệt!",
-                                navMonKey, navMonCoord.x, navMonCoord.y, defDist);
-                        if (defDist <= maxAtkDist) {
+                        ROL_Log(@"[ROLAuto NavDefense] ⚔️ Gặp quái trên đường key=%d(Lv%d) tại (%d,%d) (dist=%.1f ô) -> %@!",
+                                navMonKey, s_lastSelectedTargetMonLevel, navMonCoord.x, navMonCoord.y, defDist,
+                                fightingOverLvlNav ? @"Hit & Run tiêu diệt" : @"Áp sát tiêu diệt");
+                        if (defDist <= maxAtkDist && (!fightingOverLvlNav || !navBow || defDist >= 4.2f)) {
                             if (player && PlayerController_Halt) PlayerController_Halt(player);
                             if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
                             if (GameBootstrap_StopWalkForCast) GameBootstrap_StopWalkForCast(self);
@@ -32700,12 +32809,10 @@ run_main_fsm:
                         s_finalTarget = { -1, -1 };
                     }
                     
-                    // Trong hành lang: Tắt Helper để Helper không tự ý chạy lạc hướng
                     stopHelperOnlyIfActive(self);
                     
-                    // Tự động uống máu & mana bảo vệ mạng sống
                     @try {
-                        if (getHeroHpPercent() < 70.0f && GameBootstrap_HelperDrinkHpPotion) {
+                        if (getHeroHpPercent() < 75.0f && GameBootstrap_HelperDrinkHpPotion) {
                             GameBootstrap_HelperDrinkHpPotion(self);
                         }
                         if (getHeroMpPercent() < 50.0f) {
@@ -32713,15 +32820,60 @@ run_main_fsm:
                             else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
                         }
                     } @catch (id ex) {}
+
+                    // Hit-and-Run dọc đường khi đánh quái cấp cao hơn nhân vật
+                    if (s_navKiteUntil > now && s_navKiteTarget.x > 0) {
+                        if (hypotf((float)(cfg.currentCoord.x - s_navKiteTarget.x), (float)(cfg.currentCoord.y - s_navKiteTarget.y)) > 1.15f) {
+                            if (!navBow) setAutoAttackTarget(self, -1, false);
+                            stepTowardsTarget(self, cfg.currentCoord, s_navKiteTarget);
+                            g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run quái Lv%d trên đường -> (%d,%d)!", s_lastSelectedTargetMonLevel, s_navKiteTarget.x, s_navKiteTarget.y];
+                            break;
+                        }
+                        s_navKiteUntil = 0;
+                    }
+                    bool needNavHitRun = fightingOverLvlNav && (now - s_lastNavKiteAt >= 0.75) &&
+                                         (navBow ? (defDist <= 3.1f || (defDist <= 4.3f && s_navHnrShotsOnSpot >= 1))
+                                                 : ((defDist <= 2.5f && s_navHnrShotsOnSpot >= 1) || getHeroHpPercent() < 60.0f));
+                    if (needNavHitRun && navMonCoord.x > 0) {
+                        float ax = (float)(cfg.currentCoord.x - navMonCoord.x);
+                        float ay = (float)(cfg.currentCoord.y - navMonCoord.y);
+                        float al = hypotf(ax, ay);
+                        if (al < 0.01f) { ax = -1.0f; ay = 0.0f; } else { ax /= al; ay /= al; }
+                        const float kAng[5] = { 0.0f, 35.0f, -35.0f, 68.0f, -68.0f };
+                        TileCoord picked = { 0, 0 };
+                        float bestSc = -9999.0f;
+                        for (int ai = 0; ai < 5; ai++) {
+                            float r = atan2f(ay, ax) + kAng[ai] * (3.14159265f / 180.0f);
+                            int kx = cfg.currentCoord.x + (int)roundf(cosf(r) * 4.0f);
+                            int ky = cfg.currentCoord.y + (int)roundf(sinf(r) * 4.0f);
+                            if (kx <= 5 || kx >= 250 || ky <= 5 || ky >= 250) continue;
+                            if (!SafeAStar::isRawWalkable(self, kx, ky)) continue;
+                            TileCoord c = { kx, ky };
+                            if (!SafeAStar::hasLineOfSight(self, cfg.currentCoord, c, false)) continue;
+                            float dm = hypotf((float)(kx - navMonCoord.x), (float)(ky - navMonCoord.y));
+                            float sc = dm * 2.5f - hypotf((float)(kx - targetWp.x), (float)(ky - targetWp.y)) * 0.15f;
+                            if (sc > bestSc) { bestSc = sc; picked = c; }
+                        }
+                        if (picked.x > 0) {
+                            s_lastNavKiteAt = now;
+                            s_navKiteTarget = picked;
+                            s_navKiteUntil = now + 0.58;
+                            s_navHnrShotsOnSpot = 0;
+                            if (!navBow) setAutoAttackTarget(self, -1, false);
+                            stepTowardsTarget(self, cfg.currentCoord, picked);
+                            g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run quái Lv%d trên đường -> (%d,%d)!", s_lastSelectedTargetMonLevel, picked.x, picked.y];
+                            break;
+                        }
+                    }
                     
                     TileCoord defCoord = navMonCoord;
                     bool defHasLos = (defDist <= 1.5f || heroNavUnderAtk) ? true : SafeAStar::hasLineOfSight(self, cfg.currentCoord, defCoord, false);
                     if (defDist <= maxAtkDist && defHasLos) {
-                        // Trong tầm & có LOS: đứng đánh theo nhịp người thật
                         static NSTimeInterval s_nextNavDefenseInterval = 0.62;
                         if (now - s_lastNavDefenseEngageTime >= s_nextNavDefenseInterval) {
                             s_lastNavDefenseEngageTime = now;
                             s_nextNavDefenseInterval = getNaturalAttackInterval(self);
+                            s_navHnrShotsOnSpot++;
                             @try {
                                 setAutoAttackTarget(self, navMonKey, true);
                                 int defDir = 0;
@@ -32740,14 +32892,15 @@ run_main_fsm:
                             } @catch (id ex) {}
                         }
                     } else if (defCoord.x > 0) {
-                        // Quái gặp trên đường hơi xa hoặc lệch góc -> Chủ động bước áp sát tới tầm đánh để tiêu diệt!
-                        TileCoord approachPt = isHeroUsingBow(self)
-                            ? findClearShotStance(self, cfg.currentCoord, defCoord, maxAtkDist - 0.8f)
+                        TileCoord approachPt = navBow
+                            ? findClearShotStance(self, cfg.currentCoord, defCoord, fightingOverLvlNav ? 5.6f : (maxAtkDist - 0.8f))
                             : SafeAStar::snapToWalkable(self, defCoord);
                         stepTowardsTarget(self, cfg.currentCoord, approachPt);
                     }
                     
-                    g_statusText = [NSString stringWithFormat:@"⚔️ Gặp quái trên đường (%.1f ô) -> Đang đánh!", defDist];
+                    g_statusText = fightingOverLvlNav
+                        ? [NSString stringWithFormat:@"🏹 Hit & Run quái Lv%d trên đường (%.1f ô)!", s_lastSelectedTargetMonLevel, defDist]
+                        : [NSString stringWithFormat:@"⚔️ Gặp quái trên đường (%.1f ô) -> Đang đánh!", defDist];
                     break;
                 } else {
                     if (s_wasInNavDefenseCombat) {
@@ -37269,12 +37422,11 @@ static BOOL setup_game_hooks() {
         ROL_Log(@"[ROLAuto] Resolved GameBootstrap.HeroLevel: %p", GameBootstrap_HeroLevel);
     }
     
-    // Resolve SendWarpRequest Method (Dịch chuyển bản đồ tức thời về làng)
+    // Resolve SendWarpRequest Method (Không hook trực tiếp để bảo toàn 100% UI Map List & prologue IL2CPP; đã bắt qua MuLoginClient.SendWarp)
     const MethodInfo *mWarp = p_il2cpp_class_get_method_from_name(bootstrapClass, "SendWarpRequest", 1);
     if (mWarp) {
         GameBootstrap_SendWarpRequest = (void (*)(void *, int))(*(void **)mWarp);
-        ROL_SafeHook((void *)GameBootstrap_SendWarpRequest, (void *)hook_GameBootstrap_SendWarpRequest, (void **)&orig_GameBootstrap_SendWarpRequest, "GameBootstrap.SendWarpRequest");
-        ROL_Log(@"[ROLAuto] Resolved & hooked GameBootstrap.SendWarpRequest: %p", GameBootstrap_SendWarpRequest);
+        ROL_Log(@"[ROLAuto] Resolved GameBootstrap.SendWarpRequest (native unhooked): %p", GameBootstrap_SendWarpRequest);
     }
     
     // Resolve NearestWalkable Method (Smart Tile Snapping to valid walkable ground)
