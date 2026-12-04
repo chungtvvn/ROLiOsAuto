@@ -351,20 +351,17 @@ while true; do
                 fi
             fi
 
-            # Kiểm tra lỗi GPU Reset (gpuEvent-RealmofLegends-*.ips) mới phát sinh:
-            # KHÔNG kill game khi heartbeat vẫn sống (hb_diff < 35s) để tránh thoát ra vào lại liên tục ảnh hưởng tài khoản!
-            # Chỉ restart khi tiến trình THỰC SỰ treo cứng (hb_diff > 60s, hoặc GPU fault kèm hb_diff >= 35s).
+            # Kiểm tra lỗi GPU Reset / BIF0 page fault (gpuEvent-RealmofLegends-*.ips) mới phát sinh:
+            # Trên iPhone 6s (A9/Metal), sau khi dính BIF0 page fault, màn hình game & CAMetalLayer bị ĐÓNG BĂNG VĨNH VIỄN
+            # ngay cả khi luồng CPU/C# vẫn ghi rol_heartbeat bình thường (hb_diff=0..5s)!
+            # Do đó PHẢI restart sạch ngay khi có gpuEvent mới (vẫn được bảo vệ bởi ngưỡng tối đa 2 lần/giờ bên dưới).
             GPU_FAULT_STALLED=0
             LATEST_GPU_IPS=$(ls -t /var/mobile/Library/Logs/CrashReporter/gpuEvent-RealmofLegends-*.ips 2>/dev/null | head -n 1)
             if [ -n "$LATEST_GPU_IPS" ] && [ "$LATEST_GPU_IPS" != "$LAST_HANDLED_GPU_IPS" ]; then
                 GPU_MTIME=$(get_file_mtime "$LATEST_GPU_IPS")
                 LAST_HANDLED_GPU_IPS="$LATEST_GPU_IPS"
-                if [ "$GPU_MTIME" -gt 0 ] && [ $((NOW - GPU_MTIME)) -le 120 ]; then
-                    if [ "$HB_DIFF" -ge 35 ]; then
-                        GPU_FAULT_STALLED=1
-                    else
-                        echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] ℹ️ Ghi nhận GPU reset nhẹ ($(basename "$LATEST_GPU_IPS"), hb_diff=${HB_DIFF}s) -> Game vẫn hoạt động bình thường, giữ nguyên phiên KHÔNG thoát/login lại!" >> "$LOG_FILE"
-                    fi
+                if [ "$GPU_MTIME" -gt 0 ] && [ $((NOW - GPU_MTIME)) -le 180 ]; then
+                    GPU_FAULT_STALLED=1
                 fi
             fi
 
@@ -378,7 +375,7 @@ while true; do
                 fi
 
                 if [ "$GPU_FAULT_STALLED" -eq 1 ]; then
-                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] 🚨 GPU Fault kèm treo cứng tiến trình ($(basename "$LATEST_GPU_IPS"), hb_diff=${HB_DIFF}s, lần ${FREEZE_RESTART_COUNT}/2 trong 1h)!" >> "$LOG_FILE"
+                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] 🚨 Phát hiện Metal GPU BIF0 Fault treo cứng màn hình ($(basename "$LATEST_GPU_IPS"), hb_diff=${HB_DIFF}s, lần ${FREEZE_RESTART_COUNT}/2 trong 1h) -> Khởi động lại game sạch!" >> "$LOG_FILE"
                 else
                     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] ⚠️ Heartbeat bị đơ hoàn toàn ${HB_DIFF}s (> 60s, lần ${FREEZE_RESTART_COUNT}/2 trong 1h)!" >> "$LOG_FILE"
                 fi

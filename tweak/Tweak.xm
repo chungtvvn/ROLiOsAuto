@@ -2832,7 +2832,7 @@ static void teardownOldGameBootstrap(void *appCtrl, void *oldBs) {
         if (SystemGC_Collect) {
             SystemGC_Collect();
         }
-        if (UnityResources_UnloadUnusedAssets) {
+        if (!g_isLegacyLowRamDevice && UnityResources_UnloadUnusedAssets) {
             UnityResources_UnloadUnusedAssets();
         }
         if (!g_isLegacyLowRamDevice) {
@@ -7058,12 +7058,9 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
             requestSystemRamPurgeAsync();
         }
         if (g_isLegacyLowRamDevice) {
-            // Máy 2GB RAM / A9 (iPhone 6s/7/SE1): Chỉ chạy C# GC (CPU-only, không đụng Metal GPU) + dọn NSURLCache;
-            // TUYỆT ĐỐI không gọi UnloadUnusedAssets hay malloc_zone_pressure_relief khi đang render 3D tránh BIF0 GPU fault!
-            @try {
-                if (SystemGC_Collect) SystemGC_Collect();
-            } @catch (id ex) {}
-            ROL_Log(@"[ROLAuto Smooth] 🧹 Chế độ an toàn 2GB/A9: Đã dọn NSURLCache + C# GC (bỏ qua UnloadUnusedAssets khi đang render tránh BIF0 GPU fault)!");
+            // Máy 2GB RAM / A9 (iPhone 6s/7/SE1): Chỉ dọn NSURLCache nhẹ; tránh chạy SystemGC_Collect / UnloadUnusedAssets
+            // định kỳ khi đang render 3D (đặc biệt hiệu ứng cận chiến DK) dễ gây BIF0 page fault treo cứng Metal GPU!
+            ROL_Log(@"[ROLAuto Smooth] 🧹 Chế độ an toàn 2GB/A9: Đã dọn NSURLCache (tránh ép GC/GPU mid-frame gây BIF0 fault)!");
         } else {
             static NSTimeInterval s_lastUnloadAssetsAt = 0;
             NSTimeInterval nowTrim = [NSDate timeIntervalSinceReferenceDate];
@@ -7086,11 +7083,14 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
     if (!cfg || !cfg.ultraSmoothMode) return;
 
     @try {
-        // 1. Chỉ áp dụng QualitySettings ĐÚNG 1 LẦN mỗi phiên chạy (KHÔNG lặp lại mỗi 30s gây rebuild Metal pipeline & BIF0 GPU fault trên A9!)
+        // 1. Chỉ áp dụng QualitySettings ĐÚNG 1 LẦN mỗi phiên chạy.
+        // Trên máy 2GB/A9 (iPhone 6s): KHÔNG gọi set_skinWeights(1) hay set_globalTextureMipmapLimit(1) vì ép rebuild
+        // vertex/texture buffers trong Metal mid-game là nguyên nhân chính gây BIF0 page fault (đặc biệt với skill DK)!
+        // Dùng vSyncCount = 0 để targetFrameRate kiểm soát nhịp khung hình sạch, không kẹt triple-buffer Metal.
         if (!s_qualitySettingsAppliedOnce) {
             s_qualitySettingsAppliedOnce = true;
             if (UnityQualitySettings_set_vSyncCount) {
-                UnityQualitySettings_set_vSyncCount(g_isLegacyLowRamDevice ? 2 : 0);
+                UnityQualitySettings_set_vSyncCount(0);
             }
             if (UnityQualitySettings_set_shadows) UnityQualitySettings_set_shadows(0);
             if (UnityQualitySettings_set_softParticles) UnityQualitySettings_set_softParticles(false);
@@ -7098,11 +7098,11 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
             if (UnityQualitySettings_set_pixelLightCount) UnityQualitySettings_set_pixelLightCount(0);
             if (UnityQualitySettings_set_anisotropicFiltering) UnityQualitySettings_set_anisotropicFiltering(0);
             if (UnityQualitySettings_set_realtimeReflectionProbes) UnityQualitySettings_set_realtimeReflectionProbes(false);
-            if (UnityQualitySettings_set_skinWeights) UnityQualitySettings_set_skinWeights(1);
+            if (!g_isLegacyLowRamDevice && UnityQualitySettings_set_skinWeights) {
+                UnityQualitySettings_set_skinWeights(1);
+            }
             if (g_isLegacyLowRamDevice) {
-                if (UnityQualitySettings_set_globalTextureMipmapLimit) UnityQualitySettings_set_globalTextureMipmapLimit(1);
-                else if (UnityQualitySettings_set_masterTextureLimit) UnityQualitySettings_set_masterTextureLimit(1);
-                if (UnityQualitySettings_set_lodBias) UnityQualitySettings_set_lodBias(0.55f);
+                if (UnityQualitySettings_set_lodBias) UnityQualitySettings_set_lodBias(0.70f);
                 if (UnityQualitySettings_set_particleRaycastBudget) UnityQualitySettings_set_particleRaycastBudget(4);
             } else if (g_realPhysicalMemoryBytes > 0 && g_realPhysicalMemoryBytes <= 3300ULL * 1024ULL * 1024ULL) {
                 // Máy 3GB RAM (iPhone 7+/8+/X): giảm nhẹ LOD & particle budget để giữ dư RAM khi trade ở Noria đông người
@@ -7118,16 +7118,19 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
                     if (UnityCamera_set_useOcclusionCulling) UnityCamera_set_useOcclusionCulling(mainCam, true);
                 }
             }
-            ROL_Log(@"[ROLAuto Smooth] ⚙️ Đã khóa cấu hình đồ họa nhẹ 1 lần duy nhất (legacy2GB=%d, vSync=%d, texMip=%d, lod=%.2f)!",
-                    (int)g_isLegacyLowRamDevice, g_isLegacyLowRamDevice ? 2 : 0,
-                    (g_isLegacyLowRamDevice && (UnityQualitySettings_set_globalTextureMipmapLimit || UnityQualitySettings_set_masterTextureLimit)) ? 1 : 0,
-                    g_isLegacyLowRamDevice ? 0.55f : 1.0f);
+            ROL_Log(@"[ROLAuto Smooth] ⚙️ Đã khóa cấu hình đồ họa nhẹ 1 lần (legacy2GB=%d, vSync=0, skinMutate=%d, lod=%.2f)!",
+                    (int)g_isLegacyLowRamDevice, (int)(!g_isLegacyLowRamDevice),
+                    g_isLegacyLowRamDevice ? 0.70f : 1.0f);
         }
 
-        // 2. Giới hạn FPS ổn định: máy 2GB/A9 khóa 15 FPS khi tắt sáng (20 FPS khi sáng) giảm tải GPU A9 & tránh BIF0 fault; máy mới 30 FPS
+        // 2. Giữ cố định 1 mức targetFrameRate ổn định (20 FPS trên 2GB/A9, 30 FPS trên máy >=3GB) tránh đổi FPS liên tục gây khựng Metal
         if (!bsOn && UnityApplication_set_targetFrameRate) {
-            int targetFps = g_isLegacyLowRamDevice ? (s_multiPointBrightnessDimmed ? 15 : 20) : 30;
-            UnityApplication_set_targetFrameRate(targetFps);
+            static int s_lastAppliedFps = -1;
+            int targetFps = g_isLegacyLowRamDevice ? 20 : 30;
+            if (s_lastAppliedFps != targetFps) {
+                s_lastAppliedFps = targetFps;
+                UnityApplication_set_targetFrameRate(targetFps);
+            }
         }
     } @catch (id ex) {}
 }
@@ -13136,7 +13139,7 @@ static NSData *captureScreenNow() {
         // Kích thước 0.75x: Cân bằng sắc nét và dung lượng nhẹ (~35KB JPEG)
         CGSize targetSize = CGSizeMake(floorf(w * 0.75f), floorf(h * 0.75f));
         UIGraphicsBeginImageContextWithOptions(targetSize, NO, 1.0f);
-        [win drawViewHierarchyInRect:CGRectMake(0, 0, targetSize.width, targetSize.height) afterScreenUpdates:YES];
+        [win drawViewHierarchyInRect:CGRectMake(0, 0, targetSize.width, targetSize.height) afterScreenUpdates:NO];
 
         bool isBS = (BatterySaver_get_Active ? BatterySaver_get_Active() : false);
         if (isBS) {
@@ -26471,8 +26474,13 @@ static int getSmartMpResumeThreshold(int *outMaxMp) {
 
     ROLSettings *cfgMp = [ROLSettings shared];
     if (isHeroDarkKnightClass(cfgMp) && curMaxMp > 0 && curMaxMp <= 65) {
-        // DK cấp thấp (ENE=10, MaxMP 10..60): dùng skill vũ khí ngay khi đủ Mana + 1 thay vì đợi tích 27 MP!
-        int dkThresh = s_minOwnedSkillManaCost + 1;
+        // DK cấp thấp (ENE=10, MaxMP 10..65): tích tối thiểu ~2 phát skill rồi mới chuyển lại skill
+        // (tránh nhấp nháy SelectSkillBySend / SelectSkillHotkey -1 <-> skill mỗi 1 đòn đánh gây khựng UI & hiệu ứng)
+        int twoCasts = s_minOwnedSkillManaCost * 2 + 2;
+        int capMp = (curMaxMp * 55) / 100;
+        if (capMp < s_minOwnedSkillManaCost + 1) capMp = s_minOwnedSkillManaCost + 1;
+        int dkThresh = MIN(twoCasts, capMp);
+        if (dkThresh < s_minOwnedSkillManaCost + 1) dkThresh = s_minOwnedSkillManaCost + 1;
         if (dkThresh > curMaxMp) dkThresh = curMaxMp;
         return dkThresh;
     }
@@ -38333,7 +38341,11 @@ static BOOL setup_game_hooks() {
             g_realPhysicalMemoryBytes / (1024ULL * 1024ULL), (int)g_isLegacyLowRamDevice);
 
     // === WATCHDOG CHỐNG TREO CỨNG MAIN THREAD / METAL GPU (IN-PROCESS) ===
-    // Chạy trên GCD background queue độc lập: nếu Unity Update() đứng hình > 40s sau khi đã vào game -> tự _exit(1) để rol_watchdog mở lại ngay!
+    // Chạy trên GCD background queue độc lập:
+    // 1) Kiểm tra Unity Update() (g_unityLastFrameMono)
+    // 2) Ping UIKit main_queue mỗi nhịp (s_mainThreadLastPongMono) — nếu treo UIKit/MainThread > 45s -> tự _exit(1) để Watchdog mở lại ngay!
+    static volatile double s_mainThreadLastPongMono = 0;
+    static volatile double s_mainThreadPingDispatchedAt = 0;
     dispatch_source_t freezeWatchSrc = dispatch_source_create(
         DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
         dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0)
@@ -38343,13 +38355,27 @@ static BOOL setup_game_hooks() {
             dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC)),
             (uint64_t)(10 * NSEC_PER_SEC), (uint64_t)(2 * NSEC_PER_SEC));
         dispatch_source_set_event_handler(freezeWatchSrc, ^{
-            if (!s_inGameWorldActive) return;
+            if (!s_inGameWorldActive) {
+                s_mainThreadLastPongMono = 0;
+                s_mainThreadPingDispatchedAt = 0;
+                return;
+            }
+            double nowMono = CACurrentMediaTime();
+            if (s_mainThreadPingDispatchedAt <= 0.0) {
+                s_mainThreadPingDispatchedAt = nowMono;
+                s_mainThreadLastPongMono = nowMono;
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                s_mainThreadLastPongMono = CACurrentMediaTime();
+            });
+
             uint64_t ticks = g_unityFrameHeartbeatCounter;
             double lastMono = g_unityLastFrameMono;
             if (ticks < 120 || lastMono <= 0.0) return;
-            double stalledSec = CACurrentMediaTime() - lastMono;
-            if (stalledSec >= 40.0) {
-                ROL_Log(@"[ROLAuto FreezeWatch] 🚨 PHÁT HIỆN TREO CỨNG MAIN/METAL THREAD %.1fs (ticks=%llu) -> Thoát sạch để Watchdog khởi động lại!", stalledSec, ticks);
+            double stalledSec = nowMono - lastMono;
+            double uiStalledSec = (s_mainThreadLastPongMono > 0.0) ? (nowMono - s_mainThreadLastPongMono) : 0.0;
+            if (stalledSec >= 40.0 || uiStalledSec >= 45.0) {
+                ROL_Log(@"[ROLAuto FreezeWatch] 🚨 PHÁT HIỆN TREO CỨNG THREAD (unity=%.1fs, ui=%.1fs, ticks=%llu) -> Thoát sạch để Watchdog khởi động lại!", stalledSec, uiStalledSec, ticks);
                 _exit(1);
             }
         });
