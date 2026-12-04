@@ -258,6 +258,7 @@ static int s_deviasRouteVariant = 0; // 0=Vòng quanh, 1=Đan chéo chữ X/sao,
 static NSTimeInterval s_deviasSubZoneNextRotateAt = 0;
 static NSTimeInterval s_deviasSubZoneVisitedAt[16] = {};
 static NSTimeInterval s_deviasSubZoneCrowdedUntil[16] = {};
+static NSTimeInterval s_deviasSubZoneLowMonUntil[16] = {};
 static int s_deviasCrowdStreak = 0;
 static NSTimeInterval s_lastDeviasCrowdHitAt = 0;
 static NSTimeInterval s_deviasSubZoneEnteredAt = 0; // Thời điểm vào phân khu hiện tại (chống đổi phân khu liên tục)
@@ -6015,6 +6016,26 @@ static int getGateForMoveIndex(int moveIndex) {
     }
 }
 
+static volatile bool s_isBotExecutingWarp = false;
+static volatile NSTimeInterval s_manualWarpOverrideUntil = 0;
+static volatile int s_manualWarpTargetMoveIdx = -1;
+static volatile NSTimeInterval s_manualMapHoldUntil = 0;
+static int s_manualMapHoldMapIdx = -1;
+static volatile BOOL g_remoteCmdWarp = NO;
+
+static void rolMarkManualWarpInitiated(int moveIndex) {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    s_manualWarpTargetMoveIdx = moveIndex;
+    s_manualWarpOverrideUntil = now + 25.0;
+    s_manualMapHoldUntil = now + 3600.0;
+    s_lastUserManualInteractionTime = now;
+    s_warpBackoffUntil = 0;
+    g_remoteCmdWarp = NO;
+    s_manualGotoActive = NO;
+    s_farmingZenForWarp = false;
+    ROL_Log(@"[ROLAuto ManualWarp] ✋ Người chơi tự bấm Warp (moveIndex=%d) -> Mở khóa di chuyển & giữ map thử nghiệm 60 phút!", moveIndex);
+}
+
 static void executeWarp(void *bootstrap, int moveIndex) {
     if (!bootstrap) return;
     NSTimeInterval nowWarp = [NSDate timeIntervalSinceReferenceDate];
@@ -6109,7 +6130,8 @@ static void executeWarp(void *bootstrap, int moveIndex) {
         *(bool *)((uintptr_t)bootstrap + g_offset_mapListOpen) = true;
     }
     
-    // Gọi phương thức chính thức của Game Engine (tránh gọi đồng thời 2 lần gây xung đột gói tin mạng)
+    // Gọi phương thức chính thức của Game Engine (đánh dấu bot đang chủ động warp để phân biệt với warp thủ công của người chơi)
+    s_isBotExecutingWarp = true;
     @try {
         if (orig_GameBootstrap_SendWarpRequest) {
             orig_GameBootstrap_SendWarpRequest(bootstrap, moveIndex);
@@ -6123,6 +6145,11 @@ static void executeWarp(void *bootstrap, int moveIndex) {
         }
     } @catch (id ex) {
         ROL_Log(@"[ROLAuto Warp] Exception executing warp: %@", ex);
+    } @finally {
+        s_isBotExecutingWarp = false;
+        if (g_offset_mapListOpen > 0) {
+            *(bool *)((uintptr_t)bootstrap + g_offset_mapListOpen) = false;
+        }
     }
 }
 static void (*GameBootstrap_TickPkAuto)(void *self) = NULL;
@@ -7059,7 +7086,6 @@ static int s_tradeDstFlag = 1; // Mặc định 1 (chuẩn ROL Trade), tự đ�
 // Remote Command Dispatch Flags (Unity Main Thread Queue)
 static volatile BOOL g_remoteCmdRepair = NO;
 static volatile BOOL g_remoteCmdStop = NO;
-static volatile BOOL g_remoteCmdWarp = NO;
 static volatile int g_remoteCmdWarpMapId = 0;
 static volatile BOOL g_remoteCmdDepositZen = NO;
 static volatile uint32_t g_remoteCmdDepositAmount = 0;
@@ -7861,7 +7887,9 @@ static void hook_MuLoginClient_SendWarp(void *client, int moveIndex, void *metho
     static int s_lastWarpIdx = -999;
     static NSTimeInterval s_lastWarpAt = 0;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (!isUserManuallyInteracting() && moveIndex == s_lastWarpIdx && (now - s_lastWarpAt) < 2.0) {
+    if (!s_isBotExecutingWarp) {
+        rolMarkManualWarpInitiated(moveIndex);
+    } else if (!isUserManuallyInteracting() && moveIndex == s_lastWarpIdx && (now - s_lastWarpAt) < 2.0) {
         __sync_fetch_and_add(&s_blockedWarpCount, 1);
         ROL_Log(@"[ROLPacketGuard] ⛔ Chặn lặp SendWarp(moveIndex=%d, dt=%.2fs)", moveIndex, now - s_lastWarpAt);
         return;
@@ -9531,9 +9559,32 @@ static inline bool isJewelItemType(int cat, int sub) {
 
 static int getRemainingHpCount(void *self);
 
+static inline bool isClassWantedLootItem(int cat, int sub, bool hasSkill, ROLSettings *cfg) {
+    if (!cfg) return false;
+    if (isHeroElfClass(cfg)) {
+        // Elf: Bluewing Crossbow + Skill (cat=4, sub=13) & Orb of Penetration (cat=12, sub=17)
+        if (cat == 4 && sub == 13 && hasSkill) return true;
+        if (cat == 12 && sub == 17) return true;
+    } else if (isHeroDarkKnightClass(cfg)) {
+        // DK: Lighting Sword + Skill (cat=0, sub=14) & các Orb riêng của DK:
+        // Twisting Slash (7), Rageful Blow (12), Impale (13), Greater Fortitude / Swell Life (14), Death Stab (19)
+        if (cat == 0 && sub == 14 && hasSkill) return true;
+        if (cat == 12 && (sub == 7 || sub == 12 || sub == 13 || sub == 14 || sub == 19)) return true;
+    }
+    return false;
+}
+
 static bool isKeepableCleanJunkItem(int16_t t, void *byteObj, ROLSettings *cfg, bool forceClean) {
     int cat = t / 512;
     int sub = t % 512;
+    bool invHasSkill = false;
+    if (byteObj && (uintptr_t)byteObj > 0x100000000) {
+        uint8_t *rawPre = (uint8_t *)((uintptr_t)byteObj + 0x20);
+        invHasSkill = ((rawPre[1] & 0x80) != 0);
+    }
+    if (isClassWantedLootItem(cat, sub, invHasSkill, cfg)) {
+        return true; // Luôn giữ đồ nhiệm vụ/skill đặc thù theo hệ (Bluewing+Skill, Orb Pen, Lighting+Skill, Orb DK)
+    }
     if (cat == 14) {
         // Giữ Ngọc (Bless/Soul/Life/Creation/Harmony/Guardian), Box of Kundun
         if (sub == 13 || sub == 14 || sub == 16 || sub == 22 || sub == 31 || sub == 41 || sub == 42 || sub == 43 || sub == 44 || sub == 11 || sub == 12) return true;
@@ -9979,6 +10030,16 @@ static bool shouldLootItem(void *item) {
     // 0.A VẬT PHẨM ĐẶC BIỆT CHỨA "REALM" HOẶC "STAR" -> TẤT CẢ NHÂN VẬT ĐỀU NHẶT!
     // ==============================================================================
     if (isRealmOrStarItemName(dispName, type)) {
+        return true;
+    }
+
+    // ==============================================================================
+    // 0.B VẬT PHẨM ĐẶC THÙ THEO CLASS (ELF: Bluewing Crossbow + Skill, Orb Penetration;
+    //                                     DK: Lighting Sword + Skill, các loại Orb của DK)
+    // ==============================================================================
+    uint8_t lvlByteDrop = *(uint8_t *)((uintptr_t)item + 0x12);
+    bool dropHasSkill = (MuItem_GetHasSkillOption ? MuItem_GetHasSkillOption(item) : ((lvlByteDrop & 0x80) != 0));
+    if (isClassWantedLootItem(cat, sub, dropHasSkill, cfg)) {
         return true;
     }
     
@@ -15649,6 +15710,8 @@ static void *telemetry_server_worker(void *arg) {
                     msg = [NSString stringWithFormat:@"Đã gán Chủ Party thành: %@", cfg.partyLeaderName];
                 }
             } else if ([action isEqualToString:@"toggle_auto_level_progression"]) {
+                s_manualMapHoldUntil = 0;
+                s_manualMapHoldMapIdx = -1;
                 if (params[@"enabled"] != nil) {
                     cfg.autoLevelProgression = [params[@"enabled"] boolValue];
                 } else {
@@ -15657,6 +15720,8 @@ static void *telemetry_server_worker(void *arg) {
                 [cfg save];
                 msg = [NSString stringWithFormat:@"Đã %@ chức năng Tự động thăng tiến bãi quái theo Level", cfg.autoLevelProgression ? @"BẬT" : @"TẮT"];
             } else if ([action isEqualToString:@"apply_patrol_preset"]) {
+                s_manualMapHoldUntil = 0;
+                s_manualMapHoldMapIdx = -1;
                 int pIdx = params[@"preset_index"] ? [params[@"preset_index"] intValue] : 0;
                 applyLevelPatrolPreset(cfg, pIdx);
                 msg = [NSString stringWithFormat:@"Đã chuyển sang bãi tuần tra: %s",
@@ -21176,6 +21241,7 @@ static int pickNextDeviasSubZone(ROLSettings *cfg, bool isDk, bool forceChange, 
         s_deviasZonesServerIdx = curSv;
         memset(s_deviasSubZoneVisitedAt, 0, sizeof(s_deviasSubZoneVisitedAt));
         memset(s_deviasSubZoneCrowdedUntil, 0, sizeof(s_deviasSubZoneCrowdedUntil));
+        memset(s_deviasSubZoneLowMonUntil, 0, sizeof(s_deviasSubZoneLowMonUntil));
         s_deviasCrowdStreak = 0;
         s_deviasEmptyStationStreak = 0;
     } else if (!forceChange) {
@@ -21225,18 +21291,24 @@ static int pickNextDeviasSubZone(ROLSettings *cfg, bool isDk, bool forceChange, 
         if (now < s_deviasSubZoneCrowdedUntil[z]) {
             sc -= 2500.0 + (s_deviasSubZoneCrowdedUntil[z] - now) * 0.5;
         }
+        if (now < s_deviasSubZoneLowMonUntil[z]) {
+            sc -= 1400.0 + (s_deviasSubZoneLowMonUntil[z] - now) * 0.4;
+        }
         if (!freshInit && curZoneCenter.x > 0) {
             float dFromCur = hypotf((float)(zCen.x - curZoneCenter.x), (float)(zCen.y - curZoneCenter.y));
             sc += (double)MIN(dFromCur * 12.0f, 900.0f);
         }
+        // Ưu tiên cực mạnh các bãi có mật độ quái đông đã quan sát (tối đa +900 điểm)
+        double denseBonus = 0.0;
         for (int h = 0; h < s_learnedHotspotCount; h++) {
-            if (s_learnedHotspots[h].mapId == 2 && s_learnedHotspots[h].densityScore >= 4.0f &&
+            if (s_learnedHotspots[h].mapId == 2 && s_learnedHotspots[h].densityScore >= 2.5f &&
                 now >= s_learnedHotspots[h].crowdedUntil &&
-                hypotf((float)(s_learnedHotspots[h].coord.x - zCen.x), (float)(s_learnedHotspots[h].coord.y - zCen.y)) <= 16.0f) {
-                sc += 260.0;
-                break;
+                hypotf((float)(s_learnedHotspots[h].coord.x - zCen.x), (float)(s_learnedHotspots[h].coord.y - zCen.y)) <= 18.0f) {
+                denseBonus += (double)MIN(s_learnedHotspots[h].densityScore, 8.0f) * 115.0;
+                if (denseBonus >= 900.0) { denseBonus = 900.0; break; }
             }
         }
+        sc += denseBonus;
         if (freshInit) {
             uint32_t svMix = (uint32_t)MAX(0, curSv) * 7u;
             sc += (double)(((seed + svMix + (uint32_t)z * 13u) % 17u) * 28u);
@@ -21278,7 +21350,11 @@ static bool rotateDeviasSubZoneIfNeeded(ROLSettings *cfg, bool forceFromCrowd, N
     if (s_activeDeviasSubZoneIdx >= 0 && s_activeDeviasSubZoneIdx < 16) {
         s_deviasSubZoneVisitedAt[s_activeDeviasSubZoneIdx] = now;
         if (forceFromCrowd) {
-            s_deviasSubZoneCrowdedUntil[s_activeDeviasSubZoneIdx] = now + 900.0; // Né vùng đông người 15 phút
+            if (reasonTag && [reasonTag containsString:@"ít quái"]) {
+                s_deviasSubZoneLowMonUntil[s_activeDeviasSubZoneIdx] = now + 480.0; // Tránh bãi thưa quái 8 phút
+            } else {
+                s_deviasSubZoneCrowdedUntil[s_activeDeviasSubZoneIdx] = now + 900.0; // Né vùng đông người 15 phút
+            }
         }
     }
     if (forceFromCrowd && s_activeDeviasSubZoneIdx >= 0 && s_cachedNearbyCompetitors < 2) {
@@ -21303,20 +21379,42 @@ static bool rotateDeviasSubZoneIfNeeded(ROLSettings *cfg, bool forceFromCrowd, N
     const ROLDeviasSubZone *zone = isDk ? &g_dkDevias3Zones[newZ] : &g_elfDevias4Zones[newZ];
     NSString *mapName = isDk ? @"Devias 3" : @"Devias 4";
     appendDeviasZoneWaypointsWithStyle(cfg, zone, s_deviasRouteVariant);
-    cfg.targetSpot = zone->points[0];
+    // Chọn trạm vào gần vị trí hiện tại nhất để chạy bộ mượt từ bãi cũ sang bãi mới (KHÔNG warp về cổng!)
+    int entryWpIdx = 0;
+    float bestEntryDist = 99999.0f;
+    int wpCnt = (int)cfg.customPatrolWaypoints.count;
+    for (int w = 0; w < wpCnt; w++) {
+        TileCoord wpC;
+        [cfg.customPatrolWaypoints[w] getValue:&wpC];
+        float dw = hypotf((float)(cfg.currentCoord.x - wpC.x), (float)(cfg.currentCoord.y - wpC.y));
+        if (dw < bestEntryDist) {
+            bestEntryDist = dw;
+            entryWpIdx = w;
+        }
+    }
+    TileCoord entrySpot = zone->points[0];
+    if (wpCnt > 0) [cfg.customPatrolWaypoints[entryWpIdx] getValue:&entrySpot];
+    cfg.targetSpot = entrySpot;
     cfg.targetMapName = mapName;
     cfg.recentMarkedMap = mapName;
     cfg.recentMarkedSpot = cfg.targetSpot;
     cfg.selectedLevelPreset = isDk ? 2 : 3;
-    s_patrolStationIdx = (int)arc4random_uniform((uint32_t)MAX(1, zone->pointCount));
+    s_patrolStationIdx = (wpCnt > 0) ? entryWpIdx : 0;
     s_humanActiveTarget = { -1, -1 };
     s_humanStationArriveTime = 0;
     s_humanProgressTime = now;
+    // Chuyển sang NavigatingToSpot để chạy bộ từ bãi cũ sang bãi mới, trên đường gặp quái thì đánh!
+    if (bestEntryDist > 16.0f && g_botState == ROLBotStateFarming) {
+        g_corridorStepIdx = -1;
+        g_botState = ROLBotStateNavigatingToSpot;
+        s_farmingStartTime = now;
+        s_lastWatchdogCheck = now;
+    }
     [cfg save];
 
-    ROL_Log(@"[ROLAuto DeviasZone] 🧭 %@ '%@' chuyển sang Phân Khu [%d/16: %s] (cung đường #%d, %d trạm tại %@, lý do: %@)!",
-            isDk ? @"DK" : @"Elf", cfg.characterName ?: @"?", newZ + 1, zone->name, s_deviasRouteVariant, zone->pointCount, mapName, reasonTag ?: @"xoay vùng");
-    recordRolFarmEvent([NSString stringWithFormat:@"🧭 Đổi sang phân khu %s (#%d, %@)", zone->name, s_deviasRouteVariant, reasonTag ?: @"xoay bãi"]);
+    ROL_Log(@"[ROLAuto DeviasZone] 🧭 %@ '%@' chạy bộ sang Phân Khu [%d/16: %s] (cung đường #%d, %d trạm tại %@, cách %.1f ô, lý do: %@)!",
+            isDk ? @"DK" : @"Elf", cfg.characterName ?: @"?", newZ + 1, zone->name, s_deviasRouteVariant, zone->pointCount, mapName, bestEntryDist, reasonTag ?: @"xoay vùng");
+    recordRolFarmEvent([NSString stringWithFormat:@"🏃 Chạy sang phân khu %s (#%d, %@)", zone->name, s_deviasRouteVariant, reasonTag ?: @"xoay bãi"]);
     return true;
 }
 
@@ -21537,7 +21635,8 @@ static void applyLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
     int curMapIdx = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : (cfg.currentMapName ? getMapIndexFromName(cfg.currentMapName) : -1);
     int curMove = g_bootstrapInstance ? getCurrentMoveIndex(g_bootstrapInstance) : -1;
     int targetMoveIdx = getMoveIndexForWarp(cfg.targetMapName, targetMapIdx, cfg.targetSpot);
-    if (!isInShopOrVaultFlow && targetMoveIdx > 0 && (targetMapIdx != curMapIdx || (curMove > 0 && curMove != targetMoveIdx))) {
+    // Chỉ warp khi khác bản đồ vật lý (hoặc đổi tầng Lost Tower). Nếu đã ở cùng map (vd Devias): luôn chạy bộ đổi bãi, KHÔNG warp về cổng!
+    if (!isInShopOrVaultFlow && targetMoveIdx > 0 && (targetMapIdx != curMapIdx || (targetMapIdx == 4 && curMove > 0 && curMove != targetMoveIdx))) {
         g_remoteCmdWarpMapId = targetMoveIdx;
         g_remoteCmdWarp = YES;
     }
@@ -23588,6 +23687,8 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
 
 
 - (void)levelPresetChanged:(UISegmentedControl *)seg {
+    s_manualMapHoldUntil = 0;
+    s_manualMapHoldMapIdx = -1;
     ROLSettings *cfg = [ROLSettings shared];
     int idx = (int)seg.selectedSegmentIndex;
     applyLevelPatrolPreset(cfg, idx);
@@ -23610,6 +23711,8 @@ static void performShowServerSelection(UIViewController *topVC, UIView *sourceVi
         NSString *title = [NSString stringWithUTF8String:g_levelPatrolPresets[i].label];
         int presetIdx = i;
         [alert addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+            s_manualMapHoldUntil = 0;
+            s_manualMapHoldMapIdx = -1;
             applyLevelPatrolPreset(cfg, presetIdx);
             if (self->_btnSelectLevelPreset) {
                 NSString *pTitle = [NSString stringWithFormat:@"📍 Bãi: %s", g_levelPatrolPresets[presetIdx].shortLabel];
@@ -26117,6 +26220,73 @@ static void handleAutoRecordOnWarp(int mapNumber, int tileX, int tileY) {
     }
 }
 
+static void rolApplyManualWarpDestinationIfNeeded(void *self, int mapNumber, int tileX, int tileY) {
+    NSTimeInterval nowW = [NSDate timeIntervalSinceReferenceDate];
+    if (s_isBotExecutingWarp) return;
+    if (nowW > s_manualWarpOverrideUntil && !isUserManuallyInteracting()) return;
+
+    static int s_lastAppliedM = -99;
+    static int s_lastAppliedX = -1, s_lastAppliedY = -1;
+    static NSTimeInterval s_lastAppliedAt = 0;
+    if (mapNumber == s_lastAppliedM && tileX == s_lastAppliedX && tileY == s_lastAppliedY && (nowW - s_lastAppliedAt) < 1.5) {
+        return;
+    }
+    s_lastAppliedM = mapNumber;
+    s_lastAppliedX = tileX;
+    s_lastAppliedY = tileY;
+    s_lastAppliedAt = nowW;
+
+    ROLSettings *cfg = [ROLSettings shared];
+    if (!cfg) return;
+    NSString *detMap = getDetailedMapName(mapNumber, tileX, tileY);
+    TileCoord landSpot = (tileX > 0 && tileY > 0) ? (TileCoord){ tileX, tileY } : cfg.currentCoord;
+
+    s_manualMapHoldUntil = nowW + 3600.0;
+    s_manualMapHoldMapIdx = mapNumber;
+    s_manualWarpOverrideUntil = 0;
+    g_remoteCmdWarp = NO;
+    s_manualGotoActive = NO;
+    s_farmingZenForWarp = false;
+
+    cfg.currentMapName = detMap;
+    cfg.targetMapName = detMap;
+    cfg.recentMarkedMap = detMap;
+    cfg.targetSpot = landSpot;
+    cfg.recentMarkedSpot = landSpot;
+
+    if (cfg.combatMode == 2) {
+        int matchedPreset = -1;
+        for (int i = 0; i < g_levelPatrolPresetCount; i++) {
+            NSString *pm = [NSString stringWithUTF8String:g_levelPatrolPresets[i].mapName];
+            if ([pm isEqualToString:detMap]) {
+                matchedPreset = i;
+                break;
+            }
+        }
+        if (matchedPreset >= 0) {
+            populateLevelPatrolPreset(cfg, matchedPreset);
+        } else {
+            cfg.selectedLevelPreset = -1;
+            [cfg.customPatrolWaypoints removeAllObjects];
+            if (landSpot.x > 0 && landSpot.y > 0) {
+                [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&landSpot objCType:@encode(TileCoord)]];
+            }
+        }
+    }
+    [cfg save];
+
+    g_corridorStepIdx = -1;
+    s_humanActiveTarget = (TileCoord){ -1, -1 };
+    s_farmingStartTime = nowW;
+    s_lastWatchdogCheck = nowW;
+    if (cfg.isBotRunning && g_botState != ROLBotStateIdle) {
+        g_botState = ROLBotStateNavigatingToSpot;
+    }
+    ROL_Log(@"[ROLAuto ManualWarp] 🗺️ Warp thủ công tới [%@] (%d, %d) -> Giữ bãi mới 60 phút để thử nghiệm (preset=%ld)!",
+            detMap, landSpot.x, landSpot.y, (long)cfg.selectedLevelPreset);
+    recordRolFarmEvent([NSString stringWithFormat:@"✋ Tự warp sang %@ (%d,%d)", detMap, landSpot.x, landSpot.y]);
+}
+
 static void hook_GameBootstrap_DoWarpLoad(void *self, int mapNumber, int tileX, int tileY, const void *method) {
     ROL_Log(@"[ROLAuto] >>> GameBootstrap.DoWarpLoad CALLED: mapNumber=%d, tile=(%d, %d) <<<", mapNumber, tileX, tileY);
     s_currentMapNumber = mapNumber;
@@ -26127,6 +26297,7 @@ static void hook_GameBootstrap_DoWarpLoad(void *self, int mapNumber, int tileX, 
     if (orig_GameBootstrap_DoWarpLoad) {
         orig_GameBootstrap_DoWarpLoad(self, mapNumber, tileX, tileY, method);
     }
+    rolApplyManualWarpDestinationIfNeeded(self, mapNumber, tileX, tileY);
     // Dọn rác nhẹ sau khi đổi map (rate-limit 120s) giúp RAM luôn ổn định lâu dài & tránh tràn RAM khi warp Noria giao dịch
     static NSTimeInterval s_lastWarpGcAt = 0;
     if (nowW - s_lastWarpGcAt >= 120.0) {
@@ -26145,24 +26316,28 @@ static void* hook_GameBootstrap_WarpLoad(void *self, int mapNumber, int tileX, i
     s_lastWarpTime = [NSDate timeIntervalSinceReferenceDate];
     SafeAStar::checkAndInvalidateCache(mapNumber);
     handleAutoRecordOnWarp(mapNumber, tileX, tileY);
+    void *ret = NULL;
     if (orig_GameBootstrap_WarpLoad) {
-        return orig_GameBootstrap_WarpLoad(self, mapNumber, tileX, tileY, method);
+        ret = orig_GameBootstrap_WarpLoad(self, mapNumber, tileX, tileY, method);
     }
-    return NULL;
+    rolApplyManualWarpDestinationIfNeeded(self, mapNumber, tileX, tileY);
+    return ret;
 }
 
 static void hook_GameBootstrap_SendWarpRequest(void *self, int moveIndex) {
     static int s_lastBootWarpIdx = -999;
     static NSTimeInterval s_lastBootWarpAt = 0;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (!isUserManuallyInteracting() && moveIndex == s_lastBootWarpIdx && (now - s_lastBootWarpAt) < 2.0) {
+    if (!s_isBotExecutingWarp) {
+        rolMarkManualWarpInitiated(moveIndex);
+    } else if (!isUserManuallyInteracting() && moveIndex == s_lastBootWarpIdx && (now - s_lastBootWarpAt) < 2.0) {
         __sync_fetch_and_add(&s_blockedWarpCount, 1);
         ROL_Log(@"[ROLPacketGuard] ⛔ Chặn lặp GameBootstrap.SendWarpRequest(moveIndex=%d, dt=%.2fs)", moveIndex, now - s_lastBootWarpAt);
         return;
     }
     s_lastBootWarpIdx = moveIndex;
     s_lastBootWarpAt = now;
-    ROL_Log(@"[ROLAuto] >>> GameBootstrap.SendWarpRequest INTERCEPTED: moveIndex=%d <<<", moveIndex);
+    ROL_Log(@"[ROLAuto] >>> GameBootstrap.SendWarpRequest INTERCEPTED: moveIndex=%d (manual=%d) <<<", moveIndex, s_isBotExecutingWarp ? 0 : 1);
     if (orig_GameBootstrap_SendWarpRequest) {
         orig_GameBootstrap_SendWarpRequest(self, moveIndex);
     }
@@ -29722,7 +29897,8 @@ static void hook_GameBootstrap_Update(void *self) {
                                        g_botState == ROLBotStateGoingToGearShop || g_botState == ROLBotStateBuyingGear ||
                                        g_botState == ROLBotStateGoingToVault || g_botState == ROLBotStateStashingVault ||
                                        g_botState == ROLBotStateDoingPostQuestTrade);
-        if (!s_farmingZenForWarp && !busyWithNpcOrVaultProg && g_botState != ROLBotStateDoingQuest150 && cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) && (cfg.combatMode == 2 || cfg.farmerModeEnabled || (cfg.heroLevel > 0 && cfg.heroLevel <= 149)) && cfg.autoLevelProgression && cfg.isBotRunning && cfg.heroLevel > 0) {
+        bool manualMapHoldActive = (s_manualMapHoldUntil > 0 && now < s_manualMapHoldUntil);
+        if (!manualMapHoldActive && !s_farmingZenForWarp && !busyWithNpcOrVaultProg && g_botState != ROLBotStateDoingQuest150 && cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) && (cfg.combatMode == 2 || cfg.farmerModeEnabled || (cfg.heroLevel > 0 && cfg.heroLevel <= 149)) && cfg.autoLevelProgression && cfg.isBotRunning && cfg.heroLevel > 0) {
             static int s_lastProgressionPreset = -1;
             static int s_lastAppliedStarterTier = -1;
             int targetPreset = -1;
@@ -30685,7 +30861,27 @@ static void hook_GameBootstrap_Update(void *self) {
             releaseVirtualJoystick(self);
         } else {
             // Không có quái xung quanh: Cập nhật trạm gần nhất để tiếp tục hành trình mượt mà từ vị trí hiện tại
-            bool inTown = isInsideTownSafezone(getCurrentMapIndex(self), cfg.currentCoord);
+            int curMManual = getCurrentMapIndex(self);
+            bool inTown = isInsideTownSafezone(curMManual, cfg.currentCoord);
+            if (!inTown && s_manualMapHoldUntil > 0 && now < s_manualMapHoldUntil) {
+                float movedFromSpot = hypotf((float)(cfg.currentCoord.x - cfg.targetSpot.x), (float)(cfg.currentCoord.y - cfg.targetSpot.y));
+                if (movedFromSpot > 12.0f) {
+                    NSString *manualDetMap = getDetailedMapName(curMManual, cfg.currentCoord.x, cfg.currentCoord.y);
+                    cfg.targetSpot = cfg.currentCoord;
+                    cfg.targetMapName = manualDetMap;
+                    cfg.recentMarkedMap = manualDetMap;
+                    cfg.recentMarkedSpot = cfg.currentCoord;
+                    if (cfg.combatMode == 2) {
+                        cfg.selectedLevelPreset = -1;
+                        [cfg.customPatrolWaypoints removeAllObjects];
+                        TileCoord curC = cfg.currentCoord;
+                        [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&curC objCType:@encode(TileCoord)]];
+                        s_patrolStationIdx = 0;
+                    }
+                    [cfg save];
+                    ROL_Log(@"[ROLAuto ManualWarp] 📍 Lưu bãi thử nghiệm mới theo thao tác tay: [%@] (%d, %d)", manualDetMap, cfg.currentCoord.x, cfg.currentCoord.y);
+                }
+            }
             if (cfg.combatMode == 2 && cfg.customPatrolWaypoints.count > 0 && !inTown) {
                 float bestD = 9999.0f;
                 int bestIdx = 0;
@@ -31632,7 +31828,6 @@ run_main_fsm:
                 }
             }
             int curMapIdx = getCurrentMapIndex(self);
-            int curMoveIdx = getCurrentMoveIndex(self);
             TileCoord effectiveSpot = cfg.targetSpot;
             if (!s_manualGotoActive && cfg.combatMode == 2 && cfg.customPatrolWaypoints.count > 0) {
                 // Điểm bắt đầu của bãi tuần tra đa điểm LUÔN LUÔN là Trạm 0 (Cửa ngõ / Điểm đón đầu)!
@@ -31669,15 +31864,16 @@ run_main_fsm:
                 distToSpot = minDistWp;
             }
             
-            // 1. Chỉ warp sang map bãi train nếu:
+            // 1. Chỉ warp sang map bãi train khi:
             // a) Đang ở physical map hoàn toàn khác (!samePhysicalMap), HOẶC
-            // b) Cách bãi rất xa (> 45 ô) VÀ khác moveIndex (ví dụ chuyển sector Devias 3 sang Devias 4), HOẶC
+            // b) Đổi tầng khác nhau trong mê cung Lost Tower (diffLostTowerFloor), HOẶC
             // c) Đang ở ngoài đồng mà đích đến lại là trong làng (!inTownSafe && targetInTown)
+            // TUYỆT ĐỐI KHÔNG warp khi đã ở cùng map vật lý (vd Devias 1/2/3/4): luôn chạy bộ từ bãi này sang bãi kia và đánh quái trên đường!
             static int s_warpToTargetTries = 0;
             bool targetInTown = isInsideTownSafezone(targetMapIdx, effectiveSpot);
             bool diffLostTowerFloor = (samePhysicalMap && curMapIdx == 4 && targetMoveIdx > 0 &&
                 ![getDetailedMapName(4, cfg.currentCoord.x, cfg.currentCoord.y) isEqualToString:getDetailedMapName(4, effectiveSpot.x, effectiveSpot.y)]);
-            bool shouldWarpToSpot = (!samePhysicalMap) || diffLostTowerFloor || (distToSpot > 45 && curMoveIdx != targetMoveIdx) || (!inTownSafe && targetInTown);
+            bool shouldWarpToSpot = (!samePhysicalMap) || diffLostTowerFloor || (!inTownSafe && targetInTown);
             
             if (shouldWarpToSpot) {
                 void *loginNav = getLoginClient(self);
@@ -31780,9 +31976,9 @@ run_main_fsm:
                 targetInTown = isInsideTownSafezone(targetMapIdx, effectiveSpot);
             }
 
-            // 3. TUYẾN ĐƯỜNG HÀNH LANG TỐI ƯU TOÀN DIỆN MỌI MAP (Universal Dense Corridor & Shortest-Path Engine)
-            // Khi đang ở NGOÀI safezone Lorencia/Noria hướng tới điểm ngoài thành: không nạp hành lang thoát cổng (vì mốc đầu nằm trong tâm làng!)
-            bool skipTownExitCorridor = ((curMapIdx == 0 || curMapIdx == 3) && !inTownSafe && !targetInTown);
+            // 3. TUYỆT ĐỐI KHÔNG NẠP HÀNH LANG XUẤT CỔNG KHI ĐÃ Ở NGOÀI SAFEZONE HƯỚNG TỚI BÃI NGOÀI ĐỒNG!
+            // Các hành lang mẫu luôn bắt đầu từ cổng làng/điểm warp -> sẽ kéo nhân vật chạy ngược về cổng nếu dùng khi đang ở ngoài bãi!
+            bool skipTownExitCorridor = ((curMapIdx != 4) && !inTownSafe && !targetInTown);
             CorridorRoute rawRoute = skipTownExitCorridor ? (CorridorRoute){ NULL, 0 } : getCorridorForSpot(effectiveSpot, targetMapIdx);
             
             // Tự động phân đoạn dày (Densification): đảm bảo các điểm di chuyển luôn gần nhau (khoảng cách <= 4.0 ô)
@@ -32047,10 +32243,8 @@ run_main_fsm:
                 s_navCoordChangeTime = now;
             }
             
-            // CHỐNG KẸT ĐỨNG IM NGOÀI LÀNG KHI ĐIỀU KHIỂN TAY HOẶC DI CHUYỂN:
-            // Nếu đứng bất động 1 chỗ ngoài làng quá 1.8s mà xung quanh có quái vật trong tầm ngắm:
-            // Chuyển ngay sang Farming tiêu diệt quái, TUYỆT ĐỐI KHÔNG ĐỨNG IM BỊ KẸT!
-            if (!inTownSafe && s_navCoordChangeTime > 0 && (now - s_navCoordChangeTime > 1.8)) {
+            // CHỐNG KẸT ĐỨNG IM KHI GẦN ĐÍCH (dist <= 22 ô): nếu đã tiệm cận bãi và có quái vật chặn bước > 1.8s -> chuyển ngay sang Farming
+            if (!inTownSafe && distToFinalDest <= 22.0f && s_navCoordChangeTime > 0 && (now - s_navCoordChangeTime > 1.8)) {
                 int stuckMonKey = -1;
                 TileCoord stuckMonCoord = {0, 0};
                 int stuckMonCount = scanMonstersNearHero(self, cfg.currentCoord, 8.5f, &stuckMonKey, &stuckMonCoord);
@@ -32109,7 +32303,10 @@ run_main_fsm:
             // GẶP QUÁI TRÊN ĐƯỜNG LÀ ĐÁNH (DÀNH CHO FARMER) + TỰ VỆ KHI BỊ TẤN CÔNG
             // ==============================================================================
             static bool s_wasInNavDefenseCombat = false;
+            static int s_navDefenseMonKey = -1;
             static NSTimeInterval s_navDefenseStartTime = 0;
+            static NSTimeInterval s_navDefenseChainStart = 0;
+            static NSTimeInterval s_navDefenseChainCooldownUntil = 0;
             static NSTimeInterval s_lastNavDefenseMonsterTime = 0;
             static NSTimeInterval s_lastNavDefenseEngageTime = 0;
             
@@ -32126,13 +32323,14 @@ run_main_fsm:
                 } @catch (id ex) {}
                 
                 bool heroNavUnderAtk = isHeroActivelyTakingDamage();
-                // Farmer trên đường di chuyển (trừ lúc gõ /goto thủ công): chủ động quét quái gặp trên đường đi để đánh!
+                bool chainStridePause = (!heroNavUnderAtk && distToFinalDest > 20.0f && now < s_navDefenseChainCooldownUntil);
+                // Farmer chạy từ bãi này sang bãi kia: chủ động quét rộng quái trên đường để vừa đi vừa đánh!
                 float navScanRadius = 0.0f;
                 if (heroNavUnderAtk || attackersNear > 0) {
-                    navScanRadius = isHeroUsingBow(self) ? 8.5f : 5.5f;
-                } else if (cfg.isFarmer && !s_manualGotoActive) {
-                    navScanRadius = isHeroUsingBow(self) ? 7.0f : 5.0f;
-                } else if (cfg.heroLevel > 0 && cfg.heroLevel < 35) {
+                    navScanRadius = isHeroUsingBow(self) ? 8.5f : 6.0f;
+                } else if (!chainStridePause && cfg.isFarmer && !s_manualGotoActive) {
+                    navScanRadius = isHeroUsingBow(self) ? 8.0f : 6.0f;
+                } else if (!chainStridePause && cfg.heroLevel > 0 && cfg.heroLevel < 35) {
                     navScanRadius = 2.5f;
                 }
 
@@ -32157,13 +32355,32 @@ run_main_fsm:
                 bool inNavDefense = (navMonKey >= 0);
                 if (inNavDefense) {
                     s_lastNavDefenseMonsterTime = now;
+                    if (s_navDefenseMonKey != navMonKey) {
+                        s_navDefenseMonKey = navMonKey;
+                        s_navDefenseStartTime = now; // Làm mới thời gian tiêu diệt mỗi con quái gặp dọc đường!
+                    }
+                    if (!s_wasInNavDefenseCombat) {
+                        s_navDefenseChainStart = now;
+                    }
+                } else {
+                    s_navDefenseMonKey = -1;
+                    s_navDefenseChainStart = 0;
                 }
                 
-                // Bảo vệ timeout 6.5s: Nếu quái quá trâu hoặc kẹt địa hình sau 6.5s, bỏ qua 12s để đi tiếp ra bãi!
-                if (s_wasInNavDefenseCombat && (now - s_navDefenseStartTime > 6.5)) {
+                // Giới hạn 5.8s cho TỪNG con quái (chống kẹt) và 16s cho mỗi cụm quái dọc đường nếu còn xa bãi đích >20 ô (để vẫn tiến về bãi đích!)
+                if (s_wasInNavDefenseCombat && s_navDefenseStartTime > 0 && (now - s_navDefenseStartTime > 5.8)) {
                     if (navMonKey >= 0) blacklistMonsterKey(navMonKey, now + 12.0);
                     inNavDefense = false;
                     s_wasInNavDefenseCombat = false;
+                    s_navDefenseMonKey = -1;
+                    setAutoAttackTarget(self, -1, false);
+                } else if (s_wasInNavDefenseCombat && !heroNavUnderAtk && distToFinalDest > 20.0f &&
+                           s_navDefenseChainStart > 0 && (now - s_navDefenseChainStart > 16.0)) {
+                    s_navDefenseChainCooldownUntil = now + 4.5;
+                    inNavDefense = false;
+                    s_wasInNavDefenseCombat = false;
+                    s_navDefenseMonKey = -1;
+                    s_navDefenseChainStart = 0;
                     setAutoAttackTarget(self, -1, false);
                 }
                 
@@ -32922,12 +33139,12 @@ run_main_fsm:
                         }
                     } else {
                         if (getCurrentMapIndex(self) == 2 && (cfg.selectedLevelPreset == 2 || cfg.selectedLevelPreset == 3 || cfg.selectedLevelPreset == 16)) {
-                            if (s_cachedMonstersNear == 0) {
+                            if (s_cachedMonstersNear <= 1) {
                                 s_deviasEmptyStationStreak++;
-                            } else if (s_cachedMonstersNear >= 2) {
+                            } else {
                                 s_deviasEmptyStationStreak = 0;
                             }
-                            if (s_deviasEmptyStationStreak >= 3 && (s_deviasSubZoneEnteredAt <= 0 || (now - s_deviasSubZoneEnteredAt) >= 55.0)) {
+                            if (s_deviasEmptyStationStreak >= 2 && (s_deviasSubZoneEnteredAt <= 0 || (now - s_deviasSubZoneEnteredAt) >= 35.0)) {
                                 s_deviasEmptyStationStreak = 0;
                                 if (rotateDeviasSubZoneIfNeeded(cfg, true, @"bãi ít quái -> đổi bãi vắng")) {
                                     break;
@@ -33115,12 +33332,13 @@ run_main_fsm:
                     beginTempZenFarmForWarp(self, cfg, curMapIdx, goldWD, "Watchdog");
                     break;
                 }
-                if (diffPhysicalMap || (inTownSafe && distToTarget > 45 && curMoveIdx != targetMoveIdx && goldWD >= 2000)) {
+                bool diffLtFloorWd = (!diffPhysicalMap && curMapIdx == 4 && targetMoveIdx > 0 && curMoveIdx != targetMoveIdx);
+                if ((diffPhysicalMap || diffLtFloorWd) && goldWD >= 2000) {
                     executeWarp(self, targetMoveIdx);
                     s_lastWarpTime = now;
                     ROL_Log(@"[ROLAuto Watchdog] Warping back to target [%@] with moveIndex %d...", cfg.targetMapName, targetMoveIdx);
                 } else {
-                    ROL_Log(@"[ROLAuto Watchdog] Đã ở cùng bản đồ/cổng [%@] (cách %d ô), đi bộ thẳng ra bãi (KHÔNG WARP)!", cfg.targetMapName, distToTarget);
+                    ROL_Log(@"[ROLAuto Watchdog] Đã ở cùng bản đồ [%@] (cách %d ô), chạy bộ thẳng sang bãi & đánh quái dọc đường (KHÔNG WARP)!", cfg.targetMapName, distToTarget);
                 }
                 g_corridorStepIdx = -1;
                 g_botState = ROLBotStateNavigatingToSpot;
