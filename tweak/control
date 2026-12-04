@@ -1,9 +1,11 @@
 Package: com.blue.rolautoplay
-Name: RealmOfLegends AutoRecovery
-Depends: mobilesubstrate (>= 0.9.5000), ellekit
-Version: 1.0.0-192
+Name: ROLAutoPlay Pro
+Depends: mobilesubstrate (>= 0.9.5000) | ellekit
+Version: 1.1.0
 Architecture: iphoneos-arm64
-Description: All-in-One Realm of Legends AutoPlay Tweak + ROL Proxy Control App + System Proxy & Watchdog Daemons (Rootless)
-Maintainer: Antigravity & User
-Author: User
+Description: All-in-One Realm of Legends AutoPlay Tweak, Companion Proxy App & Watchdog Daemons (Rootless iOS 15+)
+Maintainer: chungtvvn
+Author: chungtvvn
 Section: Tweaks
+Icon: https://chungtvvn.github.io/ROLiOsAuto/CydiaIcon.png
+SileoDepiction: https://chungtvvn.github.io/ROLiOsAuto/depictions/com.blue.rolautoplay.json

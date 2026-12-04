@@ -2,6 +2,15 @@
 
 All-in-One iOS Rootless Tweak (`ROLAutoPlay`), Companion Control App (`ROLControl.app`), System Proxy/Watchdog Daemons (`rol_sysproxy`, `rol_watchdog.sh`), and Web Cluster Manager (`cluster_manager`) for **Realm of Legends** on jailbroken iOS 15+ (`arm64` / `rootless`).
 
+## Install via Sileo (Rootless `iphoneos-arm64`)
+
+1. Open **Sileo** → **Sources** → tap **`+`** and add:
+   ```text
+   https://chungtvvn.github.io/ROLiOsAuto/
+   ```
+   Or open directly on your jailbroken iOS device: `sileo://source/https://chungtvvn.github.io/ROLiOsAuto/`
+2. Search for **`ROLAutoPlay Pro`** (`com.blue.rolautoplay`) and tap **Get** → **Queue** → **Confirm**.
+
 ## Project Structure
 
 - `tweak/` — Main Logos/Objective-C++ tweak (`Tweak.xm`), Theos `Makefile`, and Debian rootless packaging (`layout/DEBIAN/`). Builds `com.blue.rolautoplay_*.deb` and symlinks `../rolauto.deb`.
@@ -37,6 +46,12 @@ make package -j4
 ```
 
 `before-stage::` in `tweak/Makefile` automatically compiles `rol_control/` (`ROLControl.app` + `rol_sysproxy`) and stages `rol_watchdog.sh` and LaunchDaemons into the `.deb`.
+
+### Publish / Update Sileo APT Repository (`gh-pages`)
+
+```bash
+./scripts/publish_sileo_repo.sh
+```
 
 ## Deploy
 

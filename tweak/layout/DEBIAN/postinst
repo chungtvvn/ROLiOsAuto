@@ -28,4 +28,7 @@ launchctl bootout system/com.blue.rolwatchdog 2>/dev/null || launchctl unload /v
 pkill -f "/var/jb/usr/bin/rol_watchdog.sh" 2>/dev/null || true
 launchctl bootstrap system /var/jb/Library/LaunchDaemons/com.blue.rolwatchdog.plist 2>/dev/null || launchctl load -w /var/jb/Library/LaunchDaemons/com.blue.rolwatchdog.plist 2>/dev/null || true
 
+# Khởi động lại tiến trình game (nếu đang mở) để nạp dylib mới ngay sau khi cài/cập nhật từ Sileo
+killall -9 RealmofLegends 2>/dev/null || true
+
 exit 0

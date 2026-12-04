@@ -1,7 +1,7 @@
 #!/bin/bash
 
-SSH_USER="mobile"
-SSH_PASS="1"
+SSH_USER="${SSH_USER:-mobile}"
+SSH_PASS="${SSH_PASS:-1}"
 SSHPASS_CMD="sshpass -p $SSH_PASS"
 SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o NumberOfPasswordPrompts=1 -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no"
 
@@ -9,7 +9,7 @@ export THEOS="${THEOS:-/Users/chungtv/theos}"
 
 echo "🏗️ Building latest tweak package..."
 cd /Users/chungtv/Desktop/ROLiOsAuto/tweak
-make package -j4 || { echo "❌ Build thất bại!"; exit 1; }
+make package FINALPACKAGE=1 -j4 || { echo "❌ Build thất bại!"; exit 1; }
 
 # Locate the NEWEST .deb by modification time
 DEB=$(ls -t /Users/chungtv/Desktop/ROLiOsAuto/tweak/packages/*.deb 2>/dev/null | head -n1)
