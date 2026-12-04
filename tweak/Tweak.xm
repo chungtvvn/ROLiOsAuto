@@ -3050,7 +3050,10 @@ static void safeSwitchToServerList(void *appCtrl) {
     teardownOldGameBootstrap(appCtrl, oldBs);
 }
 
+static void rolBumpHumanSessionEntropy(const char *reasonTag);
+
 static void hook_AppController_SpawnWorld(void *self) {
+    rolBumpHumanSessionEntropy("SpawnWorld");
     int phase = self ? *(int *)((uintptr_t)self + 0x48) : -1;
     bool spawned = self ? *(bool *)((uintptr_t)self + 0x78) : false;
     void *lc = self ? *(void **)((uintptr_t)self + 0x70) : NULL;
@@ -3361,10 +3364,17 @@ static void ensurePlaySessionBreakScheduleInitialized(void) {
         }
     }
 
-    // Lập lịch & kiểm tra ca nghỉ ngẫu nhiên:
-    // - Nghỉ mềm tại chỗ trong game (không thoát/login lại) mỗi ~2.5-5.5 tiếng
-    // - Chỉ thoát game nghỉ dài thật sự mỗi ~8-14 tiếng (28800-50400s) để tránh login lại liên tục nhiều lần!
-    int playSeconds = 28800 + (int)arc4random_uniform(21601);
+    // Lập lịch & kiểm tra ca nghỉ ngẫu nhiên (cá thể hóa theo từng máy + từng ngày + từng phiên):
+    // - Nghỉ mềm tại chỗ trong game (không thoát/login lại) mỗi ~2.0-5.2 tiếng
+    // - Chỉ thoát game nghỉ dài thật sự mỗi ~7.5-14.5 tiếng (27000-52200s), không bao giờ trùng giờ giữa các máy hay giữa 2 ngày!
+    ROLSettings *brkCfg = [ROLSettings shared];
+    uint32_t dayMix = (uint32_t)[(brkCfg.customDeviceId ?: @"rol") hash] ^
+                      (uint32_t)[(brkCfg.characterName ?: @"hero") hash] ^
+                      (uint32_t)((long long)nowUnix / 86400LL) ^
+                      arc4random();
+    int basePlayMin = 27000 + (int)(dayMix % 5400u); // 7.5h .. 9.0h nền riêng từng ngày
+    int spanPlaySec = 16200 + (int)((dayMix >> 11) % 3601u);
+    int playSeconds = basePlayMin + (int)arc4random_uniform((uint32_t)spanPlaySec);
     s_playSessionStartUnix = nowUnix;
     s_nextScheduledBreakUnix = nowUnix + (double)playSeconds;
     NSDictionary *newDict = @{
@@ -4742,30 +4752,86 @@ static TileCoord s_hnrLastShotCoord = { 0, 0 };
 // Cá tính tuần tra riêng biệt theo từng nhân vật (Seed từ Tên nhân vật + Device ID + biến thiên phiên)
 // Giúp nhiều acc trên cùng map KHÔNG BAO GIỜ chạy chung quỹ đạo, chiều vòng, hay dừng nghỉ đồng bộ!
 static uint32_t s_charPatrolSeed = 0;
-static int s_charPatrolDir = 1;           // +1 thuận chiều hoặc -1 ngược chiều (riêng từng nhân vật)
+static int s_charPatrolDir = 1;           // +1 thuận chiều hoặc -1 ngược chiều (riêng từng nhân vật & từng ngày)
 static int s_charStepsInCurDir = 0;
 static NSString *s_charPersonalityKey = nil;
 static int s_deathStepDownTargetPreset = -1; // Tầng hạ cấp mục tiêu của Death-Loop Guard (D3->D2->D1->Noria)
 
+// Entropy xoay vòng theo TỪNG NGÀY (lệch pha giờ qua đêm riêng từng nhân vật) + TỪNG PHIÊN CHƠI (mỗi lần mở game / vào thế giới mới)
+static uint32_t s_personaSessionSeq = 0;
+static uint32_t s_personaSessionEntropy = 0;
+static NSString *s_cachedPersonaDailyKey = @"";
+static NSTimeInterval s_lastDailyKeyCheckAt = 0;
+static int s_cachedLocalHour = 12;
+static NSString *s_humanPersonaKey = nil;
+
+static inline uint32_t rolFnv1a32(const char *str) {
+    uint32_t h = 2166136261u;
+    if (str) {
+        for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
+            h ^= (uint32_t)(*p);
+            h *= 16777619u;
+        }
+    }
+    return h ? h : 0x811c9dc5u;
+}
+
+static void rolEnsureSessionEntropyInitialized(void) {
+    if (s_personaSessionEntropy != 0) return;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    uint32_t prevSeq = (uint32_t)[ud integerForKey:@"rol_persona_session_seq"];
+    s_personaSessionSeq = prevSeq + 1u;
+    [ud setInteger:(NSInteger)s_personaSessionSeq forKey:@"rol_persona_session_seq"];
+    s_personaSessionEntropy = arc4random();
+    if (s_personaSessionEntropy == 0) s_personaSessionEntropy = 0x5A5AA5A5u;
+}
+
+static void rolBumpHumanSessionEntropy(const char *reasonTag) {
+    rolEnsureSessionEntropyInitialized();
+    s_personaSessionSeq++;
+    [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)s_personaSessionSeq forKey:@"rol_persona_session_seq"];
+    s_personaSessionEntropy = arc4random() ^ (uint32_t)([NSDate timeIntervalSinceReferenceDate] * 1000.0);
+    if (s_personaSessionEntropy == 0) s_personaSessionEntropy = 0x9E3779B9u;
+    s_humanPersonaKey = nil;
+    s_charPersonalityKey = nil;
+    s_lastDailyKeyCheckAt = 0;
+    ROL_Log(@"[ROLHuman] 🔄 Làm mới hồ sơ hành vi phiên #%u (%s, salt=0x%08x)",
+            s_personaSessionSeq, reasonTag ? reasonTag : "session", s_personaSessionEntropy);
+}
+
+static NSString *rolGetStaggeredDailyKey(uint32_t identityHash, int *outLocalHour) {
+    NSTimeInterval nowRef = [NSDate timeIntervalSinceReferenceDate];
+    // Lệch pha đổi ngày 0..53 phút riêng từng nhân vật để 16 máy không bao giờ đồng loạt đổi nết chơi đúng 00:00:00!
+    time_t staggerSec = (time_t)(identityHash % 3181u);
+    if (s_cachedPersonaDailyKey.length == 0 || (nowRef - s_lastDailyKeyCheckAt >= 15.0)) {
+        s_lastDailyKeyCheckAt = nowRef;
+        time_t rawNow = time(NULL);
+        time_t shifted = (rawNow > staggerSec) ? (rawNow - staggerSec) : rawNow;
+        struct tm lt;
+        memset(&lt, 0, sizeof(lt));
+        localtime_r(&shifted, &lt);
+        s_cachedLocalHour = lt.tm_hour;
+        s_cachedPersonaDailyKey = [NSString stringWithFormat:@"%04d-%02d-%02d",
+                                   lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday];
+    }
+    if (outLocalHour) *outLocalHour = s_cachedLocalHour;
+    return s_cachedPersonaDailyKey;
+}
+
 static uint32_t ensureCharacterPatrolPersonality(ROLSettings *cfg) {
+    rolEnsureSessionEntropyInitialized();
     NSString *nameKey = (cfg && cfg.characterName.length > 0) ? cfg.characterName : @"default";
     NSString *devKey = (cfg && cfg.customDeviceId.length > 0) ? cfg.customDeviceId : @"dev";
-    NSString *fullKey = [NSString stringWithFormat:@"%@|%@", nameKey, devKey];
+    uint32_t idHash = rolFnv1a32([[NSString stringWithFormat:@"%@|%@", nameKey, devKey] UTF8String]);
+    NSString *dayKey = rolGetStaggeredDailyKey(idHash, NULL);
+    NSString *fullKey = [NSString stringWithFormat:@"%@|%@|%@|%u", nameKey, devKey, dayKey, s_personaSessionSeq];
     if (s_charPatrolSeed == 0 || !s_charPersonalityKey || ![s_charPersonalityKey isEqualToString:fullKey]) {
         s_charPersonalityKey = [fullKey copy];
-        // FNV-1a 32-bit hash từ tên nhân vật + Device ID
-        uint32_t h = 2166136261u;
-        const char *utf = [fullKey UTF8String];
-        if (utf) {
-            for (const unsigned char *p = (const unsigned char *)utf; *p; p++) {
-                h ^= (uint32_t)(*p);
-                h *= 16777619u;
-            }
-        }
-        // Trộn nhẹ entropy phiên để mỗi lần đăng nhập lại cũng khác tuyến khởi đầu
+        uint32_t h = rolFnv1a32([fullKey UTF8String]);
+        h ^= s_personaSessionEntropy;
         h ^= (arc4random() & 0xFFFFu);
         s_charPatrolSeed = (h == 0) ? 1337u : h;
-        s_charPatrolDir = ((s_charPatrolSeed & 1u) == 0) ? 1 : -1;
+        s_charPatrolDir = (((s_charPatrolSeed >> 2) & 1u) == 0) ? 1 : -1;
         s_charStepsInCurDir = 0;
     }
     return s_charPatrolSeed;
@@ -4826,7 +4892,6 @@ typedef struct {
 } ROLHumanPersona;
 
 static ROLHumanPersona s_humanPersona = {0};
-static NSString *s_humanPersonaKey = nil;
 static uint32_t s_humanPersonaEpoch = 0;
 static NSTimeInterval s_humanPersonaNextDriftAt = 0;
 static uint32_t s_humanSimActionCount = 0;
@@ -4852,6 +4917,7 @@ static inline float rolHashUnit01(uint32_t h) {
 }
 
 static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
+    rolEnsureSessionEntropyInitialized();
     NSString *devId = (cfg && cfg.customDeviceId.length > 0) ? cfg.customDeviceId : @"";
     if (devId.length == 0) {
         static NSString *s_fallbackDevUuid = nil;
@@ -4862,66 +4928,75 @@ static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
     NSString *acct = [[NSUserDefaults standardUserDefaults] stringForKey:@"wom.auth.current"] ?: @"";
     NSString *chr = (cfg && cfg.characterName.length > 0 && ![cfg.characterName isEqualToString:@"Đang cập nhật..."]) ? cfg.characterName : @"hero";
     NSString *cls = (cfg && cfg.characterClass.length > 0) ? cfg.characterClass : @"unknown";
-    NSString *fullKey = [NSString stringWithFormat:@"%@|%@|%@|%@|%@", devId, mach, acct, chr, cls];
+    NSString *baseIdStr = [NSString stringWithFormat:@"%@|%@|%@|%@|%@", devId, mach, acct, chr, cls];
+    uint32_t baseIdHash = rolFnv1a32([baseIdStr UTF8String]);
+    int localHour = 12;
+    NSString *dailyKey = rolGetStaggeredDailyKey(baseIdHash, &localHour);
+    NSString *fullKey = [NSString stringWithFormat:@"%@|D:%@|S:%u", baseIdStr, dailyKey, s_personaSessionSeq];
 
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (s_humanPersona.seed == 0 || !s_humanPersonaKey || ![s_humanPersonaKey isEqualToString:fullKey]) {
         s_humanPersonaKey = [fullKey copy];
         s_humanPersonaEpoch++;
-        uint32_t h = 2166136261u;
-        const char *utf = [fullKey UTF8String];
-        if (utf) {
-            for (const unsigned char *p = (const unsigned char *)utf; *p; p++) {
-                h ^= (uint32_t)(*p);
-                h *= 16777619u;
-            }
-        }
-        uint32_t h1 = rolHashMix32(h);
-        uint32_t h2 = rolHashMix32(h1 ^ 0xA5A51337u);
+        uint32_t hDay = rolFnv1a32([[NSString stringWithFormat:@"%@|DAY:%@", baseIdStr, dailyKey] UTF8String]);
+        uint32_t sess = rolHashMix32(s_personaSessionEntropy ^ (s_personaSessionSeq * 0x9E3779B1u) ^ arc4random());
+        uint32_t h = rolHashMix32(hDay ^ (sess * 0x85EBCA77u));
+
+        uint32_t h1 = rolHashMix32(h ^ 0x27D4EB2Fu);
+        uint32_t h2 = rolHashMix32(h1 ^ 0xA5A51337u ^ sess);
         uint32_t h3 = rolHashMix32(h2 ^ 0x517CC1B7u);
-        uint32_t h4 = rolHashMix32(h3 ^ 0xC2B2AE35u);
+        uint32_t h4 = rolHashMix32(h3 ^ 0xC2B2AE35u ^ (sess >> 7));
         uint32_t h5 = rolHashMix32(h4 ^ 0x9E3779B1u);
-        uint32_t h6 = rolHashMix32(h5 ^ 0x85EBCA77u);
-        uint32_t sess = rolHashMix32(arc4random());
+        uint32_t h6 = rolHashMix32(h5 ^ 0x85EBCA77u ^ (hDay >> 3));
 
         s_humanPersona.seed = h1;
-        s_humanPersona.archetype = (int)(h1 % 5u);
-        s_humanPersona.handedness = ((h1 % 100u) < 70u) ? 1 : -1;
+        s_humanPersona.archetype = (int)((hDay + (s_personaSessionSeq % 3u)) % 5u);
+        bool defaultRightHand = ((baseIdHash % 100u) < 72u);
+        bool switchedGripThisSession = ((sess % 100u) < 18u);
+        s_humanPersona.handedness = (defaultRightHand ^ switchedGripThisSession) ? 1 : -1;
 
         float uRand = rolHashUnit01(h2);
         float vRand = rolHashUnit01(h2 >> 16);
         if (s_humanPersona.handedness > 0) {
-            s_humanPersona.panCenterU = 0.53f + uRand * 0.22f; // 0.53 .. 0.75
+            s_humanPersona.panCenterU = 0.52f + uRand * 0.23f;
         } else {
-            s_humanPersona.panCenterU = 0.24f + uRand * 0.21f; // 0.24 .. 0.45
+            s_humanPersona.panCenterU = 0.24f + uRand * 0.22f;
         }
-        s_humanPersona.panCenterV = 0.32f + vRand * 0.25f; // 0.32 .. 0.57
+        s_humanPersona.panCenterV = 0.31f + vRand * 0.26f;
 
-        float baseTempo = 0.84f + rolHashUnit01(h3) * 0.40f; // 0.84 .. 1.24
-        float rawCurve = 0.05f + rolHashUnit01(h3 >> 16) * 0.11f;
-        s_humanPersona.arcCurvature = (float)s_humanPersona.handedness * rawCurve * (((h4 & 1u) == 0) ? 1.0f : -0.82f);
-        s_humanPersona.tremorAmpPt = 0.72f + rolHashUnit01(h4) * 1.68f;
-        s_humanPersona.swipeSpeedPtPerSec = 360.0f + rolHashUnit01(h4 >> 16) * 480.0f;
-        s_humanPersona.tapHoldBaseSec = 0.048f + rolHashUnit01(sess) * 0.080f;
-        s_humanPersona.thumbPressureBase = 0.44f + rolHashUnit01(h5) * 0.32f;
-        s_humanPersona.preferredMinStride = 5 + (int)(h1 % 3u); // 5 .. 7
-        s_humanPersona.preferredMaxStride = s_humanPersona.preferredMinStride + 3 + (int)((h2 >> 8) % 4u); // 8 .. 13
-        s_humanPersona.moveGapBaseSec = 0.44f + rolHashUnit01(h5 >> 16) * 0.28f; // 0.44 .. 0.72s
-        s_humanPersona.attackTempoBias = -0.020f + rolHashUnit01(sess >> 16) * 0.095f;
-        s_humanPersona.microPauseProb = 0.050f + rolHashUnit01(h1 >> 12) * 0.085f;
-        s_humanPersona.targetReactBaseSec = 0.15f + rolHashUnit01(h6) * 0.20f;     // 150 .. 350ms
-        s_humanPersona.lootReactBaseSec = 0.22f + rolHashUnit01(h6 >> 16) * 0.22f; // 220 .. 440ms
-        s_humanPersona.hpPotionBasePct = 69.0f + rolHashUnit01(h2 >> 4) * 11.5f;   // 69.0 .. 80.5%
-        s_humanPersona.mpPotionBasePct = 37.0f + rolHashUnit01(h3 >> 4) * 13.0f;   // 37.0 .. 50.0%
-        s_humanPersona.potionCoolBaseSec = 0.64f + rolHashUnit01(h4 >> 4) * 0.52f; // 0.64 .. 1.16s
-        s_humanPersona.approachAngleBiasDeg = -22.0f + rolHashUnit01(h5 >> 4) * 44.0f;
-        s_humanPersona.touchDensityScale = 0.75f + rolHashUnit01(h6 >> 4) * 0.60f;
-        s_humanPersona.breatherMinShots = 11 + (h1 % 9u);
-        s_humanPersona.breatherSpanShots = 9 + ((h2 >> 6) % 10u);
-        s_humanPersona.ambientGapMinSec = 18.0f + rolHashUnit01(h3 >> 8) * 16.0f;
-        s_humanPersona.ambientGapMaxSec = s_humanPersona.ambientGapMinSec + 26.0f + rolHashUnit01(h4 >> 8) * 32.0f;
-        s_humanPersona.microBreakMinSec = 165.0f + rolHashUnit01(h5 >> 8) * 105.0f;
-        s_humanPersona.microBreakMaxSec = s_humanPersona.microBreakMinSec + 135.0f + rolHashUnit01(h6 >> 8) * 120.0f;
+        int shiftedHour = (localHour + (int)(baseIdHash % 3u) + 23) % 24;
+        float circadianScale = 1.0f;
+        if (shiftedHour >= 1 && shiftedHour <= 5) {
+            circadianScale = 1.04f + rolHashUnit01(hDay >> 8) * 0.06f;
+        } else if (shiftedHour >= 19 && shiftedHour <= 22) {
+            circadianScale = 0.94f + rolHashUnit01(hDay >> 12) * 0.04f;
+        }
+
+        float baseTempo = (0.83f + rolHashUnit01(h3) * 0.41f) * circadianScale;
+        float rawCurve = 0.045f + rolHashUnit01(h3 >> 16) * 0.115f;
+        s_humanPersona.arcCurvature = (float)s_humanPersona.handedness * rawCurve * (((h4 & 1u) == 0) ? 1.0f : -0.84f);
+        s_humanPersona.tremorAmpPt = 0.70f + rolHashUnit01(h4) * 1.72f;
+        s_humanPersona.swipeSpeedPtPerSec = 350.0f + rolHashUnit01(h4 >> 16) * 495.0f;
+        s_humanPersona.tapHoldBaseSec = 0.046f + rolHashUnit01(sess) * 0.084f;
+        s_humanPersona.thumbPressureBase = 0.42f + rolHashUnit01(h5) * 0.35f;
+        s_humanPersona.preferredMinStride = 5 + (int)(h1 % 3u);
+        s_humanPersona.preferredMaxStride = s_humanPersona.preferredMinStride + 3 + (int)((h2 >> 8) % 4u);
+        s_humanPersona.moveGapBaseSec = (0.43f + rolHashUnit01(h5 >> 16) * 0.29f) * circadianScale;
+        s_humanPersona.attackTempoBias = -0.022f + rolHashUnit01(sess >> 16) * 0.102f;
+        s_humanPersona.microPauseProb = 0.048f + rolHashUnit01(h1 >> 12) * 0.090f;
+        s_humanPersona.targetReactBaseSec = (0.145f + rolHashUnit01(h6) * 0.210f) * circadianScale;
+        s_humanPersona.lootReactBaseSec = (0.21f + rolHashUnit01(h6 >> 16) * 0.23f) * circadianScale;
+        s_humanPersona.hpPotionBasePct = 66.5f + rolHashUnit01(h2 >> 4) * 14.5f;
+        s_humanPersona.mpPotionBasePct = 34.0f + rolHashUnit01(h3 >> 4) * 16.5f;
+        s_humanPersona.potionCoolBaseSec = 0.62f + rolHashUnit01(h4 >> 4) * 0.56f;
+        s_humanPersona.approachAngleBiasDeg = -24.0f + rolHashUnit01(h5 >> 4) * 48.0f;
+        s_humanPersona.touchDensityScale = 0.74f + rolHashUnit01(h6 >> 4) * 0.62f;
+        s_humanPersona.breatherMinShots = 10 + (h1 % 10u);
+        s_humanPersona.breatherSpanShots = 8 + ((h2 >> 6) % 11u);
+        s_humanPersona.ambientGapMinSec = 17.0f + rolHashUnit01(h3 >> 8) * 18.0f;
+        s_humanPersona.ambientGapMaxSec = s_humanPersona.ambientGapMinSec + 25.0f + rolHashUnit01(h4 >> 8) * 36.0f;
+        s_humanPersona.microBreakMinSec = 155.0f + rolHashUnit01(h5 >> 8) * 115.0f;
+        s_humanPersona.microBreakMaxSec = s_humanPersona.microBreakMinSec + 130.0f + rolHashUnit01(h6 >> 8) * 135.0f;
 
         // Tinh chỉnh đặc trưng theo Archetype để mỗi nhóm máy có chữ ký hành vi hoàn toàn khác nhau
         switch (s_humanPersona.archetype) {
@@ -4954,11 +5029,11 @@ static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
             default:
                 break;
         }
-        s_humanPersona.tempoScale = fminf(1.28f, fmaxf(0.80f, baseTempo));
-        s_humanPersonaNextDriftAt = now + rolHumanRand(720.0, 1680.0);
+        s_humanPersona.tempoScale = fminf(1.30f, fmaxf(0.79f, baseTempo));
+        s_humanPersonaNextDriftAt = now + rolHumanRand(420.0, 1140.0);
 
-        ROL_Log(@"[ROLHuman] 🧬 Cá tính máy seed=0x%08x arch=%s hand=%s pan=(%.2f,%.2f) tempo=%.2fx moveGap=%.2fs react=%.0fms hpPot=%.0f%% mpPot=%.0f%% stride=%d..%d",
-                s_humanPersona.seed,
+        ROL_Log(@"[ROLHuman] 🧬 Cá tính ngày %@ (phiên #%u) seed=0x%08x arch=%s hand=%s pan=(%.2f,%.2f) tempo=%.2fx moveGap=%.2fs react=%.0fms hpPot=%.0f%% mpPot=%.0f%% stride=%d..%d",
+                dailyKey, s_personaSessionSeq, s_humanPersona.seed,
                 rolArchetypeName(s_humanPersona.archetype),
                 s_humanPersona.handedness > 0 ? "R" : "L",
                 s_humanPersona.panCenterU, s_humanPersona.panCenterV,
@@ -4967,14 +5042,21 @@ static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
                 s_humanPersona.hpPotionBasePct, s_humanPersona.mpPotionBasePct,
                 s_humanPersona.preferredMinStride, s_humanPersona.preferredMaxStride);
     } else if (s_humanPersonaNextDriftAt > 0 && now >= s_humanPersonaNextDriftAt) {
-        // Trôi tự nhiên theo phiên chơi (fatigue & grip drift mỗi 12-28 phút, khác nhau hoàn toàn trên từng máy)
-        s_humanPersonaNextDriftAt = now + rolHumanRand(720.0, 1680.0);
+        // Trôi đa chiều tự nhiên mỗi 7-19 phút (mỏi tay, đổi nhịp phản xạ, đổi ngưỡng uống bình, đổi góc áp sát)
+        s_humanPersonaNextDriftAt = now + rolHumanRand(420.0, 1140.0);
+        s_humanPersonaEpoch++;
+        s_humanPersona.seed = rolHashMix32(s_humanPersona.seed ^ arc4random());
         float minU = (s_humanPersona.handedness > 0) ? 0.50f : 0.22f;
         float maxU = (s_humanPersona.handedness > 0) ? 0.77f : 0.48f;
-        s_humanPersona.panCenterU = fminf(maxU, fmaxf(minU, s_humanPersona.panCenterU + (float)rolHumanRand(-0.048, 0.048)));
-        s_humanPersona.panCenterV = fminf(0.58f, fmaxf(0.30f, s_humanPersona.panCenterV + (float)rolHumanRand(-0.048, 0.048)));
-        s_humanPersona.tempoScale = fminf(1.30f, fmaxf(0.78f, s_humanPersona.tempoScale + (float)rolHumanRand(-0.065, 0.065)));
-        s_humanPersona.moveGapBaseSec = fminf(0.78f, fmaxf(0.40f, s_humanPersona.moveGapBaseSec + (float)rolHumanRand(-0.045, 0.045)));
+        s_humanPersona.panCenterU = fminf(maxU, fmaxf(minU, s_humanPersona.panCenterU + (float)rolHumanRand(-0.052, 0.052)));
+        s_humanPersona.panCenterV = fminf(0.58f, fmaxf(0.30f, s_humanPersona.panCenterV + (float)rolHumanRand(-0.052, 0.052)));
+        s_humanPersona.tempoScale = fminf(1.30f, fmaxf(0.78f, s_humanPersona.tempoScale + (float)rolHumanRand(-0.068, 0.068)));
+        s_humanPersona.moveGapBaseSec = fminf(0.78f, fmaxf(0.40f, s_humanPersona.moveGapBaseSec + (float)rolHumanRand(-0.048, 0.048)));
+        s_humanPersona.targetReactBaseSec = fminf(0.38f, fmaxf(0.14f, s_humanPersona.targetReactBaseSec + (float)rolHumanRand(-0.032, 0.032)));
+        s_humanPersona.lootReactBaseSec = fminf(0.46f, fmaxf(0.19f, s_humanPersona.lootReactBaseSec + (float)rolHumanRand(-0.035, 0.035)));
+        s_humanPersona.hpPotionBasePct = fminf(83.0f, fmaxf(64.0f, s_humanPersona.hpPotionBasePct + (float)rolHumanRand(-2.8, 2.8)));
+        s_humanPersona.mpPotionBasePct = fminf(54.0f, fmaxf(31.0f, s_humanPersona.mpPotionBasePct + (float)rolHumanRand(-3.2, 3.2)));
+        s_humanPersona.approachAngleBiasDeg = fminf(26.0f, fmaxf(-26.0f, s_humanPersona.approachAngleBiasDeg + (float)rolHumanRand(-6.5, 6.5)));
     }
     return s_humanPersona;
 }
@@ -5384,9 +5466,10 @@ static bool rolPacketGuardAllow(ROLPktKind kind, uint64_t sig, bool allowManualB
         return false;
     }
 
-    // 5. Bộ phá nhịp đều đặn (Anti-Metronome) & Nhịp nghỉ ngón tay theo loạt (Per-Device Burst-and-Rest):
+    // 5. Bộ phá nhịp đều đặn (Anti-Metronome CV Guard) & Nhịp nghỉ ngón tay theo loạt (Per-Device Burst-and-Rest):
     double extraAntiMetro = 0.0;
-    if ((isCombatCastKind || kind == ROLPktMove) && b->dtCount >= 5u) {
+    bool checkMetronomeKind = (isCombatCastKind || kind == ROLPktMove || kind == ROLPktItemGet || kind == ROLPktItemUse);
+    if (checkMetronomeKind && b->dtCount >= 5u) {
         double minD = 999.0, maxD = 0.0, sumD = 0.0;
         for (uint32_t i = 0; i < 4u; i++) {
             uint32_t idx = (b->dtCursor - 1u - i) % 8u;
@@ -5396,8 +5479,12 @@ static bool rolPacketGuardAllow(ROLPktKind kind, uint64_t sig, bool allowManualB
             sumD += v;
         }
         double meanD = sumD * 0.25;
-        if (meanD > 0.05 && meanD < 1.35 && (maxD - minD) < 0.045) {
-            extraAntiMetro = rolHumanAsymRand(0.09, 0.26, p.seed) * ts;
+        double fullMeanMs = 0.0, fullCv = 1.0;
+        rolPktComputeDtStats(b, &fullMeanMs, &fullCv);
+        bool tooUniform4 = (meanD > 0.05 && meanD < 1.60 && (maxD - minD) < 0.052);
+        bool tooLowCv = (fullMeanMs > 75.0 && fullMeanMs < 2400.0 && fullCv < 0.145);
+        if (tooUniform4 || tooLowCv) {
+            extraAntiMetro = rolHumanAsymRand(0.075, 0.265, p.seed ^ (uint32_t)(b->sentTotal * 2654435761u)) * ts;
             b->blockedMetronome++;
         }
     }
@@ -8313,13 +8400,31 @@ static void hook_MuLoginClient_SendCashShopGift(void *client, int packageSeq, in
 static void (*orig_MuLoginClient_SendOptionData)(void *client, uintptr_t a1, uintptr_t a2, void *methodInfo) = NULL;
 static void hook_MuLoginClient_SendOptionData(void *client, uintptr_t a1, uintptr_t a2, void *methodInfo) {
     static NSTimeInterval s_lastOptSentAt = 0;
+    static uint64_t s_lastOptPayloadHash = 0;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     ROLSettings *cfg = [ROLSettings shared];
-    if (cfg && cfg.isBotRunning && !isUserManuallyInteracting() && (now - s_lastOptSentAt) < 3.0) {
-        __sync_fetch_and_add(&s_blockedOptionCount, 1);
-        return;
+    uint64_t optSig = (uint64_t)a1;
+    if (a1 > 0x100000000ULL && a1 < 0x800000000ULL) {
+        uint32_t bLen = *(const uint32_t *)(a1 + 0x18);
+        if (bLen > 0 && bLen <= 128) {
+            const uint8_t *raw = (const uint8_t *)(a1 + 0x20);
+            uint64_t h = 1469598103934665603ULL;
+            for (uint32_t i = 0; i < bLen; i++) {
+                h ^= raw[i];
+                h *= 1099511628211ULL;
+            }
+            optSig = h;
+        }
+    }
+    if (cfg && cfg.isBotRunning && !isUserManuallyInteracting()) {
+        // Chặn gửi lặp cùng 1 gói OptionData không đổi trong 45s hoặc gửi dồn < 4.5s khi Bot đổi skill
+        if ((now - s_lastOptSentAt) < 4.5 || (optSig == s_lastOptPayloadHash && (now - s_lastOptSentAt) < 45.0)) {
+            __sync_fetch_and_add(&s_blockedOptionCount, 1);
+            return;
+        }
     }
     s_lastOptSentAt = now;
+    s_lastOptPayloadHash = optSig;
     if (orig_MuLoginClient_SendOptionData) orig_MuLoginClient_SendOptionData(client, a1, a2, methodInfo);
 }
 
@@ -12829,20 +12934,24 @@ static void runSmartLoot(void *self, bool patrolSelectiveMode) {
     
     configureHelperLootMode(self, patrolSelectiveMode);
     
-    // 1. Nhặt trực tiếp tức thì Ngọc / Đồ quý / Zen trong tầm tay (tăng tốc & mở rộng nhẹ khi đang ở trong Party!)
-    static NSTimeInterval s_lastNearbyLootSweep = 0;
+    // 1. Nhặt trực tiếp tức thì Ngọc / Đồ quý / Zen trong tầm tay (khoảng cách & nhịp quét biến thiên ngẫu nhiên mỗi lần, không cố định tần số)
+    static NSTimeInterval s_nextNearbyLootSweepAt = 0;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    double sweepGap = s_cachedInParty ? 0.10 : 0.16;
-    float sweepRange = s_cachedInParty ? 4.8f : 3.8f;
-    if (now - s_lastNearbyLootSweep >= sweepGap) {
-        s_lastNearbyLootSweep = now;
+    ROLHumanPersona lootP = getHumanPersona(cfg);
+    if (now >= s_nextNearbyLootSweepAt) {
+        double loGap = s_cachedInParty ? 0.085 : 0.125;
+        double hiGap = s_cachedInParty ? 0.155 : 0.235;
+        s_nextNearbyLootSweepAt = now + rolHumanAsymRand(loGap, hiGap, lootP.seed ^ arc4random()) * (double)fminf(1.18f, fmaxf(0.84f, lootP.tempoScale));
+        float sweepRange = (s_cachedInParty ? 4.6f : 3.6f) + (float)rolHumanRand(0.0, 0.45);
         scanGroundDrops(self, curCoord, sweepRange, NULL, NULL, NULL);
     }
     
-    // 2. Định kỳ kích hoạt AutoGetItem của game client hỗ trợ gom đồ và Zen xung quanh (đã có hook_GameBootstrap_HelperDropPassesFilter lọc đồ quý/Zen)
-    static NSTimeInterval s_lastAutoGetItem = 0;
-    if (now - s_lastAutoGetItem >= (s_cachedInParty ? 0.16 : 0.25)) {
-        s_lastAutoGetItem = now;
+    // 2. Định kỳ kích hoạt AutoGetItem hỗ trợ gom đồ và Zen xung quanh với chu kỳ bất đối xứng (tránh nhịp cố định 250ms)
+    static NSTimeInterval s_nextAutoGetItemAt = 0;
+    if (now >= s_nextAutoGetItemAt) {
+        double autoLo = s_cachedInParty ? 0.13 : 0.19;
+        double autoHi = s_cachedInParty ? 0.23 : 0.36;
+        s_nextAutoGetItemAt = now + rolHumanAsymRand(autoLo, autoHi, lootP.seed ^ 0xA710u) * (double)fminf(1.20f, fmaxf(0.85f, lootP.tempoScale));
         if (GameBootstrap_AutoGetItem) {
             @try {
                 GameBootstrap_AutoGetItem(self);
@@ -13437,7 +13546,7 @@ static bool rolShouldBlockTelemetryUrl(NSURL *url) {
         return false;
     }
     if ([host containsString:@"realmoflegends.app"]) {
-        // Giữ auth, ip allowlist, shop, iap, patch; CHỈ chặn endpoint gửi báo cáo / crash / telemetry / anticheat
+        // Giữ auth, ip allowlist, shop, iap, patch; CHỈ chặn endpoint gửi báo cáo / crash / telemetry / behavior log
         if ([path hasPrefix:@"/report"] || [path containsString:@"/telemetry"] ||
             [path containsString:@"/crash"] || [path containsString:@"/analytics"] ||
             [path containsString:@"/audit"] || [path containsString:@"/client-log"] ||
@@ -13445,7 +13554,11 @@ static bool rolShouldBlockTelemetryUrl(NSURL *url) {
             [path containsString:@"/suspicious"] || [path containsString:@"/detection"] ||
             [path containsString:@"/fingerprint"] || [path containsString:@"/device-info"] ||
             [path containsString:@"/metrics"] || [path containsString:@"/error-log"] ||
-            [path containsString:@"/debug-log"] || [path containsString:@"/beacon"]) {
+            [path containsString:@"/debug-log"] || [path containsString:@"/beacon"] ||
+            [path containsString:@"/bot-report"] || [path containsString:@"/macro"] ||
+            [path containsString:@"/behavior"] || [path containsString:@"/input-log"] ||
+            [path containsString:@"/session-report"] || [path containsString:@"/diag"] ||
+            [path containsString:@"/stat-report"] || [path containsString:@"/log-upload"]) {
             return true;
         }
         return false;
@@ -13460,7 +13573,8 @@ static bool rolShouldBlockTelemetryUrl(NSURL *url) {
             @"appsflyer.com", @"adjust.com", @"mixpanel.com", @"amplitude.com",
             @"datadoghq.com", @"bugsnag.com", @"hockeyapp.net", @"appcenter.ms",
             @"ingest.sentry.io", @"cloud.unity", @"logs.datadoghq", @"branch.io",
-            @"kochava.com", @"singular.net", @"onesignal.com"
+            @"kochava.com", @"singular.net", @"onesignal.com", @"backtrace.io",
+            @"raygun.io", @"newrelic.com", @"loggly.com", @"rollbar.com"
         ];
     });
     for (NSString *dom in s_blockedDomains) {
@@ -13471,7 +13585,8 @@ static bool rolShouldBlockTelemetryUrl(NSURL *url) {
     if ([full containsString:@"/crashreport"] || [full containsString:@"/perf-events"] ||
         [full containsString:@"/telemetry"] || [full containsString:@"/client-metrics"] ||
         [full containsString:@"/anticheat"] || [full containsString:@"/device-audit"] ||
-        [full containsString:@"/cheat-report"]) {
+        [full containsString:@"/cheat-report"] || [full containsString:@"/bot-report"] ||
+        [full containsString:@"/behavior-log"] || [full containsString:@"/input-telemetry"]) {
         return true;
     }
     return false;
@@ -13489,6 +13604,9 @@ static NSURLSessionDataTask *(*orig_NSURLSession_dataTaskWithRequest)(id, SEL, N
 static NSURLSessionDataTask *(*orig_NSURLSession_dataTaskWithRequestCompletion)(id, SEL, NSURLRequest *, void (^)(NSData *, NSURLResponse *, NSError *)) = NULL;
 static NSURLSessionDataTask *(*orig_NSURLSession_dataTaskWithURL)(id, SEL, NSURL *) = NULL;
 static NSURLSessionDataTask *(*orig_NSURLSession_dataTaskWithURLCompletion)(id, SEL, NSURL *, void (^)(NSData *, NSURLResponse *, NSError *)) = NULL;
+static NSURLSessionUploadTask *(*orig_NSURLSession_uploadTaskWithRequestData)(id, SEL, NSURLRequest *, NSData *) = NULL;
+static NSURLSessionUploadTask *(*orig_NSURLSession_uploadTaskWithRequestFile)(id, SEL, NSURLRequest *, NSURL *) = NULL;
+static NSURLSessionUploadTask *(*orig_NSURLSession_uploadTaskWithStreamedRequest)(id, SEL, NSURLRequest *) = NULL;
 static NSURLSessionUploadTask *(*orig_NSURLSession_uploadTaskWithRequestDataCompletion)(id, SEL, NSURLRequest *, NSData *, void (^)(NSData *, NSURLResponse *, NSError *)) = NULL;
 static NSURLSessionUploadTask *(*orig_NSURLSession_uploadTaskWithRequestFileCompletion)(id, SEL, NSURLRequest *, NSURL *, void (^)(NSData *, NSURLResponse *, NSError *)) = NULL;
 static id (*orig_NSURLSession_downloadTaskWithRequest)(id, SEL, NSURLRequest *) = NULL;
@@ -13576,6 +13694,48 @@ static id hook_NSURLSession_downloadTaskWithRequest(id self, SEL _cmd, NSURLRequ
         return t;
     }
     return orig_NSURLSession_downloadTaskWithRequest ? orig_NSURLSession_downloadTaskWithRequest(self, _cmd, request) : nil;
+}
+
+static NSURLSessionUploadTask *hook_NSURLSession_uploadTaskWithRequestData(id self, SEL _cmd, NSURLRequest *request, NSData *bodyData) {
+    if (rolShouldBlockTelemetryUrl(request.URL)) {
+        __sync_fetch_and_add(&s_blockedTelemetryHttpCount, 1);
+        s_lastBlockedNetEvent = [NSString stringWithFormat:@"uploadData %@", request.URL.absoluteString ?: @""];
+        ROL_Log(@"[ROLNetBlock] 🛡️ Chặn UnityWebRequest uploadData telemetry (%lu bytes): %@", (unsigned long)bodyData.length, request.URL.absoluteString);
+        NSURLSessionUploadTask *t = orig_NSURLSession_uploadTaskWithRequestData
+            ? orig_NSURLSession_uploadTaskWithRequestData(self, _cmd, rolSanitizeBlockedRequest(request), [NSData data])
+            : nil;
+        [t cancel];
+        return t;
+    }
+    return orig_NSURLSession_uploadTaskWithRequestData ? orig_NSURLSession_uploadTaskWithRequestData(self, _cmd, request, bodyData) : nil;
+}
+
+static NSURLSessionUploadTask *hook_NSURLSession_uploadTaskWithRequestFile(id self, SEL _cmd, NSURLRequest *request, NSURL *fileURL) {
+    if (rolShouldBlockTelemetryUrl(request.URL)) {
+        __sync_fetch_and_add(&s_blockedTelemetryHttpCount, 1);
+        s_lastBlockedNetEvent = [NSString stringWithFormat:@"uploadFileRaw %@", request.URL.absoluteString ?: @""];
+        ROL_Log(@"[ROLNetBlock] 🛡️ Chặn UnityWebRequest uploadFile telemetry: %@", request.URL.absoluteString);
+        NSURLSessionUploadTask *t = orig_NSURLSession_uploadTaskWithRequestData
+            ? orig_NSURLSession_uploadTaskWithRequestData(self, @selector(uploadTaskWithRequest:fromData:), rolSanitizeBlockedRequest(request), [NSData data])
+            : nil;
+        [t cancel];
+        return t;
+    }
+    return orig_NSURLSession_uploadTaskWithRequestFile ? orig_NSURLSession_uploadTaskWithRequestFile(self, _cmd, request, fileURL) : nil;
+}
+
+static NSURLSessionUploadTask *hook_NSURLSession_uploadTaskWithStreamedRequest(id self, SEL _cmd, NSURLRequest *request) {
+    if (rolShouldBlockTelemetryUrl(request.URL)) {
+        __sync_fetch_and_add(&s_blockedTelemetryHttpCount, 1);
+        s_lastBlockedNetEvent = [NSString stringWithFormat:@"uploadStream %@", request.URL.absoluteString ?: @""];
+        ROL_Log(@"[ROLNetBlock] 🛡️ Chặn UnityWebRequest uploadStream telemetry: %@", request.URL.absoluteString);
+        NSURLSessionUploadTask *t = orig_NSURLSession_uploadTaskWithStreamedRequest
+            ? orig_NSURLSession_uploadTaskWithStreamedRequest(self, _cmd, rolSanitizeBlockedRequest(request))
+            : nil;
+        [t cancel];
+        return t;
+    }
+    return orig_NSURLSession_uploadTaskWithStreamedRequest ? orig_NSURLSession_uploadTaskWithStreamedRequest(self, _cmd, request) : nil;
 }
 
 // ==============================================================================
@@ -17910,6 +18070,9 @@ static void *telemetry_server_worker(void *arg) {
                 ROLHumanPersona hp = getHumanPersona(cfg);
                 @{
                     @"seed": [NSString stringWithFormat:@"0x%08x", hp.seed],
+                    @"daily_key": s_cachedPersonaDailyKey ?: @"",
+                    @"session_seq": @(s_personaSessionSeq),
+                    @"drift_epoch": @(s_humanPersonaEpoch),
                     @"archetype": [NSString stringWithUTF8String:rolArchetypeName(hp.archetype)],
                     @"handedness": hp.handedness > 0 ? @"right" : @"left",
                     @"pan_zone": @{ @"u": @(roundf(hp.panCenterU * 1000.0f) / 1000.0f), @"v": @(roundf(hp.panCenterV * 1000.0f) / 1000.0f) },
@@ -21130,8 +21293,37 @@ static inline int chooseSupplyTownForHero(void *self, ROLSettings *cfg, int curM
 }
 
 static NSTimeInterval s_goingToNpcStartAt = 0;
+static uint32_t s_npcVisitStandSalt = 0x13579BDFu;
+
+static inline TileCoord rolPickRandomizedNpcStandTile(TileCoord npcCoord, TileCoord defaultStand, uint32_t salt) {
+    int dx0 = defaultStand.x - npcCoord.x;
+    int dy0 = defaultStand.y - npcCoord.y;
+    TileCoord cands[5] = {
+        defaultStand,
+        { defaultStand.x + (dy0 != 0 ? 1 : 0), defaultStand.y + (dx0 != 0 ? 1 : 0) },
+        { defaultStand.x - (dy0 != 0 ? 1 : 0), defaultStand.y - (dx0 != 0 ? 1 : 0) },
+        { defaultStand.x + (dx0 == 0 ? 1 : dx0), defaultStand.y + (dy0 == 0 ? -1 : dy0) },
+        { defaultStand.x + (dx0 == 0 ? -1 : dx0), defaultStand.y + (dy0 == 0 ? 1 : dy0) }
+    };
+    void *bs = s_activeBootstrapInstance ? s_activeBootstrapInstance : g_bootstrapInstance;
+    for (int k = 0; k < 5; k++) {
+        TileCoord c = cands[(salt + (uint32_t)k) % 5u];
+        int mdx = abs(c.x - npcCoord.x);
+        int mdy = abs(c.y - npcCoord.y);
+        if (mdx > 2 || mdy > 2 || (mdx == 0 && mdy == 0)) continue;
+        if (!bs || !GameBootstrap_NearestWalkable) {
+            return c;
+        }
+        TileCoord snap = GameBootstrap_NearestWalkable(bs, c.x, c.y);
+        if (snap.x == c.x && snap.y == c.y) {
+            return c;
+        }
+    }
+    return defaultStand;
+}
 
 static void beginGoingToSupplyNpc(void *self, ROLSettings *cfg, NSTimeInterval now, NSString *statusOverride) {
+    s_npcVisitStandSalt = arc4random();
     int curMapIdx = self ? getCurrentMapIndex(self) : -1;
     int targetMapIdx = cfg ? getMapIndexFromName(cfg.targetMapName) : 3;
     void *login = self ? getLoginClient(self) : NULL;
@@ -21159,6 +21351,7 @@ static void beginGoingToSupplyNpc(void *self, ROLSettings *cfg, NSTimeInterval n
 }
 
 static void beginGoingToClassGearShop(void *self, ROLSettings *cfg, NSTimeInterval now, NSString *statusOverride) {
+    s_npcVisitStandSalt = arc4random();
     bool isDk = isHeroDarkKnightClass(cfg);
     int curMapIdx = self ? getCurrentMapIndex(self) : -1;
     s_gearShopDoneBeforeArrows = false;
@@ -21217,24 +21410,28 @@ static void beginGoingToClassGearShop(void *self, ROLSettings *cfg, NSTimeInterv
 }
 
 static inline void getActiveSupplyNpcSpec(TileCoord *outCoord, TileCoord *outStand, NSString **outLabel, int *outFallbackId) {
+    TileCoord npcC = { 173, 125 };
+    TileCoord baseStand = { 173, 124 };
     if (s_supplyTownMode == 0) {
         if (s_supplyLorenciaUseLumenFallback) {
-            if (outCoord) *outCoord = (TileCoord){ 121, 135 };
-            if (outStand) *outStand = (TileCoord){ 122, 133 };
+            npcC = (TileCoord){ 121, 135 };
+            baseStand = (TileCoord){ 122, 133 };
             if (outLabel) *outLabel = @"Lumen (Lorencia)";
             if (outFallbackId) *outFallbackId = 255;
         } else {
-            if (outCoord) *outCoord = (TileCoord){ 125, 86 };
-            if (outStand) *outStand = (TileCoord){ 125, 85 };
+            npcC = (TileCoord){ 125, 86 };
+            baseStand = (TileCoord){ 125, 85 };
             if (outLabel) *outLabel = @"Amy (Cổng Nam Lorencia)";
             if (outFallbackId) *outFallbackId = 253;
         }
     } else {
-        if (outCoord) *outCoord = (TileCoord){ 173, 125 };
-        if (outStand) *outStand = (TileCoord){ 173, 124 };
+        npcC = (TileCoord){ 173, 125 };
+        baseStand = (TileCoord){ 173, 124 };
         if (outLabel) *outLabel = @"Elf Lala (Noria)";
         if (outFallbackId) *outFallbackId = 242;
     }
+    if (outCoord) *outCoord = npcC;
+    if (outStand) *outStand = rolPickRandomizedNpcStandTile(npcC, baseStand, s_npcVisitStandSalt);
 }
 
 static inline int resolveActiveSupplyNpcIndex(void *self) {
@@ -21245,27 +21442,31 @@ static inline int resolveActiveSupplyNpcIndex(void *self) {
 }
 
 static inline void getActiveGearNpcSpec(int npcId, TileCoord *outCoord, TileCoord *outStand, NSString **outLabel) {
+    TileCoord npcC = { 195, 124 };
+    TileCoord baseStand = { 194, 123 };
     if (npcId == 242) {
-        if (outCoord) *outCoord = (TileCoord){ 173, 125 };
-        if (outStand) *outStand = (TileCoord){ 173, 124 };
+        npcC = (TileCoord){ 173, 125 };
+        baseStand = (TileCoord){ 173, 124 };
         if (outLabel) *outLabel = @"Giáp Silk (Lala Noria)";
     } else if (npcId == 248) {
-        if (outCoord) *outCoord = (TileCoord){ 183, 137 };
-        if (outStand) *outStand = (TileCoord){ 184, 136 };
+        npcC = (TileCoord){ 183, 137 };
+        baseStand = (TileCoord){ 184, 136 };
         if (outLabel) *outLabel = @"Herald (Ngoài Cổng Đông Lorencia)";
     } else if (npcId == 230) {
-        if (outCoord) *outCoord = (TileCoord){ 59, 129 };
-        if (outStand) *outStand = (TileCoord){ 58, 129 };
+        npcC = (TileCoord){ 59, 129 };
+        baseStand = (TileCoord){ 58, 129 };
         if (outLabel) *outLabel = @"Alex (Ngoài Cổng Tây Lorencia)";
     } else if (npcId == 251) {
-        if (outCoord) *outCoord = (TileCoord){ 114, 141 };
-        if (outStand) *outStand = (TileCoord){ 116, 140 };
+        npcC = (TileCoord){ 114, 141 };
+        baseStand = (TileCoord){ 116, 140 };
         if (outLabel) *outLabel = @"Hanzo (Thợ rèn Lorencia)";
     } else {
-        if (outCoord) *outCoord = (TileCoord){ 195, 124 };
-        if (outStand) *outStand = (TileCoord){ 194, 123 };
+        npcC = (TileCoord){ 195, 124 };
+        baseStand = (TileCoord){ 194, 123 };
         if (outLabel) *outLabel = @"Eo the Craftsman (Noria)";
     }
+    if (outCoord) *outCoord = npcC;
+    if (outStand) *outStand = rolPickRandomizedNpcStandTile(npcC, baseStand, s_npcVisitStandSalt ^ (uint32_t)(npcId * 37));
 }
 
 static inline int resolveActiveGearNpcIndex(void *self, int npcId) {
@@ -22403,14 +22604,17 @@ static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
     std::vector<TileCoord> path = SafeAStar::findSafePath(self, from, validTo, curMap);
     static uint32_t s_humanStrideCounter = 0;
     s_humanStrideCounter++;
-    int strideWave = (int)lroundf(1.5f * sinf((float)s_humanStrideCounter * 0.73f + (float)(movePersona.seed & 0xFFu) * 0.05f));
+    // Sải bước phi tuần hoàn (kết hợp hai hằng số vô tỷ φ & √2 + nhiễu ngẫu nhiên từng bước -> không bao giờ lặp lại chu kỳ bước)
+    float phiPhase = fmodf((float)s_humanStrideCounter * 0.618034f + (float)(movePersona.seed & 0x3FFu) * 0.017f, 1.0f) * 6.2831853f;
+    float rootPhase = fmodf((float)s_humanStrideCounter * 0.414213f + (float)((movePersona.seed >> 10) & 0x3FFu) * 0.013f, 1.0f) * 6.2831853f;
+    int strideWave = (int)lroundf(1.15f * sinf(phiPhase) + 0.85f * cosf(rootPhase));
     int strideSpan = MAX(1, movePersona.preferredMaxStride - movePersona.preferredMinStride + 1);
     int rawStride = movePersona.preferredMinStride + (int)arc4random_uniform((uint32_t)strideSpan) + strideWave;
-    if (rawStride < 6) rawStride = 6;
-    if (rawStride > 12) rawStride = 12;
+    if (rawStride < 5) rawStride = 5;
+    if (rawStride > 13) rawStride = 13;
     size_t naturalMaxSteps = (g_botState == ROLBotStateFarming)
         ? (size_t)rawStride
-        : (size_t)(8 + (int)arc4random_uniform(4));
+        : (size_t)(7 + (int)arc4random_uniform(6));
 
     if (path.size() >= 2) {
         size_t bestIdx = 1;
@@ -22439,16 +22643,17 @@ static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
             size_t cornerLook = MIN(path.size() - 1, (size_t)3);
             stepTarget = path[cornerLook];
         }
-        // Độ lệch cong tự nhiên ±1 ô trên chặng dài thoáng rộng (tránh 2 lần chạy cùng 1 vạch thẳng robot!)
-        if (distToFinal > 9.0f && bestHardIdx >= 4 && ((s_humanStrideCounter + (movePersona.seed & 7u)) % 3u == 0u)) {
-            int latSign = (((s_humanStrideCounter >> 1) ^ movePersona.handedness) & 1) ? 1 : -1;
+        // Độ lệch cong ngẫu nhiên ±1..2 ô trên chặng dài thoáng rộng (dùng xác suất thực thụ thay vì % 3 cố định, không bao giờ đi trùng vạch ray!)
+        if (distToFinal > 8.5f && bestHardIdx >= 4 && arc4random_uniform(100) < 38) {
+            int latSign = (arc4random_uniform(100) < (movePersona.handedness > 0 ? 62u : 38u)) ? 1 : -1;
+            int latMag = (distToFinal > 16.0f && bestHardIdx >= 6 && arc4random_uniform(100) < 28) ? 2 : 1;
             int dxStep = stepTarget.x - from.x;
             int dyStep = stepTarget.y - from.y;
             float lStep = hypotf((float)dxStep, (float)dyStep);
             if (lStep > 3.5f) {
                 TileCoord curved = {
-                    stepTarget.x + (int)lroundf((-(float)dyStep / lStep) * (float)latSign),
-                    stepTarget.y + (int)lroundf(((float)dxStep / lStep) * (float)latSign)
+                    stepTarget.x + (int)lroundf((-(float)dyStep / lStep) * (float)(latSign * latMag)),
+                    stepTarget.y + (int)lroundf(((float)dxStep / lStep) * (float)(latSign * latMag))
                 };
                 bool cHard = false; float cPen = 0.0f;
                 SafeAStar::evaluateTileSafety(self, curved.x, curved.y, cHard, cPen);
@@ -23437,11 +23642,12 @@ static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
                 float d = hypotf((float)(cfg.currentCoord.x - wp.x), (float)(cfg.currentCoord.y - wp.y));
                 if (d < bestD) { bestD = d; nearIdx = i; }
             }
-            int shift = (int)(charSeed % 3);
+            int shift = (int)((charSeed ^ arc4random()) % 4u);
             s_patrolStationIdx = (nearIdx + s_charPatrolDir * shift + totalAdded) % totalAdded;
         } else {
-            // Chạy từ cổng vào bãi: bắt đầu lệch nhẹ 0..3 trạm quanh lối vào theo seed nhân vật + chiều riêng (+/-1)
-            int entryShift = (int)((charSeed >> 3) % MIN(4, totalAdded));
+            // Chạy từ cổng vào bãi: bắt đầu lệch ngẫu nhiên rộng 0..7 trạm theo ngày + phiên + chiều riêng (+/-1) để mỗi lần ra bãi đi 1 nhánh khác!
+            int maxShift = MIN(8, totalAdded);
+            int entryShift = (int)(((charSeed >> 3) ^ arc4random()) % (uint32_t)MAX(1, maxShift));
             s_patrolStationIdx = (s_charPatrolDir > 0) ? entryShift : ((totalAdded - entryShift) % totalAdded);
         }
     } else {
@@ -29388,6 +29594,8 @@ static inline void stopHelperOnlyIfActive(void *self) {
 }
 
 static NSTimeInterval s_stationVisitedAt[80] = {};
+static int s_recentPatrolRing[6] = { -1, -1, -1, -1, -1, -1 };
+static int s_recentPatrolRingCursor = 0;
 
 static void advancePatrolStationIndex(ROLSettings *cfg, int numWps) {
     s_humanActiveTarget = { -1, -1 };
@@ -29401,6 +29609,8 @@ static void advancePatrolStationIndex(ROLSettings *cfg, int numWps) {
     }
     if (s_patrolStationIdx >= 0 && s_patrolStationIdx < 80) {
         s_stationVisitedAt[s_patrolStationIdx] = nowP;
+        s_recentPatrolRing[s_recentPatrolRingCursor % 6] = s_patrolStationIdx;
+        s_recentPatrolRingCursor++;
     }
     ensureCharacterPatrolPersonality(cfg);
     s_charStepsInCurDir++;
@@ -29416,7 +29626,6 @@ static void advancePatrolStationIndex(ROLSettings *cfg, int numWps) {
         loadLearnedHotspotsIfNeeded();
         int step = (s_charPatrolDir >= 0) ? 1 : -1;
         int nextIdx = ((s_patrolStationIdx + step) % numWps + numWps) % numWps;
-        // Nếu trạm kế tiếp đang bị người lạ tranh bãi -> nhảy tiếp thêm 1 trạm về phía trước
         if (numWps >= 4) {
             TileCoord wpNext;
             [cfg.customPatrolWaypoints[nextIdx] getValue:&wpNext];
@@ -29434,16 +29643,19 @@ static void advancePatrolStationIndex(ROLSettings *cfg, int numWps) {
         return;
     }
 
-    // Thỉnh thoảng đảo chiều tuần tra tự nhiên (~4% sau >= 8 trạm) để tránh đi vòng lặp máy móc
-    if (numWps >= 10 && s_charStepsInCurDir >= 8 && arc4random_uniform(100) < 4) {
-        s_charPatrolDir = -s_charPatrolDir;
-        s_charStepsInCurDir = 0;
+    // Đảo chiều ngẫu nhiên không cố định ngưỡng (sau 5..14 trạm tuỳ lần, xác suất 8..15%) để không bao giờ lặp 1 vòng tròn cố định!
+    static int s_nextDirFlipMinSteps = 7;
+    if (numWps >= 8 && s_charStepsInCurDir >= s_nextDirFlipMinSteps) {
+        uint32_t flipProb = 8u + (s_charPatrolSeed % 8u);
+        if (arc4random_uniform(100) < flipProb) {
+            s_charPatrolDir = -s_charPatrolDir;
+            s_charStepsInCurDir = 0;
+            s_nextDirFlipMinSteps = 5 + (int)arc4random_uniform(10);
+        }
     }
 
     loadLearnedHotspotsIfNeeded();
 
-    // Chấm điểm toàn bộ trạm dựa trên: (1) Mật độ quái đã nghiên cứu (hotspot), (2) Tránh trạm đông người,
-    // (3) Tránh quay lại trạm vừa đi qua (< 25s), (4) Ưu tiên bước kế tiếp tự nhiên theo hướng riêng!
     struct { int idx; float score; } topCands[80];
     int candN = 0;
     int defaultNext = ((s_patrolStationIdx + s_charPatrolDir) % numWps + numWps) % numWps;
@@ -29453,12 +29665,19 @@ static void advancePatrolStationIndex(ROLSettings *cfg, int numWps) {
         TileCoord wp;
         [cfg.customPatrolWaypoints[i] getValue:&wp];
 
-        float sc = 10.0f;
-        if (i == defaultNext) sc += 4.5f;
+        // Thêm nhiễu khám phá ngẫu nhiên 0..3.6 điểm mỗi lần chọn để 2 vòng tuần tra liên tiếp không bao giờ chọn hệt nhau
+        float sc = 10.0f + (float)rolHumanRand(0.0, 3.6);
+        if (i == defaultNext) sc += 3.6f;
         int stepDiff = ((i - s_patrolStationIdx) * s_charPatrolDir % numWps + numWps) % numWps;
-        if (stepDiff >= 1 && stepDiff <= 3) sc += (4.0f - (float)stepDiff);
+        if (stepDiff >= 1 && stepDiff <= 3) sc += (3.8f - (float)stepDiff * 0.9f);
 
-        // Cộng điểm từ Bãi Quái Đông đã quan sát gần trạm (bán kính 11 ô) & trừ điểm nếu đang bị KS đông người!
+        for (int rIdx = 0; rIdx < 6; rIdx++) {
+            if (s_recentPatrolRing[rIdx] == i) {
+                sc -= 14.0f;
+                break;
+            }
+        }
+
         for (int h = 0; h < s_learnedHotspotCount; h++) {
             if (s_learnedHotspots[h].mapId != curMapId) continue;
             float dh = hypotf((float)(s_learnedHotspots[h].coord.x - wp.x), (float)(s_learnedHotspots[h].coord.y - wp.y));
@@ -29469,13 +29688,12 @@ static void advancePatrolStationIndex(ROLSettings *cfg, int numWps) {
                 }
             }
         }
-        if (s_stationVisitedAt[i] > 0 && (nowP - s_stationVisitedAt[i] < 24.0)) {
-            sc -= 22.0f;
+        if (s_stationVisitedAt[i] > 0 && (nowP - s_stationVisitedAt[i] < 32.0)) {
+            sc -= 24.0f;
         }
         topCands[candN++] = { i, sc };
     }
 
-    // Sắp xếp giảm dần theo điểm và chọn NGẪU NHIÊN có trọng số trong top 3 bãi tốt nhất
     if (candN > 0) {
         for (int a = 0; a < candN - 1; a++) {
             for (int b = a + 1; b < candN; b++) {
@@ -29484,9 +29702,12 @@ static void advancePatrolStationIndex(ROLSettings *cfg, int numWps) {
                 }
             }
         }
-        int pool = MIN(3, candN);
+        int pool = MIN(4, candN);
         uint32_t r = arc4random_uniform(100);
-        int pickPos = (pool == 1 || r < 58) ? 0 : ((pool == 2 || r < 86) ? 1 : 2);
+        int pickPos = 0;
+        if (pool >= 4 && r >= 88) pickPos = 3;
+        else if (pool >= 3 && r >= 68) pickPos = 2;
+        else if (pool >= 2 && r >= 44) pickPos = 1;
         s_patrolStationIdx = topCands[pickPos].idx;
     } else {
         s_patrolStationIdx = defaultNext;
@@ -31478,13 +31699,26 @@ static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg
     }
     if (s_inWorldRestUntil > 0.0) {
         if (now < s_inWorldRestUntil && !isHeroActivelyTakingDamage() && getHeroHpPercent() >= 72.0f) {
+            static NSTimeInterval s_nextRestGlanceAt = 0;
+            if (now >= s_nextRestGlanceAt) {
+                s_nextRestGlanceAt = now + rolHumanRand(9.0, 26.0);
+                void *pGlance = GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL;
+                if (pGlance && (uintptr_t)pGlance > 0x100000000 && arc4random_uniform(100) < 48) {
+                    float curYaw = *(float *)((uintptr_t)pGlance + 0x64);
+                    float dYaw = (arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(12.0, 48.0);
+                    float nextYaw = fmodf(curYaw + dYaw + 360.0f, 360.0f);
+                    *(float *)((uintptr_t)pGlance + 0x64) = nextYaw;
+                    *(float *)((uintptr_t)pGlance + 0x1b0) = nextYaw;
+                }
+            }
             g_statusText = [NSString stringWithFormat:@"☕ Đang nghỉ tay tự nhiên tại chỗ (còn %ds, không thoát game)...", (int)ceil(s_inWorldRestUntil - now)];
             return true;
         }
         s_inWorldRestUntil = 0;
-        s_nextInWorldRestAt = now + rolHumanRand(9000.0, 20400.0) * (double)rp.tempoScale;
+        s_nextInWorldRestAt = now + rolHumanRand(7800.0, 19800.0) * (double)rp.tempoScale;
     } else if (now >= s_nextInWorldRestAt && !isHeroActivelyTakingDamage() && getHeroHpPercent() >= 84.0f && g_botState == ROLBotStateFarming) {
-        double restSec = rolHumanRand(65.0, 165.0) * (double)rp.tempoScale;
+        // Đa dạng thời lượng nghỉ tay: lúc thì dừng 28-55s uống nước/nhìn điện thoại, lúc thì nghỉ 65-160s
+        double restSec = ((arc4random_uniform(100) < 45) ? rolHumanRand(28.0, 58.0) : rolHumanRand(65.0, 160.0)) * (double)rp.tempoScale;
         if (restSec > 180.0) restSec = 180.0;
         s_inWorldRestUntil = now + restSec;
         stopHelperOnlyIfActive(bootstrap);
@@ -32987,16 +33221,33 @@ static void hook_GameBootstrap_Update(void *self) {
             static NSTimeInterval s_lastStatAddSendTime = 0;
             static double s_nextStatClickGap = 0.45;
             static int s_statClickStreak = 0;
+            static int s_targetStatBatchPts = 5;
+            static bool s_statDrainingActive = false;
             if (unspent > 0 && unspent < 50000) {
                 ROLHumanPersona statPersona = getHumanPersona(cfg);
+                int needXbowStrUrgent = 0, needXbowAgiUrgent = 0;
+                getElfPendingCrossbowStatTargets(loginPtr, cfg, &needXbowStrUrgent, &needXbowAgiUrgent, NULL, NULL);
+                int curStrNow = (g_offset_login_str > 0) ? *(int32_t *)((uintptr_t)loginPtr + g_offset_login_str) : 0;
+                int curAgiNow = (g_offset_login_agi > 0) ? *(int32_t *)((uintptr_t)loginPtr + g_offset_login_agi) : 0;
+                bool urgentGearStat = (cfg.heroLevel < 35) ||
+                                      (needXbowStrUrgent > 0 && curStrNow < needXbowStrUrgent) ||
+                                      (needXbowAgiUrgent > 0 && curAgiNow < needXbowAgiUrgent);
                 if (s_unspentFirstSeen == 0) {
                     s_unspentFirstSeen = now;
-                    // Chờ tự nhiên như người chơi mở bảng C cộng điểm (đang giao tranh chờ lâu hơn lúc đứng rảnh)
                     bool busyFightingStat = isHeroActivelyTakingDamage();
-                    s_unspentInitialPause = rolHumanAsymRand(busyFightingStat ? 1.8 : 1.0, busyFightingStat ? 4.2 : 2.6, statPersona.seed ^ 0x57A7u) * statPersona.tempoScale;
+                    // Ở cấp >= 35 khi không cần STR/AGI gấp để đeo vũ khí mới: đôi khi tích 1..3 level (5..15 điểm) hoặc chờ 18..75s mới mở bảng cộng điểm như người thật!
+                    s_targetStatBatchPts = urgentGearStat ? 1 : (5 * (1 + (int)arc4random_uniform(3)));
+                    double baseWaitLo = urgentGearStat ? (busyFightingStat ? 1.8 : 1.0) : 14.0;
+                    double baseWaitHi = urgentGearStat ? (busyFightingStat ? 4.2 : 2.6) : 68.0;
+                    s_unspentInitialPause = rolHumanAsymRand(baseWaitLo, baseWaitHi, statPersona.seed ^ arc4random()) * statPersona.tempoScale;
                     s_statClickStreak = 0;
+                    s_statDrainingActive = false;
                 }
-                if ((now - s_unspentFirstSeen >= s_unspentInitialPause) && (now - s_lastStatAddSendTime >= s_nextStatClickGap)) {
+                if (!s_statDrainingActive && (urgentGearStat || unspent >= s_targetStatBatchPts || (now - s_unspentFirstSeen >= s_unspentInitialPause))) {
+                    s_statDrainingActive = true;
+                }
+                double initialReadyWait = urgentGearStat ? s_unspentInitialPause : MIN(s_unspentInitialPause, 2.4);
+                if (s_statDrainingActive && (now - s_unspentFirstSeen >= initialReadyWait) && (now - s_lastStatAddSendTime >= s_nextStatClickGap)) {
                     s_lastStatAddSendTime = now;
                     s_statClickStreak++;
                     // Nhịp bấm từng điểm tự nhiên theo persona (cứ 4-7 click lại nghỉ 0.85-1.75s như ngón tay người thật)
@@ -33059,25 +33310,33 @@ static void hook_GameBootstrap_Update(void *self) {
             } else {
                 s_unspentFirstSeen = 0;
                 s_statClickStreak = 0;
+                s_statDrainingActive = false;
             }
         }
     }
     
-    // --- TỰ ĐỘNG NÉN NGỌC (AUTO MIX JEWELS ĐỊNH KỲ 10S KHI CÓ >= 10 VIÊN) ---
-    static NSTimeInterval s_lastAutoMixTime = 0;
-    if (cfg.isBotRunning && cfg.autoMixJewelsEnabled && (now - s_lastAutoMixTime >= 10.0)) {
-        s_lastAutoMixTime = now;
+    // --- TỰ ĐỘNG NÉN NGỌC (CHU KỲ & NGƯỠNG NGẪU NHIÊN 10..13 VIÊN, KHÔNG LẶP ĐÚNG 10.0S!) ---
+    static NSTimeInterval s_nextAutoMixCheckAt = 0;
+    static int s_nextBlessMixTarget = 11;
+    static int s_nextSoulMixTarget = 11;
+    if (cfg.isBotRunning && cfg.autoMixJewelsEnabled && now >= s_nextAutoMixCheckAt) {
+        s_nextAutoMixCheckAt = now + rolHumanRand(16.0, 48.0);
         void *lMixPtr = s_currentLoginClient ? s_currentLoginClient : getLoginClient(self);
         if (!lMixPtr) lMixPtr = g_loginClient;
         if (lMixPtr && MuLoginClient_SendJewelMix) {
             NSDictionary *inv = getInventoryLootSummary(self);
             int bCnt = [inv[@"bless"] intValue];
             int sCnt = [inv[@"soul"] intValue];
-            if (bCnt >= 10) {
-                ROL_Log(@"[ROLAuto AutoMix] 💎 Túi có %d Bless >= 10. Tự động nén thành Cụm 10 viên từ xa!", bCnt);
-                MuLoginClient_SendJewelMix(lMixPtr, 0, 0); // 0 = Bless, 0 = 10 pack
-            } else if (sCnt >= 10) {
-                ROL_Log(@"[ROLAuto AutoMix] 💎 Túi có %d Soul >= 10. Tự động nén thành Cụm 10 viên từ xa!", sCnt);
+            int emptyBag = [inv[@"empty_slots"] intValue];
+            int effBlessTgt = (emptyBag <= 6) ? 10 : s_nextBlessMixTarget;
+            int effSoulTgt = (emptyBag <= 6) ? 10 : s_nextSoulMixTarget;
+            if (bCnt >= effBlessTgt) {
+                s_nextBlessMixTarget = 10 + (int)arc4random_uniform(4); // Lần tới nén ở mốc 10, 11, 12 hoặc 13 viên
+                ROL_Log(@"[ROLAuto AutoMix] 💎 Túi có %d Bless >= %d. Tự động nén thành Cụm 10 viên!", bCnt, effBlessTgt);
+                MuLoginClient_SendJewelMix(lMixPtr, 0, 0);
+            } else if (sCnt >= effSoulTgt) {
+                s_nextSoulMixTarget = 10 + (int)arc4random_uniform(4);
+                ROL_Log(@"[ROLAuto AutoMix] 💎 Túi có %d Soul >= %d. Tự động nén thành Cụm 10 viên!", sCnt, effSoulTgt);
                 MuLoginClient_SendJewelMix(lMixPtr, 1, 0); // 1 = Soul, 0 = 10 pack
             }
         }
@@ -35555,15 +35814,26 @@ run_main_fsm:
             // Đã tối ưu hóa loại bỏ Micro-Break dừng bước đột ngột để nhân vật di chuyển 100% mượt mà, không giật cục.
 
             // ==============================================================================
-            // 1. TỰ ĐỘNG UỐNG MÁU & MANA BẢO VỆ MẠNG SỐNG (ÁP DỤNG MỌI CHẾ ĐỘ CHIẾN ĐẤU)
+            // 1. TỰ ĐỘNG UỐNG MÁU & MANA BẢO VỆ MẠNG SỐNG (NGƯỠNG ĐỘNG MỖI LẦN UỐNG THEO NGÀY & CÁ TÍNH)
             // ==============================================================================
             @try {
-                if (getHeroHpPercent() < 70.0f) {
-                    if (GameBootstrap_HelperDrinkHpPotion) GameBootstrap_HelperDrinkHpPotion(self);
+                ROLHumanPersona farmPotP = getHumanPersona(cfg);
+                static float s_dynFarmHpThresh = 0.0f;
+                static float s_dynFarmMpThresh = 0.0f;
+                if (s_dynFarmHpThresh <= 1.0f) {
+                    s_dynFarmHpThresh = fminf(84.0f, fmaxf(61.0f, farmPotP.hpPotionBasePct + (float)rolHumanRand(-4.5, 4.5)));
                 }
-                if (getHeroMpPercent() < 50.0f) {
+                if (s_dynFarmMpThresh <= 1.0f) {
+                    s_dynFarmMpThresh = fminf(56.0f, fmaxf(29.0f, farmPotP.mpPotionBasePct + (float)rolHumanRand(-5.5, 5.5)));
+                }
+                if (getHeroHpPercent() < s_dynFarmHpThresh) {
+                    if (GameBootstrap_HelperDrinkHpPotion) GameBootstrap_HelperDrinkHpPotion(self);
+                    s_dynFarmHpThresh = fminf(84.0f, fmaxf(61.0f, farmPotP.hpPotionBasePct + (float)rolHumanRand(-4.8, 4.8)));
+                }
+                if (getHeroMpPercent() < s_dynFarmMpThresh) {
                     if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(self);
                     else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
+                    s_dynFarmMpThresh = fminf(56.0f, fmaxf(29.0f, farmPotP.mpPotionBasePct + (float)rolHumanRand(-6.0, 6.0)));
                 }
             } @catch (id ex) {}
 
@@ -35867,32 +36137,47 @@ run_main_fsm:
                         g_statusText = [NSString stringWithFormat:@"Đã dọn xong bãi! Đang lùi về tâm bãi (%.1f > %d ô)...", distFromCenter, radius];
                     }
                 } else {
-                    static int s_radiusPatrolIdx = 0;
+                    static TileCoord s_radiusRandomTgt = { 0, 0 };
+                    static float s_lastRadiusAngleRad = 0.0f;
                     static NSTimeInterval s_radiusStationStartTime = 0;
-                    if (s_radiusStationStartTime == 0) s_radiusStationStartTime = now;
-
+                    static double s_radiusNextTimeoutSec = 3.2;
                     int r = MAX(2, MIN((int)cfg.farmRadius - 1, 8));
-                    TileCoord rawRadiusPts[5] = {
-                        { cfg.targetSpot.x,     cfg.targetSpot.y },
-                        { cfg.targetSpot.x + r, cfg.targetSpot.y },
-                        { cfg.targetSpot.x,     cfg.targetSpot.y + r },
-                        { cfg.targetSpot.x - r, cfg.targetSpot.y },
-                        { cfg.targetSpot.x,     cfg.targetSpot.y - r }
+                    auto pickRandomRadiusPoint = ^TileCoord(void) {
+                        for (int tr = 0; tr < 6; tr++) {
+                            // Đổi hướng ít nhất ±75 độ so với điểm vừa đi, kết hợp bán kính ngẫu nhiên 0.45r..1.0r -> không bao giờ đi hình chữ thập cố định!
+                            float deltaAng = (1.31f + (float)rolHumanRand(0.0, 3.66)) * (arc4random_uniform(2) == 0 ? 1.0f : -1.0f);
+                            float ang = fmodf(s_lastRadiusAngleRad + deltaAng + 6.2831853f, 6.2831853f);
+                            float radLen = (float)r * (float)rolHumanRand(0.45, 1.00);
+                            TileCoord cand = {
+                                cfg.targetSpot.x + (int)lroundf(cosf(ang) * radLen),
+                                cfg.targetSpot.y + (int)lroundf(sinf(ang) * radLen)
+                            };
+                            if (cand.x > 5 && cand.x < 250 && cand.y > 5 && cand.y < 250 &&
+                                SafeAStar::isRawWalkable(self, cand.x, cand.y) &&
+                                SafeAStar::hasLineOfSight(self, cfg.targetSpot, cand, false)) {
+                                s_lastRadiusAngleRad = ang;
+                                return cand;
+                            }
+                        }
+                        return SafeAStar::snapToWalkable(self, cfg.targetSpot);
                     };
 
-                    TileCoord currentRadiusTgt = SafeAStar::snapToWalkable(self, rawRadiusPts[s_radiusPatrolIdx % 5]);
-                    float distToRadiusPt = hypotf((float)(cfg.currentCoord.x - currentRadiusTgt.x), (float)(cfg.currentCoord.y - currentRadiusTgt.y));
-
-                    // Nếu đã tới điểm (<= 1.8 ô) hoặc bị kẹt vật cản quá 3.0s -> Chuyển sang điểm kế tiếp ngay
-                    if (distToRadiusPt <= 1.8f || (now - s_radiusStationStartTime >= 3.0)) {
-                        s_radiusPatrolIdx = (s_radiusPatrolIdx + 1) % 5;
+                    if (s_radiusStationStartTime == 0 || s_radiusRandomTgt.x <= 0) {
                         s_radiusStationStartTime = now;
-                        currentRadiusTgt = SafeAStar::snapToWalkable(self, rawRadiusPts[s_radiusPatrolIdx % 5]);
+                        s_radiusNextTimeoutSec = rolHumanRand(2.2, 4.6);
+                        s_radiusRandomTgt = pickRandomRadiusPoint();
                     }
-                    stepTowardsTarget(self, cfg.currentCoord, currentRadiusTgt);
+
+                    float distToRadiusPt = hypotf((float)(cfg.currentCoord.x - s_radiusRandomTgt.x), (float)(cfg.currentCoord.y - s_radiusRandomTgt.y));
+                    if (distToRadiusPt <= (float)rolHumanRand(1.5, 2.3) || (now - s_radiusStationStartTime >= s_radiusNextTimeoutSec)) {
+                        s_radiusStationStartTime = now;
+                        s_radiusNextTimeoutSec = rolHumanRand(2.2, 4.6);
+                        s_radiusRandomTgt = pickRandomRadiusPoint();
+                    }
+                    stepTowardsTarget(self, cfg.currentCoord, s_radiusRandomTgt);
                     runSmartLoot(self, true);
-                    g_statusText = [NSString stringWithFormat:@"🔄 Tuần tra bán kính %d ô [%d/5] (%d, %d)...",
-                                    radius, (s_radiusPatrolIdx % 5) + 1, currentRadiusTgt.x, currentRadiusTgt.y];
+                    g_statusText = [NSString stringWithFormat:@"🔄 Dạo săn bán kính %d ô (%d, %d)...",
+                                    radius, s_radiusRandomTgt.x, s_radiusRandomTgt.y];
                 }
             } else {
                 // ==============================================================================
@@ -43155,29 +43440,60 @@ static BOOL setup_game_hooks() {
         }
     }
 
-    // Chặn UnityEngine.Analytics & CrashReportHandler nếu được biên dịch vào UnityFramework
-    Il2CppClass *unityAnalyticsCls = p_il2cpp_class_from_name(image, "UnityEngine.Analytics", "Analytics");
-    if (unityAnalyticsCls && p_il2cpp_class_get_methods && p_il2cpp_method_get_name) {
-        void *anIter = NULL;
-        const MethodInfo *anMi = NULL;
-        while ((anMi = p_il2cpp_class_get_methods(unityAnalyticsCls, &anIter)) != NULL) {
-            const char *mn = p_il2cpp_method_get_name(anMi);
-            void *fn = *(void **)anMi;
-            if (!mn || !fn) continue;
-            if (strcmp(mn, "CustomEvent") == 0 || strcmp(mn, "SendEvent") == 0 ||
-                strcmp(mn, "Transaction") == 0 || strcmp(mn, "FlushEvents") == 0) {
-                static void *s_dummyAnalyticsOrig = NULL;
-                ROL_SafeHook(fn, (void *)hook_Analytics_ResultOkZero, &s_dummyAnalyticsOrig, mn);
+    // Chặn UnityEngine.Analytics / PerformanceReporting / CrashReportHandler trên TOÀN BỘ các module IL2CPP (không chỉ Assembly-CSharp!)
+    if (p_il2cpp_domain_get && p_il2cpp_domain_get_assemblies && p_il2cpp_assembly_get_image && p_il2cpp_class_from_name) {
+        Il2CppDomain *anDom = p_il2cpp_domain_get();
+        size_t anAsmCount = 0;
+        const Il2CppAssembly **anAsms = anDom ? p_il2cpp_domain_get_assemblies(anDom, &anAsmCount) : NULL;
+        int hookedAnalyticsFns = 0;
+        for (size_t a = 0; a < anAsmCount; a++) {
+            const Il2CppImage *anImg = p_il2cpp_assembly_get_image(anAsms[a]);
+            if (!anImg) continue;
+            Il2CppClass *unityAnalyticsCls = p_il2cpp_class_from_name(anImg, "UnityEngine.Analytics", "Analytics");
+            if (unityAnalyticsCls && p_il2cpp_class_get_methods && p_il2cpp_method_get_name) {
+                void *anIter = NULL;
+                const MethodInfo *anMi = NULL;
+                while ((anMi = p_il2cpp_class_get_methods(unityAnalyticsCls, &anIter)) != NULL) {
+                    const char *mn = p_il2cpp_method_get_name(anMi);
+                    void *fn = *(void **)anMi;
+                    if (!mn || !fn) continue;
+                    if (strcmp(mn, "CustomEvent") == 0 || strcmp(mn, "SendEvent") == 0 ||
+                        strcmp(mn, "Transaction") == 0 || strcmp(mn, "FlushEvents") == 0 ||
+                        strcmp(mn, "EnableCustomEvent") == 0 || strcmp(mn, "SendEventWithLimit") == 0) {
+                        static void *s_dummyAnalyticsOrig = NULL;
+                        if (ROL_SafeHook(fn, (void *)hook_Analytics_ResultOkZero, &s_dummyAnalyticsOrig, mn)) {
+                            hookedAnalyticsFns++;
+                        }
+                    } else if (strcmp(mn, "set_enabled") == 0 || strcmp(mn, "set_deviceStatsEnabled") == 0 ||
+                               strcmp(mn, "set_initializeOnStartup") == 0) {
+                        void (*setBoolFn)(bool) = (void (*)(bool))fn;
+                        @try { setBoolFn(false); } @catch (id ex) {}
+                    }
+                }
+            }
+            Il2CppClass *perfRepCls = p_il2cpp_class_from_name(anImg, "UnityEngine.Analytics", "PerformanceReporting");
+            if (perfRepCls) {
+                const MethodInfo *mPerfEn = p_il2cpp_class_get_method_from_name(perfRepCls, "set_enabled", 1);
+                if (mPerfEn && *(void **)mPerfEn) {
+                    static void *s_dummyPerfOrig = NULL;
+                    ROL_SafeHook(*(void **)mPerfEn, (void *)hook_CrashReport_SetBool, &s_dummyPerfOrig, "PerformanceReporting.set_enabled");
+                    ((void (*)(bool))(*(void **)mPerfEn))(false);
+                    hookedAnalyticsFns++;
+                }
+            }
+            Il2CppClass *crashRepCls = p_il2cpp_class_from_name(anImg, "UnityEngine.CrashReportHandler", "CrashReportHandler");
+            if (crashRepCls) {
+                const MethodInfo *mCapEx = p_il2cpp_class_get_method_from_name(crashRepCls, "set_enableCaptureExceptions", 1);
+                void *capFn = mCapEx ? *(void **)mCapEx : NULL;
+                if (capFn && !orig_CrashReport_SetBool) {
+                    ROL_SafeHook(capFn, (void *)hook_CrashReport_SetBool, (void **)&orig_CrashReport_SetBool, "CrashReportHandler.set_enableCaptureExceptions");
+                    hook_CrashReport_SetBool(false, NULL);
+                    hookedAnalyticsFns++;
+                }
             }
         }
-    }
-    Il2CppClass *crashRepCls = p_il2cpp_class_from_name(image, "UnityEngine.CrashReportHandler", "CrashReportHandler");
-    if (crashRepCls) {
-        const MethodInfo *mCapEx = p_il2cpp_class_get_method_from_name(crashRepCls, "set_enableCaptureExceptions", 1);
-        void *capFn = mCapEx ? *(void **)mCapEx : NULL;
-        if (capFn && !orig_CrashReport_SetBool) {
-            ROL_SafeHook(capFn, (void *)hook_CrashReport_SetBool, (void **)&orig_CrashReport_SetBool, "CrashReportHandler.set_enableCaptureExceptions");
-            hook_CrashReport_SetBool(false, NULL);
+        if (hookedAnalyticsFns > 0) {
+            ROL_Log(@"[ROLNetBlock] 🛡️ Đã vô hiệu hóa %d hàm UnityEngine.Analytics / PerformanceReporting / CrashReportHandler trên các module IL2CPP!", hookedAnalyticsFns);
         }
     }
 
@@ -43539,7 +43855,22 @@ static BOOL setup_game_hooks() {
             orig_NSURLSession_downloadTaskWithRequest = (id (*)(id, SEL, NSURLRequest *))method_getImplementation(m7);
             method_setImplementation(m7, (IMP)hook_NSURLSession_downloadTaskWithRequest);
         }
-        ROL_Log(@"[ROLNetBlock] ✅ Đã swizzle NSURLSession chặn Unity/Crash/Report Telemetry!");
+        Method m8 = class_getInstanceMethod(clsSession, @selector(uploadTaskWithRequest:fromData:));
+        if (m8) {
+            orig_NSURLSession_uploadTaskWithRequestData = (NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *, NSData *))method_getImplementation(m8);
+            method_setImplementation(m8, (IMP)hook_NSURLSession_uploadTaskWithRequestData);
+        }
+        Method m9 = class_getInstanceMethod(clsSession, @selector(uploadTaskWithRequest:fromFile:));
+        if (m9) {
+            orig_NSURLSession_uploadTaskWithRequestFile = (NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *, NSURL *))method_getImplementation(m9);
+            method_setImplementation(m9, (IMP)hook_NSURLSession_uploadTaskWithRequestFile);
+        }
+        Method m10 = class_getInstanceMethod(clsSession, @selector(uploadTaskWithStreamedRequest:));
+        if (m10) {
+            orig_NSURLSession_uploadTaskWithStreamedRequest = (NSURLSessionUploadTask *(*)(id, SEL, NSURLRequest *))method_getImplementation(m10);
+            method_setImplementation(m10, (IMP)hook_NSURLSession_uploadTaskWithStreamedRequest);
+        }
+        ROL_Log(@"[ROLNetBlock] ✅ Đã swizzle đầy đủ 10 hàm NSURLSession (gồm cả UnityWebRequest upload delegate) chặn Telemetry/Report!");
     }
     s_rolPauseAsyncLog = NO;
 
