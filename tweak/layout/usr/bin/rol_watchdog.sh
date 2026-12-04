@@ -38,6 +38,51 @@ find_docs_dir() {
     fi
 }
 
+# Đọc trạng thái rol_in_game từ cả Preferences / tmp / Documents (chống sandbox hoặc thiếu quyền đọc container)
+read_in_game_flag() {
+    for P in "$DOCS_DIR/rol_in_game" "/var/mobile/Library/Preferences/rol_in_game" "/private/var/tmp/rol_in_game"; do
+        if [ -n "$P" ] && [ -f "$P" ]; then
+            V=$(cat "$P" 2>/dev/null | tr -d '\r\n ')
+            if [ "$V" = "1" ]; then
+                echo "1"
+                return
+            fi
+        fi
+    done
+    echo "0"
+}
+
+# Đọc timestamp heartbeat mới nhất từ Documents / Preferences / tmp
+read_latest_heartbeat() {
+    BEST_HB=0
+    for P in "$DOCS_DIR/rol_heartbeat" "/var/mobile/Library/Preferences/rol_heartbeat" "/private/var/tmp/rol_heartbeat"; do
+        if [ -n "$P" ] && [ -f "$P" ]; then
+            V=$(cat "$P" 2>/dev/null | tr -d '\r\n ')
+            case "$V" in
+                ''|*[!0-9]*) ;;
+                *) [ "$V" -gt "$BEST_HB" ] && BEST_HB="$V" ;;
+            esac
+        fi
+    done
+    echo "$BEST_HB"
+}
+
+# Xóa sạch tín hiệu phiên cũ và khôi phục độ sáng màn hình (tránh kẹt màn đen 0% khi khởi động lại game)
+clear_game_session_signals() {
+    [ -n "$DOCS_DIR" ] && rm -f "$DOCS_DIR/rol_in_game" "$DOCS_DIR/rol_heartbeat" 2>/dev/null
+    echo "0" > "/var/mobile/Library/Preferences/rol_in_game" 2>/dev/null
+    echo "0" > "/private/var/tmp/rol_in_game" 2>/dev/null
+    rm -f "/var/mobile/Library/Preferences/rol_heartbeat" "/private/var/tmp/rol_heartbeat" 2>/dev/null
+    echo "0" > "/var/mobile/Library/Preferences/rol_auto_dim_active" 2>/dev/null
+    echo "0" > "/private/var/tmp/rol_auto_dim_active" 2>/dev/null
+}
+
+# Dọn bớt file stackshot / gpuEvent cũ trong CrashReporter (giữ 6 bản mới nhất để tránh đầy hàng chục MB ổ cứng)
+prune_old_crash_logs() {
+    ls -t /var/mobile/Library/Logs/CrashReporter/stacks-*.ips 2>/dev/null | tail -n +7 | xargs rm -f 2>/dev/null || true
+    ls -t /var/mobile/Library/Logs/CrashReporter/gpuEvent-RealmofLegends-*.ips 2>/dev/null | tail -n +7 | xargs rm -f 2>/dev/null || true
+}
+
 # Đọc cooldown_until (Unix timestamp) từ file JSON nếu có
 get_existing_cooldown_until() {
     CD_SRC=""
@@ -109,7 +154,9 @@ run_cooldown_sleep() {
     done
 
     rm -f "$COOLDOWN_FILE" "/private/var/tmp/rol_login_fail" 2>/dev/null
-    [ -n "$DOCS_DIR" ] && rm -f "$DOCS_DIR/rol_login_cooldown.json" "$DOCS_DIR/rol_login_fail" "$DOCS_DIR/rol_heartbeat" "$DOCS_DIR/rol_in_game" 2>/dev/null
+    [ -n "$DOCS_DIR" ] && rm -f "$DOCS_DIR/rol_login_cooldown.json" "$DOCS_DIR/rol_login_fail" 2>/dev/null
+    clear_game_session_signals
+    prune_old_crash_logs
 
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] 🔔 Đã kết thúc thời gian nghỉ ${MIN}m ${SEC}s (${CD_REASON})! Clear RAM và mở game thử login lại..." >> "$LOG_FILE"
     LOGIN_FAIL_COUNT=0
@@ -144,9 +191,10 @@ handle_login_failure() {
     # 1. Thoát app game hoàn toàn
     killall -9 RealmofLegends 2>/dev/null
     if [ -n "$DOCS_DIR" ]; then
-        rm -f "$DOCS_DIR/rol_in_game" "$DOCS_DIR/rol_login_fail" 2>/dev/null
+        rm -f "$DOCS_DIR/rol_login_fail" 2>/dev/null
     fi
     rm -f "/private/var/tmp/rol_login_fail" 2>/dev/null
+    clear_game_session_signals
 
     # 2. Kiểm tra nếu gặp "Server bảo trì", "nghỉ định kỳ 2-5h" hoặc yêu cầu cooldown bắt buộc từ Tweak
     if [ "$FAIL_REASON" = "scheduled_rest" ]; then
@@ -284,10 +332,7 @@ while true; do
 
         # 2. Kiểm tra tiến trình game có đang chạy không
         if ! killall -0 RealmofLegends 2>/dev/null; then
-            IN_GAME="0"
-            if [ -n "$DOCS_DIR" ] && [ -f "$DOCS_DIR/rol_in_game" ]; then
-                IN_GAME=$(cat "$DOCS_DIR/rol_in_game" 2>/dev/null | tr -d '\r\n ')
-            fi
+            IN_GAME=$(read_in_game_flag)
 
             # Nếu game bị tắt trong lúc CHƯA vào được trong game -> Tính là thất bại login!
             if [ "$IN_GAME" != "1" ]; then
@@ -299,9 +344,8 @@ while true; do
                 echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] ⚠️ Game bị crash khi đang chơi bình thường! Tạm nghỉ 25s để server giải phóng socket cũ..." >> "$LOG_FILE"
                 LOGIN_FAIL_COUNT=0
                 echo "0" > "$FAIL_COUNT_FILE"
-                if [ -n "$DOCS_DIR" ]; then
-                    rm -f "$DOCS_DIR/rol_in_game" "$DOCS_DIR/rol_heartbeat"
-                fi
+                clear_game_session_signals
+                prune_old_crash_logs
                 sleep 25
                 /var/jb/usr/bin/rol_sysproxy --clear-ram >/dev/null 2>&1 || true
                 uiopen --bundleid "$APP_BUNDLE"
@@ -312,10 +356,7 @@ while true; do
         fi
 
         # 3. Game đang chạy -> Kiểm tra trạng thái trong game
-        IN_GAME="0"
-        if [ -n "$DOCS_DIR" ] && [ -f "$DOCS_DIR/rol_in_game" ]; then
-            IN_GAME=$(cat "$DOCS_DIR/rol_in_game" 2>/dev/null | tr -d '\r\n ')
-        fi
+        IN_GAME=$(read_in_game_flag)
 
         if [ "$IN_GAME" != "1" ]; then
             # Đang ở màn hình đăng nhập / nạp game
@@ -345,11 +386,9 @@ while true; do
                 continue
             fi
             HB_DIFF=0
-            if [ -n "$DOCS_DIR" ] && [ -f "$DOCS_DIR/rol_heartbeat" ]; then
-                HB=$(cat "$DOCS_DIR/rol_heartbeat" 2>/dev/null | tr -d '\r\n ')
-                if [ -n "$HB" ] && [ "$HB" -eq "$HB" ] 2>/dev/null; then
-                    HB_DIFF=$((NOW - HB))
-                fi
+            HB=$(read_latest_heartbeat)
+            if [ "$HB" -gt 0 ] 2>/dev/null; then
+                HB_DIFF=$((NOW - HB))
             fi
 
             # Kiểm tra lỗi GPU Reset / BIF0 page fault (gpuEvent-RealmofLegends-*.ips) mới phát sinh:
@@ -376,21 +415,22 @@ while true; do
                 fi
 
                 if [ "$GPU_FAULT_STALLED" -eq 1 ]; then
-                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] 🚨 Phát hiện Metal GPU BIF0 Fault treo cứng màn hình ($(basename "$LATEST_GPU_IPS"), hb_diff=${HB_DIFF}s, lần ${FREEZE_RESTART_COUNT}/2 trong 1h) -> Khởi động lại game sạch!" >> "$LOG_FILE"
+                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] 🚨 Phát hiện Metal GPU BIF0 Fault treo cứng màn hình ($(basename "$LATEST_GPU_IPS"), hb_diff=${HB_DIFF}s, lần ${FREEZE_RESTART_COUNT}/4 trong 1h) -> Khởi động lại game sạch!" >> "$LOG_FILE"
                 else
-                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] ⚠️ Heartbeat bị đơ hoàn toàn ${HB_DIFF}s (> 60s, lần ${FREEZE_RESTART_COUNT}/2 trong 1h)!" >> "$LOG_FILE"
+                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] ⚠️ Heartbeat bị đơ hoàn toàn ${HB_DIFF}s (> 60s, lần ${FREEZE_RESTART_COUNT}/4 trong 1h)!" >> "$LOG_FILE"
                 fi
 
-                if [ "$FREEZE_RESTART_COUNT" -ge 3 ]; then
+                if [ "$FREEZE_RESTART_COUNT" -ge 5 ]; then
                     FREEZE_RESTART_COUNT=0
                     FREEZE_RESTART_WIN_START=$NOW
-                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] 🛡️ Đã treo lặp >= 3 lần trong 1 giờ -> Nghỉ an toàn 15 phút để bảo vệ tài khoản (tránh thoát ra vào lại liên tục)!" >> "$LOG_FILE"
-                    run_cooldown_sleep 900 "frequent_freeze" 3
+                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ROL Watchdog] 🛡️ Đã treo lặp >= 5 lần trong 1 giờ -> Nghỉ an toàn 10 phút để bảo vệ tài khoản & làm mát GPU!" >> "$LOG_FILE"
+                    run_cooldown_sleep 600 "frequent_freeze" 5
                     continue
                 fi
 
                 killall -9 RealmofLegends 2>/dev/null
-                rm -f "$DOCS_DIR/rol_in_game" "$DOCS_DIR/rol_heartbeat"
+                clear_game_session_signals
+                prune_old_crash_logs
                 sleep 25
                 /var/jb/usr/bin/rol_sysproxy --clear-ram >/dev/null 2>&1 || true
                 uiopen --bundleid "$APP_BUNDLE"

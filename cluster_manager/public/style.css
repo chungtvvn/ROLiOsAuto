@@ -791,3 +791,93 @@ body {
   padding: 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.04);
 }
+
+/* ============================================================================
+   IP GROUP BEACON & MULTI-DEVICE COLOR HIGHLIGHTING
+   ============================================================================ */
+@keyframes ipBeaconGlowPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 1px var(--beacon-color, #10b981), 0 0 22px -2px var(--beacon-color, #10b981);
+  }
+  50% {
+    box-shadow: 0 0 0 3px var(--beacon-color, #10b981), 0 0 34px 2px var(--beacon-color, #10b981);
+  }
+}
+
+.ip-group-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(295px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.ip-group-card {
+  position: relative;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid #334155;
+  border-left: 6px solid var(--grp-color, #10b981);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: transform 0.18s ease, opacity 0.18s ease, box-shadow 0.18s ease;
+}
+
+.ip-group-card.beacon-selected {
+  border-color: var(--grp-color, #10b981);
+  box-shadow: 0 0 22px -4px var(--grp-color, #10b981);
+  transform: translateY(-1px);
+}
+
+.ip-group-card.beacon-dimmed {
+  opacity: 0.46;
+}
+
+.cluster-block.ip-cluster-selected {
+  border: 2px solid var(--beacon-color, #10b981) !important;
+  box-shadow: 0 0 26px -6px var(--beacon-color, #10b981) !important;
+}
+
+.cluster-block.ip-cluster-muted {
+  opacity: 0.42;
+  transition: opacity 0.2s ease;
+}
+
+.device-card.ip-beacon-active {
+  border: 2.5px solid var(--beacon-color, #10b981) !important;
+  animation: ipBeaconGlowPulse 1.8s ease-in-out infinite;
+  position: relative;
+}
+
+.device-card.ip-beacon-muted {
+  opacity: 0.28;
+  filter: grayscale(0.55) saturate(0.35);
+  transition: opacity 0.2s ease, filter 0.2s ease;
+}
+
+.ip-beacon-card-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  margin-bottom: 7px;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+}
+
+.ip-group-mini-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  margin-bottom: 5px;
+  font-size: 11px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}

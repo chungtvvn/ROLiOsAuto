@@ -150,12 +150,85 @@ function renderBlockedResourcesBanner(bs) {
   `;
 }
 
+let ipBeaconDurationChoice = 120;
+
+function escJsAttr(val) {
+  return String(val ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+}
+
+function isBrightHexColor(hex) {
+  const clean = String(hex || '').replace('#', '').trim();
+  if (clean.length !== 6) return false;
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) > 0.62;
+}
+
+async function triggerIpBeacon(mode, ipGroupKey = '') {
+  const durEl = document.getElementById('ipBeaconDurationSelect');
+  if (durEl && parseInt(durEl.value, 10) > 0) {
+    ipBeaconDurationChoice = parseInt(durEl.value, 10);
+  }
+  const curBeacon = (currentSummaryData && currentSummaryData.ipBeacon) || {};
+  let finalMode = mode;
+  // Bấm lại vào đúng nhóm đang sáng -> tắt nhanh tiện lợi
+  if (mode === 'group' && curBeacon.active && curBeacon.mode === 'group' && curBeacon.ipGroupKey === ipGroupKey) {
+    finalMode = 'off';
+  }
+  try {
+    const res = await fetch('/api/cluster/ip_beacon', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: finalMode,
+        ipGroupKey,
+        duration: ipBeaconDurationChoice
+      })
+    });
+    const json = await res.json();
+    if (!res.ok || json.error) {
+      showToast('❌ ' + (json.error || 'Không thể phát tín hiệu Báo Cụm IP'));
+      return;
+    }
+    showToast(json.message || 'Đã cập nhật Báo Màu Cụm IP!');
+    await fetchClusterSummary();
+  } catch (e) {
+    alert('Lỗi gọi Báo Cụm IP: ' + e.message);
+  }
+}
+
+function toggleQuickAllIpBeacon() {
+  const banner = document.getElementById('ipLimitAlertBanner');
+  if (banner) {
+    banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  const curBeacon = (currentSummaryData && currentSummaryData.ipBeacon) || {};
+  if (curBeacon.active && curBeacon.mode === 'all') {
+    triggerIpBeacon('off');
+  } else {
+    triggerIpBeacon('all');
+  }
+}
+
 function renderIpLimitBanner(data) {
   const banner = document.getElementById('ipLimitAlertBanner');
   if (!banner) return;
   const groups = data.ipGroups || [];
   const alerts = data.ipAlerts || [];
   const maxPerIp = data.maxAccountsPerIp || 5;
+  const beacon = data.ipBeacon || { active: false, mode: 'off', ipGroupKey: '', remainingSec: 0 };
+
+  const navBtn = document.getElementById('navIpBeaconBtn');
+  if (navBtn) {
+    if (beacon.active) {
+      navBtn.innerHTML = `<span class="icon">🔦</span> Đang Báo IP (${beacon.remainingSec}s) • Tắt`;
+      navBtn.style.background = 'linear-gradient(135deg, #ef4444, #dc2626)';
+    } else {
+      navBtn.innerHTML = `<span class="icon">🎨</span> Báo Màu Cụm IP`;
+      navBtn.style.background = 'linear-gradient(135deg, #0284c7, #7c3aed)';
+    }
+  }
 
   if (!groups.length && !alerts.length) {
     banner.style.display = 'none';
@@ -166,40 +239,116 @@ function renderIpLimitBanner(data) {
   const dangerAlerts = alerts.filter(a => a.severity === 'danger');
   const fullAlerts = alerts.filter(a => a.severity === 'full');
 
-  const chipsHtml = groups.map(g => {
-    const color = g.isOverLimit ? '#ef4444' : (g.isFull ? '#f59e0b' : '#10b981');
-    const bg = g.isOverLimit ? 'rgba(239,68,68,0.16)' : (g.isFull ? 'rgba(245,158,11,0.14)' : 'rgba(16,185,129,0.12)');
-    const icon = g.isOverLimit ? '⛔' : (g.isFull ? '⚠️' : '🛡️');
-    return `<span style="display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:700; color:${color}; background:${bg}; border:1px solid ${color};">
-      ${icon} ${g.label}: <b>${g.count}/${maxPerIp}</b> acc${g.isOverLimit ? ' (VƯỢT GIỚI HẠN!)' : (g.isFull ? ' (Đầy)' : '')}
-    </span>`;
-  }).join('');
-
   let alertBoxesHtml = '';
   if (dangerAlerts.length) {
     alertBoxesHtml += dangerAlerts.map(a => `
       <div style="background: rgba(127, 29, 29, 0.45); border: 1.5px solid #ef4444; color: #fecaca; padding: 10px 14px; border-radius: 8px; margin-top: 8px; font-size: 13px; font-weight: 600;">
-        ${a.message} <span style="color:#fca5a5;">(Máy bị khóa: ${(a.blockedDevices || []).join(', ')})</span>
+        ${escDailyHtml(a.message)} <span style="color:#fca5a5;">(Máy bị khóa: ${escDailyHtml((a.blockedDevices || []).join(', '))})</span>
       </div>
     `).join('');
   } else if (fullAlerts.length) {
     alertBoxesHtml += fullAlerts.map(a => `
       <div style="background: rgba(120, 53, 15, 0.35); border: 1px solid #f59e0b; color: #fde68a; padding: 8px 12px; border-radius: 8px; margin-top: 8px; font-size: 12px;">
-        ${a.message}
+        ${escDailyHtml(a.message)}
       </div>
     `).join('');
   }
 
+  const groupCardsHtml = groups.map(g => {
+    const grpColor = g.colorHex || '#10b981';
+    const textOnColor = isBrightHexColor(grpColor) ? '#090d16' : '#ffffff';
+    const isThisSelected = beacon.active && (beacon.mode === 'all' || beacon.ipGroupKey === g.ipGroupKey);
+    const isThisMuted = beacon.active && beacon.mode === 'group' && beacon.ipGroupKey !== g.ipGroupKey;
+    const capColor = g.isOverLimit ? '#ef4444' : (g.isFull ? '#f59e0b' : '#34d399');
+    const mainIpStr = g.exitIp
+      ? `IP: ${g.exitIp}`
+      : (g.isDirect ? 'IP Gốc (Không Proxy)' : `SOCKS5: ${g.hostPort || g.label}`);
+    const subSockStr = (g.exitIp && g.hostPort && !g.isDirect) ? `SOCKS5: ${g.hostPort}` : (g.isDirect ? 'Trực tiếp Wi-Fi LAN' : '');
+
+    const membersHtml = (g.members || []).map(m => {
+      const mLabel = m.charName ? `${escDailyHtml(m.charName)} (.${escDailyHtml(m.shortIp)})` : escDailyHtml(m.ip);
+      const dot = m.blocked ? '⛔' : (m.online ? '🟢' : '💤');
+      const pillBg = m.online ? 'rgba(30, 41, 59, 0.95)' : 'rgba(15, 23, 42, 0.55)';
+      const pillCol = m.blocked ? '#fca5a5' : (m.online ? '#f8fafc' : '#64748b');
+      return `<span style="display:inline-flex; align-items:center; gap:4px; padding:2px 7px; border-radius:5px; font-size:11px; font-weight:600; background:${pillBg}; color:${pillCol}; border:1px solid ${m.online ? grpColor + '66' : '#334155'};" title="LAN: ${escDailyHtml(m.ip)}${m.server ? ' • ' + escDailyHtml(m.server) : ''}">
+        ${dot} ${mLabel}
+      </span>`;
+    }).join('');
+
+    const isSingleActive = beacon.active && beacon.mode === 'group' && beacon.ipGroupKey === g.ipGroupKey;
+    const btnLabel = isSingleActive
+      ? `⏹ Đang Báo Nhóm Này (${beacon.remainingSec}s) — Bấm Tắt`
+      : `🔦 Báo Nhóm Này (${g.onlineCount ?? g.count}/${g.count} máy)`;
+
+    return `
+      <div class="ip-group-card ${isThisSelected ? 'beacon-selected' : ''} ${isThisMuted ? 'beacon-dimmed' : ''}" style="--grp-color: ${grpColor};">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <div style="display:flex; align-items:center; gap:7px;">
+            <span style="width:13px; height:13px; border-radius:50%; background:${grpColor}; box-shadow:0 0 10px ${grpColor}; display:inline-block;"></span>
+            <span style="font-size:13px; font-weight:800; color:${grpColor};">${escDailyHtml(g.groupCode || 'NHÓM IP')}</span>
+            <span style="font-size:11px; color:#cbd5e1; font-weight:600;">(${escDailyHtml(g.colorName || '')})</span>
+          </div>
+          <span style="padding:2px 8px; border-radius:999px; font-size:11px; font-weight:800; color:${capColor}; background:rgba(15,23,42,0.85); border:1px solid ${capColor};">
+            ${g.count}/${maxPerIp} Acc
+          </span>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px; background:rgba(2, 6, 23, 0.65); padding:6px 9px; border-radius:7px; border:1px solid ${grpColor}44;">
+          <span style="font-family:monospace; font-size:14px; font-weight:800; color:#f8fafc;">🌐 ${escDailyHtml(mainIpStr)}</span>
+          ${subSockStr ? `<span style="font-size:10.5px; color:#94a3b8; font-family:monospace;">${escDailyHtml(subSockStr)}</span>` : ''}
+        </div>
+
+        <div style="display:flex; flex-wrap:wrap; gap:4px; min-height:24px;">
+          ${membersHtml}
+        </div>
+
+        <button class="btn btn-sm" style="width:100%; margin-top:auto; font-weight:800; font-size:12px; padding:6px 10px; border:none; border-radius:7px; cursor:pointer; background:${isSingleActive ? '#ef4444' : grpColor}; color:${isSingleActive ? '#ffffff' : textOnColor};" onclick="triggerIpBeacon('group', '${escJsAttr(g.ipGroupKey)}')">
+          ${btnLabel}
+        </button>
+      </div>
+    `;
+  }).join('');
+
+  const activeStatusPill = beacon.active
+    ? `<span style="display:inline-flex; align-items:center; gap:6px; padding:4px 11px; border-radius:999px; font-size:12px; font-weight:800; background:${beacon.colorHex ? beacon.colorHex + '28' : 'rgba(16,185,129,0.22)'}; color:${beacon.colorHex || '#34d399'}; border:1.5px solid ${beacon.colorHex || '#10b981'};">
+        🔦 ĐANG HIỂN THỊ TRÊN MÁY: ${escDailyHtml(beacon.groupCode || 'TẤT CẢ NHÓM IP')}${beacon.groupLabel ? ' • ' + escDailyHtml(beacon.groupLabel) : ''} (${beacon.remainingSec}s)
+      </span>`
+    : `<span style="font-size:12px; color:#94a3b8;">Chọn 1 nhóm bên dưới hoặc bấm <b>Báo Tất Cả Nhóm IP</b> để các máy cùng IP đồng loạt sáng màu + hiện địa chỉ IP</span>`;
+
   banner.style.display = 'block';
   banner.innerHTML = `
-    <div style="background: rgba(15, 23, 42, 0.78); border: 1px solid ${dangerAlerts.length ? '#ef4444' : '#334155'}; border-radius: 10px; padding: 12px 16px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-        <div style="font-size:13px; font-weight:700; color:${dangerAlerts.length ? '#f87171' : '#38bdf8'};">
-          🔗 PHÂN CỤM THEO SOCKS5 / IP (GIỚI HẠN TỐI ĐA ${maxPerIp} ACCOUNT / IP)
+    <div style="background: rgba(15, 23, 42, 0.84); border: 1px solid ${dangerAlerts.length ? '#ef4444' : (beacon.active ? (beacon.colorHex || '#38bdf8') : '#334155')}; border-radius: 12px; padding: 14px 16px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div style="display:flex; flex-direction:column; gap:4px;">
+          <div style="font-size:14px; font-weight:800; color:${dangerAlerts.length ? '#f87171' : '#38bdf8'};">
+            🎨 CỤM MÁY CÙNG ĐỊA CHỈ IP & BÁO MÀU ĐỒNG LOẠT (${groups.length} NHÓM • TỐI ĐA ${maxPerIp} ACC/IP)
+          </div>
+          <div>${activeStatusPill}</div>
         </div>
-        <div style="display:flex; flex-wrap:wrap; gap:6px;">${chipsHtml}</div>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+          <label style="font-size:11.5px; color:#cbd5e1; display:inline-flex; align-items:center; gap:5px; background:#1e293b; padding:4px 8px; border-radius:7px; border:1px solid #334155;">
+            <span>⏱️ Hiện:</span>
+            <select id="ipBeaconDurationSelect" onchange="ipBeaconDurationChoice=parseInt(this.value,10)||120" style="background:#0f172a; color:#38bdf8; border:1px solid #475569; border-radius:4px; padding:2px 5px; font-weight:700; font-size:11.5px;">
+              <option value="60" ${ipBeaconDurationChoice === 60 ? 'selected' : ''}>60 giây</option>
+              <option value="120" ${ipBeaconDurationChoice === 120 ? 'selected' : ''}>2 phút</option>
+              <option value="300" ${ipBeaconDurationChoice === 300 ? 'selected' : ''}>5 phút</option>
+              <option value="600" ${ipBeaconDurationChoice === 600 ? 'selected' : ''}>10 phút</option>
+            </select>
+          </label>
+          <button class="btn btn-sm" style="background: linear-gradient(135deg, #0284c7, #7c3aed); color:#fff; font-weight:800; padding:6px 12px; border:none; border-radius:7px; cursor:pointer;" onclick="triggerIpBeacon('all')">
+            🌈 Báo Tất Cả Nhóm IP (${groups.length} màu)
+          </button>
+          ${beacon.active ? `
+          <button class="btn btn-sm" style="background:#ef4444; color:#fff; font-weight:800; padding:6px 12px; border:none; border-radius:7px; cursor:pointer;" onclick="triggerIpBeacon('off')">
+            ✖ Tắt Báo IP Toàn Cụm
+          </button>
+          ` : ''}
+        </div>
       </div>
       ${alertBoxesHtml}
+      <div class="ip-group-grid">
+        ${groupCardsHtml}
+      </div>
     </div>
   `;
 }
@@ -223,12 +372,14 @@ function renderClusters(clusters) {
     return;
   }
 
+  const beacon = (currentSummaryData && currentSummaryData.ipBeacon) || { active: false, mode: 'off', ipGroupKey: '' };
   let html = '';
   clusters.forEach((c) => {
     const isProxyOn = c.proxy && c.proxy.enabled;
+    const resolvedExitIp = c.ipExitIp || c.exitIp || '';
     const proxyText = isProxyOn
-      ? (c.exitIp ? `IP ${c.exitIp} • ${c.proxy.host}:${c.proxy.port}` : `SOCKS5: ${c.proxy.host}:${c.proxy.port}`)
-      : `IP Gốc (Không Proxy)`;
+      ? (resolvedExitIp ? `IP ${resolvedExitIp} • ${c.proxy.host}:${c.proxy.port}` : `SOCKS5: ${c.proxy.host}:${c.proxy.port}`)
+      : (resolvedExitIp ? `IP Gốc: ${resolvedExitIp}` : `IP Gốc (Không Proxy)`);
     const proxyClass = isProxyOn ? 'active' : 'inactive';
     const cap = c.ipCapacity || { count: c.deviceDetails.length, max: 5, isFull: false, isOverLimit: false };
     const capColor = cap.isOverLimit ? '#ef4444' : (cap.isFull ? '#f59e0b' : '#10b981');
@@ -237,18 +388,25 @@ function renderClusters(clusters) {
       : (cap.isFull ? `⚠️ ${cap.count}/${cap.max} Acc (Đầy)` : `✅ ${cap.count}/${cap.max} Acc`);
     const onlineDevs = c.deviceDetails.filter(d => d.online);
     const tradeReadyCount = onlineDevs.filter(d => d.data && (d.data.level || 0) >= 150 && d.data.quest_trade && d.data.quest_trade.q150_evolved).length;
+    const cColor = c.ipGroupColor || '#38bdf8';
+    const cColorText = isBrightHexColor(cColor) ? '#090d16' : '#ffffff';
+    const isClusterBeaconOn = beacon.active && (beacon.mode === 'all' || (c.ipGroupKey && beacon.ipGroupKey === c.ipGroupKey));
+    const isClusterBeaconSingle = beacon.active && beacon.mode === 'group' && c.ipGroupKey && beacon.ipGroupKey === c.ipGroupKey;
+    const isClusterMuted = beacon.active && beacon.mode === 'group' && c.ipGroupKey && beacon.ipGroupKey !== c.ipGroupKey;
 
     html += `
-      <div class="cluster-block" ${cap.isOverLimit ? 'style="border: 1.5px solid #ef4444; box-shadow: 0 0 20px rgba(239,68,68,0.18);"' : ''}>
+      <div class="cluster-block ${isClusterBeaconOn ? 'ip-cluster-selected' : ''} ${isClusterMuted ? 'ip-cluster-muted' : ''}" style="--beacon-color: ${cColor}; border-left: 5px solid ${cColor}; ${cap.isOverLimit ? 'border: 1.5px solid #ef4444; box-shadow: 0 0 20px rgba(239,68,68,0.18);' : ''}">
         <div class="cluster-header">
           <div class="cluster-title-wrap">
-            <h2 class="cluster-title" style="cursor:pointer;" title="Bấm để đổi tên cụm này" onclick="renameClusterPrompt('${c.id}', '${c.name}')">${c.name} ✏️</h2>
-            <span class="proxy-pill ${proxyClass}">${isProxyOn ? '🛡️' : '⚠️'} ${proxyText}</span>
+            ${c.ipGroupCode ? `<span style="display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:800; background:${cColor}; color:${cColorText};">🎨 ${escDailyHtml(c.ipGroupCode)}${c.ipGroupColorName ? ' • ' + escDailyHtml(c.ipGroupColorName) : ''}</span>` : ''}
+            <h2 class="cluster-title" style="cursor:pointer;" title="Bấm để đổi tên cụm này" onclick="renameClusterPrompt('${c.id}', '${escJsAttr(c.name)}')">${escDailyHtml(c.name)} ✏️</h2>
+            <span class="proxy-pill ${proxyClass}">${isProxyOn ? '🛡️' : '⚠️'} ${escDailyHtml(proxyText)}</span>
             <span style="padding:3px 9px; border-radius:999px; font-size:12px; font-weight:700; color:${capColor}; background:rgba(15,23,42,0.7); border:1px solid ${capColor};">${capText}</span>
             ${tradeReadyCount > 0 ? `<span style="padding:3px 9px; border-radius:999px; font-size:12px; font-weight:700; color:#6ee7b7; background:rgba(16,185,129,0.16); border:1px solid #10b981;">🎓 ${tradeReadyCount}/${onlineDevs.length} Trade OK</span>` : ''}
             <span style="font-size: 13px; color: #94a3b8;">(${onlineDevs.length} / ${c.deviceDetails.length} Online)</span>
           </div>
           <div class="cluster-controls" style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+            ${c.ipGroupKey ? `<button class="btn btn-sm" style="background:${isClusterBeaconSingle ? '#ef4444' : cColor}; color:${isClusterBeaconSingle ? '#fff' : cColorText}; font-weight:800; border:none;" onclick="triggerIpBeacon('group', '${escJsAttr(c.ipGroupKey)}')" title="Đồng loạt hiện màu ${escDailyHtml(c.ipGroupColorName || '')} + địa chỉ IP trên tất cả máy thuộc cụm IP này">${isClusterBeaconSingle ? '⏹ Tắt Báo IP Cụm' : '🔦 Báo Màu Cụm IP'}</button>` : ''}
             <button class="btn btn-secondary btn-sm" onclick="sendClusterCmd('${c.id}', 'start')">▶ Chạy All</button>
             <button class="btn btn-secondary btn-sm" onclick="sendClusterCmd('${c.id}', 'stop')">⏸ Dừng All</button>
             <button class="btn btn-secondary btn-sm" onclick="sendClusterCmd('${c.id}', 'deposit_zen')">🏦 Cất Zen All</button>
@@ -330,10 +488,36 @@ function renderDeviceCard(dev, clusterId) {
   const isAccBlocked = !!dev.isBlocked;
   const blockBadgeName = (dev.data && dev.data.character_name) || dev.lastCharName || dev.ip;
   const slotNum = dev.ipSlotIndex || 0;
+  const grpColor = dev.ipGroupColor || '#64748b';
+  const grpTextCol = isBrightHexColor(grpColor) ? '#090d16' : '#ffffff';
+  const grpCode = dev.ipGroupCode || 'NHÓM IP';
+  const grpColorName = dev.ipGroupColorName || '';
+  const grpTotal = dev.ipCountInGroup || 5;
+  const resolvedIpDisplay = dev.ipExitIp || devExitIp || (isDevProxyOn ? `${devProxyHost}:${devProxyPort}` : 'IP Gốc');
+  const beacon = (currentSummaryData && currentSummaryData.ipBeacon) || { active: false, mode: 'off', ipGroupKey: '' };
+  const isBeaconMatch = beacon.active && (beacon.mode === 'all' || (dev.ipGroupKey && beacon.ipGroupKey === dev.ipGroupKey));
+  const isBeaconMuted = beacon.active && beacon.mode === 'group' && dev.ipGroupKey && beacon.ipGroupKey !== dev.ipGroupKey;
+  const beaconCardCls = `${isBeaconMatch ? 'ip-beacon-active' : ''} ${isBeaconMuted ? 'ip-beacon-muted' : ''}`.trim();
+  const beaconTopBannerHtml = isBeaconMatch ? `
+    <div class="ip-beacon-card-banner" style="background:${grpColor}; color:${grpTextCol};">
+      <span>🎨 ${escDailyHtml(grpCode)}${grpColorName ? ' (' + escDailyHtml(grpColorName) + ')' : ''} • #${slotNum}/${grpTotal}</span>
+      <span style="font-family:monospace; font-size:12.5px; font-weight:900;">🌐 ${escDailyHtml(resolvedIpDisplay)}</span>
+    </div>
+  ` : '';
+  const ipMiniGroupRowHtml = dev.ipGroupKey ? `
+    <div class="ip-group-mini-row" style="border-color:${grpColor}66;">
+      <span style="display:inline-flex; align-items:center; gap:5px; color:${grpColor}; font-weight:800; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+        <span style="width:8px; height:8px; border-radius:50%; background:${grpColor}; display:inline-block; flex-shrink:0;"></span>
+        ${escDailyHtml(grpCode)}: <b style="color:#f8fafc; font-family:monospace;">${escDailyHtml(resolvedIpDisplay)}</b> <span style="color:#94a3b8; font-weight:600;">(#${slotNum}/${grpTotal})</span>
+      </span>
+      <button class="btn btn-xs" style="padding:2px 6px; font-size:10px; font-weight:800; background:${grpColor}; color:${grpTextCol}; border:none; border-radius:4px; cursor:pointer; flex-shrink:0;" onclick="triggerIpBeacon('group', '${escJsAttr(dev.ipGroupKey)}')" title="Báo sáng đồng loạt tất cả máy cùng ${escDailyHtml(grpCode)}">🔦 Báo Cụm</button>
+    </div>
+  ` : '';
 
   if (!dev.online || !dev.data) {
     return `
-      <div class="device-card offline" ${(isOverBlocked || isAccBlocked) ? 'style="border: 2px solid #ef4444; background: rgba(127, 29, 29, 0.2);"' : ''}>
+      <div class="device-card offline ${beaconCardCls}" style="--beacon-color:${grpColor}; ${(isOverBlocked || isAccBlocked) ? 'border: 2px solid #ef4444; background: rgba(127, 29, 29, 0.2);' : ''}">
+        ${beaconTopBannerHtml}
         ${isAccBlocked ? `<div style="background:#991b1b; color:#fecaca; font-size:11px; font-weight:700; padding:4px 8px; border-radius:6px; margin-bottom:6px; text-align:center;">⛔ ACC BỊ BLOCK (${escDailyHtml(dev.blockedReason || 'Đã loại tài nguyên')})</div>` : ''}
         ${isOverBlocked ? `<div style="background:#dc2626; color:#fff; font-size:11px; font-weight:700; padding:4px 8px; border-radius:6px; margin-bottom:8px; text-align:center;">⛔ BỊ CHẶN (#${slotNum}/5 CÙNG IP) — Vượt giới hạn IP</div>` : ''}
         <div class="dev-top">
@@ -349,6 +533,7 @@ function renderDeviceCard(dev, clusterId) {
           <span>IP: ${dev.ip}</span>
           <span style="color:#ef4444">Offline</span>
         </div>
+        ${ipMiniGroupRowHtml}
         <!-- Cụm & Cấu Hình Proxy Từng Máy -->
         <div style="display:flex; gap:6px; margin: 6px 0 8px 0;">
           <div style="flex:1; background: rgba(245, 158, 11, 0.09); border: 1px solid rgba(245, 158, 11, 0.25); border-radius: 6px; padding: 3px 6px; display:flex; align-items:center; justify-content:space-between; font-size:11px;">
@@ -413,7 +598,8 @@ function renderDeviceCard(dev, clusterId) {
   const canTrade = isQ150Done && (d.level || 0) >= 150;
 
   return `
-    <div class="device-card ${canTrade && !isOverBlocked && !isAccBlocked ? 'q150-trade-ready' : ''}" ${(isOverBlocked || isAccBlocked) ? 'style="border: 2px solid #ef4444; box-shadow: 0 0 16px rgba(239,68,68,0.35); background: rgba(127,29,29,0.16);"' : ''}>
+    <div class="device-card ${canTrade && !isOverBlocked && !isAccBlocked ? 'q150-trade-ready' : ''} ${beaconCardCls}" style="--beacon-color:${grpColor}; ${(isOverBlocked || isAccBlocked) ? 'border: 2px solid #ef4444; box-shadow: 0 0 16px rgba(239,68,68,0.35); background: rgba(127,29,29,0.16);' : ''}">
+      ${beaconTopBannerHtml}
       ${isAccBlocked ? `<div style="background:#991b1b; color:#fecaca; font-size:11px; font-weight:700; padding:5px 8px; border-radius:6px; margin-bottom:6px; text-align:center;">⛔ TÀI KHOẢN BỊ BLOCK (${escDailyHtml(dev.blockedReason || 'Đã loại tài nguyên khỏi Tổng Sạch')})</div>` : ''}
       ${isOverBlocked ? `<div style="background:#dc2626; color:#fff; font-size:11px; font-weight:700; padding:5px 8px; border-radius:6px; margin-bottom:8px; text-align:center;">⛔ BỊ CHẶN (#${slotNum}/5 CÙNG IP) — Đổi SOCKS5 để chạy</div>` : ''}
       ${canTrade ? `<div class="q150-trade-banner"><span>🎓 ĐÃ XONG Q150 • 🤝 TRADE OK</span><button class="btn btn-xs" style="background:#10b981; color:#052e16; font-weight:800; padding:2px 7px; border-radius:4px; border:none; cursor:pointer; font-size:10px;" onclick="openTransferValuablesModal('${dev.ip}')" title="Chuyển Đồ Quý + Ngọc từ máy này sang 1 nhân vật đích">💎 Chuyển Đồ</button></div>` : ((d.level || 0) >= 150 && !isQ150Done ? `<div class="q150-pending-banner">⏳ Đang làm Q150 (Chưa Trade)</div>` : '')}
@@ -433,6 +619,7 @@ function renderDeviceCard(dev, clusterId) {
         <span>IP: ${dev.ip}</span>
         <span>${d.server || ''}</span>
       </div>
+      ${ipMiniGroupRowHtml}
 
       ${devId ? `
       <div style="display:flex; justify-content:space-between; align-items:center; background:rgba(15, 23, 42, 0.45); padding:2px 6px; border-radius:4px; font-size:10px; margin-bottom:5px; border:1px solid #334155;">

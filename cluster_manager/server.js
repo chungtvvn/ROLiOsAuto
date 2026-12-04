@@ -499,6 +499,62 @@ function syncLiveProxiesToConfig() {
   return changed;
 }
 
+const IP_GROUP_COLOR_PALETTE = [
+  { hex: '#10b981', name: 'Xanh Ngọc' },
+  { hex: '#06b6d4', name: 'Xanh Băng' },
+  { hex: '#f59e0b', name: 'Vàng Cam' },
+  { hex: '#ec4899', name: 'Hồng Neon' },
+  { hex: '#a855f7', name: 'Tím Sáng' },
+  { hex: '#3b82f6', name: 'Xanh Dương' },
+  { hex: '#84cc16', name: 'Xanh Chanh' },
+  { hex: '#f97316', name: 'Cam Đậm' },
+  { hex: '#14b8a6', name: 'Xanh Cổ Vịt' },
+  { hex: '#eab308', name: 'Vàng Chanh' },
+  { hex: '#6366f1', name: 'Chàm Sáng' },
+  { hex: '#22c55e', name: 'Xanh Lá' }
+];
+const DIRECT_IP_COLOR_PALETTE = [
+  { hex: '#ef4444', name: 'Đỏ Cảnh Báo (IP Gốc)' },
+  { hex: '#dc2626', name: 'Đỏ Đậm (IP Gốc)' }
+];
+
+let activeIpBeaconState = {
+  mode: 'off', // 'off' | 'group' | 'all'
+  ipGroupKey: '',
+  startedAt: 0,
+  expiresAt: 0,
+  durationSec: 120
+};
+
+function getActiveIpBeaconSnapshot(ipGroups = []) {
+  const now = Date.now();
+  if (activeIpBeaconState.mode !== 'off' && now >= activeIpBeaconState.expiresAt) {
+    activeIpBeaconState = {
+      mode: 'off',
+      ipGroupKey: '',
+      startedAt: 0,
+      expiresAt: 0,
+      durationSec: activeIpBeaconState.durationSec || 120
+    };
+  }
+  const active = activeIpBeaconState.mode !== 'off' && now < activeIpBeaconState.expiresAt;
+  const remainingSec = active ? Math.max(0, Math.ceil((activeIpBeaconState.expiresAt - now) / 1000)) : 0;
+  const matchedGroup = active && activeIpBeaconState.mode === 'group'
+    ? ipGroups.find(g => g.ipGroupKey === activeIpBeaconState.ipGroupKey)
+    : null;
+  return {
+    active,
+    mode: active ? activeIpBeaconState.mode : 'off',
+    ipGroupKey: active ? activeIpBeaconState.ipGroupKey : '',
+    remainingSec,
+    durationSec: activeIpBeaconState.durationSec || 120,
+    groupCode: matchedGroup ? matchedGroup.groupCode : (active && activeIpBeaconState.mode === 'all' ? 'TẤT CẢ NHÓM IP' : ''),
+    groupLabel: matchedGroup ? matchedGroup.label : '',
+    colorHex: matchedGroup ? matchedGroup.colorHex : '',
+    colorName: matchedGroup ? matchedGroup.colorName : ''
+  };
+}
+
 function computeIpLimitReport(overrideMap = null) {
   const ctx = buildIpContextMaps();
   const uniqueIps = getUniqueTrackedDevices();
@@ -522,22 +578,50 @@ function computeIpLimitReport(overrideMap = null) {
     groupBuckets.get(info.ipGroupKey).devices.push(ip);
   }
 
+  const clusterOrderMap = new Map();
+  if (clusterConfig && Array.isArray(clusterConfig.clusters)) {
+    clusterConfig.clusters.forEach((c, idx) => {
+      if (c && c.ipGroupKey && !clusterOrderMap.has(c.ipGroupKey)) {
+        clusterOrderMap.set(c.ipGroupKey, idx);
+      }
+    });
+  }
+
+  const orderedBuckets = Array.from(groupBuckets.values()).sort((a, b) => {
+    const ca = clusterOrderMap.has(a.ipGroupKey) ? clusterOrderMap.get(a.ipGroupKey) : 9999;
+    const cb = clusterOrderMap.has(b.ipGroupKey) ? clusterOrderMap.get(b.ipGroupKey) : 9999;
+    if (ca !== cb) return ca - cb;
+    if (a.isDirect !== b.isDirect) return a.isDirect ? 1 : -1;
+    return String(a.ipGroupKey).localeCompare(String(b.ipGroupKey));
+  });
+
   const blockedIpSet = new Set();
   const deviceIpMeta = new Map();
   const ipGroups = [];
   const ipAlerts = [];
+  let proxyColorIdx = 0;
+  let directColorIdx = 0;
 
-  for (const bucket of groupBuckets.values()) {
+  orderedBuckets.forEach((bucket, groupIdxZero) => {
+    const groupIndex = groupIdxZero + 1;
+    const paletteItem = bucket.isDirect
+      ? DIRECT_IP_COLOR_PALETTE[(directColorIdx++) % DIRECT_IP_COLOR_PALETTE.length]
+      : IP_GROUP_COLOR_PALETTE[(proxyColorIdx++) % IP_GROUP_COLOR_PALETTE.length];
+    const groupCode = bucket.isDirect ? `IP GỐC #${groupIndex}` : `NHÓM IP #${groupIndex}`;
+
     // Đảm bảo online đứng đầu, giữ slot 1..5 cho các máy đang hoạt động
     bucket.devices.sort((a, b) => {
       const ao = knownDevices.get(a)?.online ? 1 : 0;
       const bo = knownDevices.get(b)?.online ? 1 : 0;
-      return bo - ao;
+      if (bo !== ao) return bo - ao;
+      return String(a).localeCompare(String(b), undefined, { numeric: true });
     });
     const count = bucket.devices.length;
     const isOverLimit = count > MAX_ACCOUNTS_PER_IP;
     const isFull = count === MAX_ACCOUNTS_PER_IP;
     const blockedDevices = [];
+    const members = [];
+    let onlineInGroup = 0;
 
     bucket.devices.forEach((ip, idx) => {
       const slotIndex = idx + 1;
@@ -549,8 +633,28 @@ function computeIpLimitReport(overrideMap = null) {
         blockedIpSet.add(ip);
         blockedDevices.push(ip);
       }
+      const kd = knownDevices.get(ip);
+      const isOnline = !!(kd && kd.online);
+      if (isOnline) onlineInGroup++;
+      const charName = (kd && kd.data && kd.data.character_name && kd.data.character_name !== 'Đang cập nhật...')
+        ? kd.data.character_name
+        : (lastKnownCharacters.get(ip) || '');
+      members.push({
+        ip,
+        shortIp: ip.split('.').slice(-1)[0] || ip,
+        charName,
+        online: isOnline,
+        level: (kd && kd.data && kd.data.level) || 0,
+        server: (kd && kd.data && kd.data.server) || '',
+        slotIndex,
+        blocked
+      });
       deviceIpMeta.set(ip, {
         ipGroupKey: bucket.ipGroupKey,
+        groupIndex,
+        groupCode,
+        colorHex: paletteItem.hex,
+        colorName: paletteItem.name,
         label: bucket.label,
         hostPort: bucket.hostPort,
         exitIp: bucket.exitIp,
@@ -564,16 +668,22 @@ function computeIpLimitReport(overrideMap = null) {
 
     const summaryGroup = {
       ipGroupKey: bucket.ipGroupKey,
+      groupIndex,
+      groupCode,
+      colorHex: paletteItem.hex,
+      colorName: paletteItem.name,
       label: bucket.label,
       hostPort: bucket.hostPort,
       exitIp: bucket.exitIp,
       isDirect: bucket.isDirect,
       count,
+      onlineCount: onlineInGroup,
       max: MAX_ACCOUNTS_PER_IP,
       isFull,
       isOverLimit,
       blockedCount: blockedDevices.length,
       devices: bucket.devices,
+      members,
       blockedDevices
     };
     ipGroups.push(summaryGroup);
@@ -582,24 +692,28 @@ function computeIpLimitReport(overrideMap = null) {
       ipAlerts.push({
         severity: 'danger',
         ipGroupKey: bucket.ipGroupKey,
+        groupCode,
+        colorHex: paletteItem.hex,
         label: bucket.label,
         count,
         max: MAX_ACCOUNTS_PER_IP,
         blockedDevices,
-        message: `⛔ IP/SOCKS ${bucket.label} đang có ${count}/${MAX_ACCOUNTS_PER_IP} máy! Đã chặn ${blockedDevices.length} máy/tài khoản từ thứ 6 trở đi.`
+        message: `⛔ [${groupCode}] ${bucket.label} đang có ${count}/${MAX_ACCOUNTS_PER_IP} máy! Đã chặn ${blockedDevices.length} máy/tài khoản từ thứ 6 trở đi.`
       });
     } else if (isFull) {
       ipAlerts.push({
         severity: 'full',
         ipGroupKey: bucket.ipGroupKey,
+        groupCode,
+        colorHex: paletteItem.hex,
         label: bucket.label,
         count,
         max: MAX_ACCOUNTS_PER_IP,
         blockedDevices: [],
-        message: `⚠️ IP/SOCKS ${bucket.label} đã đạt đủ giới hạn 5/5 tài khoản (không thể thêm máy thứ 6).`
+        message: `⚠️ [${groupCode}] ${bucket.label} đã đạt đủ giới hạn 5/5 tài khoản (không thể thêm máy thứ 6).`
       });
     }
-  }
+  });
 
   return { maxAccountsPerIp: MAX_ACCOUNTS_PER_IP, ipGroups, ipAlerts, blockedIpSet, deviceIpMeta };
 }
@@ -1643,6 +1757,7 @@ app.get('/api/cluster/summary', (req, res) => {
     maxAccountsPerIp: MAX_ACCOUNTS_PER_IP,
     ipGroups: ipLimitReport.ipGroups,
     ipAlerts: ipLimitReport.ipAlerts,
+    ipBeacon: getActiveIpBeaconSnapshot(ipLimitReport.ipGroups),
     clusters: clusterConfig.clusters.map(c => {
       const uniqueIps = Array.from(new Set(c.devices));
       const seenDevIds = new Set();
@@ -1674,7 +1789,14 @@ app.get('/api/cluster/summary', (req, res) => {
           clusterName: c.name,
           savedProxy: savedProxy,
           ipGroupKey: ipMeta.ipGroupKey || c.ipGroupKey || '',
+          ipGroupIndex: ipMeta.groupIndex || 0,
+          ipGroupCode: ipMeta.groupCode || '',
+          ipGroupColor: ipMeta.colorHex || '#64748b',
+          ipGroupColorName: ipMeta.colorName || '',
           ipGroupLabel: ipMeta.label || '',
+          ipExitIp: ipMeta.exitIp || '',
+          ipHostPort: ipMeta.hostPort || '',
+          ipCountInGroup: ipMeta.countInGroup || 0,
           ipSlotIndex: ipMeta.ipSlotIndex || 0,
           overLimitBlocked: !!ipMeta.overLimitBlocked,
           overLimitReason: ipMeta.overLimitReason || ''
@@ -1702,6 +1824,11 @@ app.get('/api/cluster/summary', (req, res) => {
       const devCount = grp ? grp.count : cDevs.length;
       return {
         ...c,
+        ipGroupColor: grp ? grp.colorHex : '#38bdf8',
+        ipGroupColorName: grp ? grp.colorName : '',
+        ipGroupCode: grp ? grp.groupCode : '',
+        ipGroupLabel: grp ? grp.label : '',
+        ipExitIp: grp ? grp.exitIp : '',
         ipCapacity: {
           count: devCount,
           max: MAX_ACCOUNTS_PER_IP,
@@ -1728,6 +1855,116 @@ app.post('/api/cluster/regroup_by_ip', (req, res) => {
     message: `Đã gom nhóm thành ${clusterConfig.clusters.length} cụm theo SOCKS5 / IP thực tế!`,
     clusterCount: clusterConfig.clusters.length,
     ipAlerts: report.ipAlerts
+  });
+});
+
+// Phát tín hiệu Báo Màu & Địa Chỉ IP đồng loạt tới toàn bộ máy cùng cụm IP (hoặc tất cả nhóm IP / tắt)
+app.post('/api/cluster/ip_beacon', async (req, res) => {
+  const body = req.body || {};
+  const rawMode = String(body.mode || (body.ipGroupKey ? 'group' : 'off')).toLowerCase();
+  const mode = (rawMode === 'all' || rawMode === 'group' || rawMode === 'off') ? rawMode : 'off';
+  const targetGroupKey = String(body.ipGroupKey || '').trim();
+  const durationSec = Math.max(10, Math.min(900, parseInt(body.duration, 10) || 120));
+
+  const report = computeIpLimitReport();
+  if (mode === 'group' && !targetGroupKey) {
+    return res.status(400).json({ success: false, error: 'Thiếu ipGroupKey để báo nhóm IP!' });
+  }
+  const targetGroup = mode === 'group'
+    ? report.ipGroups.find(g => g.ipGroupKey === targetGroupKey)
+    : null;
+  if (mode === 'group' && !targetGroup) {
+    return res.status(404).json({ success: false, error: `Không tìm thấy cụm IP (${targetGroupKey})!` });
+  }
+
+  const now = Date.now();
+  if (mode === 'off') {
+    activeIpBeaconState = { mode: 'off', ipGroupKey: '', startedAt: 0, expiresAt: 0, durationSec };
+  } else {
+    activeIpBeaconState = {
+      mode,
+      ipGroupKey: mode === 'group' ? targetGroupKey : '',
+      startedAt: now,
+      expiresAt: now + durationSec * 1000,
+      durationSec
+    };
+  }
+
+  const encodeQs = (obj) => Object.entries(obj)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v ?? ''))}`)
+    .join('&');
+
+  const uniqueIps = getUniqueTrackedDevices();
+  let litCount = 0;
+  let hiddenCount = 0;
+  let offlineCount = 0;
+  const results = [];
+
+  await Promise.all(uniqueIps.map(async (ip) => {
+    const kd = knownDevices.get(ip);
+    const meta = report.deviceIpMeta.get(ip);
+    const shouldShow = (mode === 'all') || (mode === 'group' && meta && meta.ipGroupKey === targetGroupKey);
+    if (!kd || !kd.online) {
+      if (shouldShow) offlineCount++;
+      results.push({ ip, online: false, action: shouldShow ? 'skipped_offline' : 'idle' });
+      return;
+    }
+
+    if (shouldShow && meta) {
+      const qs = encodeQs({
+        action: 'ip_beacon',
+        mode: 'show',
+        color: meta.colorHex || '#10b981',
+        group_name: meta.groupCode || 'NHÓM IP',
+        color_name: meta.colorName || '',
+        exit_ip: meta.exitIp || '',
+        proxy_label: meta.isDirect ? 'IP Gốc (Không Proxy)' : (meta.hostPort || meta.label || ''),
+        slot: `${meta.ipSlotIndex || 1}/${meta.countInGroup || 1}`,
+        lan_ip: ip,
+        duration: String(durationSec)
+      });
+      const resp = await fetchDevice(ip, `/cmd?${qs}`, 3000);
+      litCount++;
+      results.push({
+        ip,
+        online: true,
+        action: 'show',
+        groupCode: meta.groupCode,
+        colorHex: meta.colorHex,
+        ok: !!(resp && resp.status === 'ok')
+      });
+    } else {
+      const qs = encodeQs({ action: 'ip_beacon', mode: 'hide' });
+      const resp = await fetchDevice(ip, `/cmd?${qs}`, 2500);
+      hiddenCount++;
+      results.push({
+        ip,
+        online: true,
+        action: 'hide',
+        ok: !!(resp && resp.status === 'ok')
+      });
+    }
+  }));
+
+  let message = '';
+  if (mode === 'off') {
+    message = `✖ Đã tắt hiển thị Báo Nhóm IP trên toàn bộ ${hiddenCount} máy online.`;
+  } else if (mode === 'all') {
+    message = `🌈 Đã đồng loạt bật Báo Màu + Địa Chỉ IP trên ${litCount} máy thuộc ${report.ipGroups.length} nhóm IP (${durationSec}s)!`;
+  } else if (targetGroup) {
+    message = `🔦 Đã báo màu [${targetGroup.colorName}] + IP [${targetGroup.exitIp || targetGroup.label}] đồng loạt trên ${litCount}/${targetGroup.count} máy thuộc ${targetGroup.groupCode} (đã ẩn báo trên ${hiddenCount} máy khác nhóm)!`;
+  }
+
+  console.log(`[IPBeacon] ${message}`);
+  res.json({
+    success: true,
+    message,
+    litCount,
+    hiddenCount,
+    offlineCount,
+    ipBeacon: getActiveIpBeaconSnapshot(report.ipGroups),
+    targetGroup,
+    results
   });
 });
 

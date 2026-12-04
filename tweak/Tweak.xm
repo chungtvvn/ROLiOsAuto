@@ -7344,6 +7344,26 @@ static bool s_multiPointBrightnessDimmed = false;
 static bool s_wasManualInteractingFlag = false;
 static NSTimeInterval s_botClosingShopGraceUntil = 0;
 
+// Trạng thái Báo Màu & Địa Chỉ IP Đồng Loạt Cho Cụm Máy Cùng Nhóm IP (IP Group Beacon)
+static pthread_mutex_t s_ipBeaconLock = PTHREAD_MUTEX_INITIALIZER;
+static volatile NSTimeInterval s_ipBeaconActiveUntil = 0;
+static volatile BOOL g_remoteCmdWakeForIpBeacon = NO;
+static NSString *s_ipBeaconHexColor = @"#10b981";
+static NSString *s_ipBeaconGroupName = @"";
+static NSString *s_ipBeaconColorName = @"";
+static NSString *s_ipBeaconExitIp = @"";
+static NSString *s_ipBeaconProxyLabel = @"";
+static NSString *s_ipBeaconSlotText = @"";
+static NSString *s_ipBeaconLanIp = @"";
+
+static inline bool isIpBeaconActiveNow(void) {
+    NSTimeInterval until = s_ipBeaconActiveUntil;
+    return (until > 0.0 && [NSDate timeIntervalSinceReferenceDate] < until);
+}
+static void showOverlayUI();
+static void syncIpBeaconOverlayUI(void);
+static void deactivateIpBeaconNow(void);
+
 // Unity Engine Camera/Quality/FPS/GC Pointers cho Chế độ Siêu Mượt & Clear RAM (Không đụng Silent/âm thanh)
 static void* (*UnityCamera_get_main)(void) = NULL;
 static void (*UnityCamera_set_allowHDR)(void *cam, bool val) = NULL;
@@ -7422,6 +7442,18 @@ static void requestSystemRamPurgeAsync() {
 }
 
 static void setScreenDimmed(bool dim) {
+    if (dim && isIpBeaconActiveNow()) {
+        writeAutoDimDaemonFlag(NO);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![UIApplication sharedApplication].idleTimerDisabled) {
+                [UIApplication sharedApplication].idleTimerDisabled = YES;
+            }
+            if ([UIScreen mainScreen].brightness < 0.80f) {
+                [UIScreen mainScreen].brightness = 0.90f;
+            }
+        });
+        return;
+    }
     writeAutoDimDaemonFlag(dim ? YES : NO);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (dim) {
@@ -17376,6 +17408,61 @@ static void *telemetry_server_worker(void *arg) {
                 s_clusterBusyZoneMaskUpdatedAt = [NSDate timeIntervalSinceReferenceDate];
                 success = YES;
                 msg = [NSString stringWithFormat:@"Đã đồng bộ mask %d phân khu bận trên server", __builtin_popcount((unsigned int)mask)];
+            } else if ([action isEqualToString:@"ip_beacon"]) {
+                NSString *bMode = [[params[@"mode"] ?: @"show" description] lowercaseString];
+                if ([bMode isEqualToString:@"hide"] || [bMode isEqualToString:@"off"] || [bMode isEqualToString:@"0"]) {
+                    deactivateIpBeaconNow();
+                    success = YES;
+                    msg = @"✖ Đã tắt hiển thị Báo Nhóm IP trên thiết bị.";
+                } else {
+                    auto cleanParam = ^NSString *(id raw, NSString *fallback) {
+                        if (!raw) return fallback;
+                        NSString *s = [[raw description] stringByReplacingOccurrencesOfString:@"+" withString:@" "];
+                        s = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                        return s.length > 0 ? s : fallback;
+                    };
+                    NSString *hexColor = cleanParam(params[@"color"], @"#10b981");
+                    if (![hexColor hasPrefix:@"#"]) {
+                        hexColor = [@"#" stringByAppendingString:hexColor];
+                    }
+                    NSString *groupName = cleanParam(params[@"group_name"], @"NHÓM IP");
+                    NSString *colorName = cleanParam(params[@"color_name"], @"");
+                    NSString *fallbackExit = s_cachedProxyIp.length > 0 ? s_cachedProxyIp : (s_cachedRealIp.length > 0 ? s_cachedRealIp : @"");
+                    NSString *exitIpText = cleanParam(params[@"exit_ip"], fallbackExit);
+                    NSString *fallbackProxy = (cfg.proxyEnabled && cfg.proxyHost.length > 0 && cfg.proxyPort > 0)
+                        ? [NSString stringWithFormat:@"%@:%d", cfg.proxyHost, cfg.proxyPort]
+                        : @"Trực tiếp (Không Proxy)";
+                    NSString *proxyLbl = cleanParam(params[@"proxy_label"], fallbackProxy);
+                    NSString *slotTxt = cleanParam(params[@"slot"], @"");
+                    NSString *lanTxt = cleanParam(params[@"lan_ip"], s_cachedLanIp.length > 0 ? s_cachedLanIp : getLocalLanIp());
+                    double durSec = params[@"duration"] ? [params[@"duration"] doubleValue] : 120.0;
+                    if (durSec < 5.0) durSec = 5.0;
+                    if (durSec > 900.0) durSec = 900.0;
+
+                    pthread_mutex_lock(&s_ipBeaconLock);
+                    s_ipBeaconHexColor = [hexColor copy];
+                    s_ipBeaconGroupName = [groupName copy];
+                    s_ipBeaconColorName = [colorName copy];
+                    s_ipBeaconExitIp = [exitIpText copy];
+                    s_ipBeaconProxyLabel = [proxyLbl copy];
+                    s_ipBeaconSlotText = [slotTxt copy];
+                    s_ipBeaconLanIp = [lanTxt copy];
+                    s_ipBeaconActiveUntil = [NSDate timeIntervalSinceReferenceDate] + durSec;
+                    pthread_mutex_unlock(&s_ipBeaconLock);
+
+                    g_remoteCmdWakeForIpBeacon = YES;
+                    s_multiPointBrightnessDimmed = false;
+                    s_partyBrightnessReduced = false;
+                    writeAutoDimDaemonFlag(NO);
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [UIApplication sharedApplication].idleTimerDisabled = YES;
+                        [UIScreen mainScreen].brightness = 0.90f;
+                        showOverlayUI();
+                    });
+                    success = YES;
+                    msg = [NSString stringWithFormat:@"🎨 Đã bật Báo Nhóm IP [%@ • %@] (%ds)",
+                           groupName, exitIpText.length > 0 ? exitIpText : proxyLbl, (int)durSec];
+                }
             } else if ([action isEqualToString:@"dump_trade"]) {
                 const Il2CppImage *image = get_assembly_csharp_image();
                 int mCount = 0, fCount = 0;
@@ -17986,7 +18073,31 @@ static void *telemetry_server_worker(void *arg) {
                 @"trade_broadcast_enabled": @(cfg.tradeBroadcastEnabled),
                 @"trade_interval": @(cfg.tradeBroadcastInterval),
                 @"trade_message": cfg.tradeBroadcastMessage ?: @""
-            }
+            },
+            @"ip_beacon": (^{
+                NSTimeInterval nowB = [NSDate timeIntervalSinceReferenceDate];
+                pthread_mutex_lock(&s_ipBeaconLock);
+                NSTimeInterval untilB = s_ipBeaconActiveUntil;
+                BOOL actB = (untilB > 0.0 && nowB < untilB);
+                int remB = actB ? (int)ceil(untilB - nowB) : 0;
+                NSString *cHex = [s_ipBeaconHexColor copy] ?: @"";
+                NSString *gName = [s_ipBeaconGroupName copy] ?: @"";
+                NSString *cName = [s_ipBeaconColorName copy] ?: @"";
+                NSString *eIp = [s_ipBeaconExitIp copy] ?: @"";
+                NSString *pLbl = [s_ipBeaconProxyLabel copy] ?: @"";
+                NSString *sTxt = [s_ipBeaconSlotText copy] ?: @"";
+                pthread_mutex_unlock(&s_ipBeaconLock);
+                return @{
+                    @"active": @(actB),
+                    @"color": cHex,
+                    @"group_name": gName,
+                    @"color_name": cName,
+                    @"exit_ip": eIp,
+                    @"proxy_label": pLbl,
+                    @"slot": sTxt,
+                    @"remaining": @(remB)
+                };
+            })()
         };
         } @catch (id ex) {
             statusObj = @{ @"status": @"error", @"message": [NSString stringWithFormat:@"%@", ex] };
@@ -27864,6 +27975,234 @@ static void updateInGameProxyAlertBanner(void) {
     });
 }
 
+static UIView *g_ipBeaconBorderView = nil;
+
+@interface ROLIPBeaconCardView : UIView
+@property (nonatomic, strong) UIView *headerBar;
+@property (nonatomic, strong) UILabel *headerLabel;
+@property (nonatomic, strong) UIButton *closeButton;
+@property (nonatomic, strong) UILabel *ipMainLabel;
+@property (nonatomic, strong) UILabel *subInfoLabel;
+@end
+
+@implementation ROLIPBeaconCardView
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor colorWithRed:0.04 green:0.06 blue:0.11 alpha:0.94];
+        self.layer.cornerRadius = 12.0;
+        self.layer.borderWidth = 3.0;
+        self.clipsToBounds = YES;
+
+        _headerBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, frame.size.width, 32.0)];
+        _headerBar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [self addSubview:_headerBar];
+
+        _headerLabel = [[UILabel alloc] initWithFrame:CGRectMake(12.0, 0, frame.size.width - 82.0, 32.0)];
+        _headerLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        _headerLabel.font = [UIFont boldSystemFontOfSize:13.5];
+        _headerLabel.adjustsFontSizeToFitWidth = YES;
+        _headerLabel.minimumScaleFactor = 0.72;
+        [_headerBar addSubview:_headerLabel];
+
+        _closeButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _closeButton.frame = CGRectMake(frame.size.width - 66.0, 4.0, 58.0, 24.0);
+        _closeButton.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+        _closeButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.42];
+        _closeButton.layer.cornerRadius = 6.0;
+        [_closeButton setTitle:@"✕ TẮT" forState:UIControlStateNormal];
+        [_closeButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _closeButton.titleLabel.font = [UIFont boldSystemFontOfSize:11.0];
+        [_closeButton addTarget:self action:@selector(onCloseBeaconTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_headerBar addSubview:_closeButton];
+
+        _ipMainLabel = [[UILabel alloc] initWithFrame:CGRectMake(10.0, 35.0, frame.size.width - 20.0, 30.0)];
+        _ipMainLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        _ipMainLabel.font = [UIFont boldSystemFontOfSize:21.0];
+        _ipMainLabel.textAlignment = NSTextAlignmentCenter;
+        _ipMainLabel.adjustsFontSizeToFitWidth = YES;
+        _ipMainLabel.minimumScaleFactor = 0.65;
+        [self addSubview:_ipMainLabel];
+
+        _subInfoLabel = [[UILabel alloc] initWithFrame:CGRectMake(10.0, 66.0, frame.size.width - 20.0, 22.0)];
+        _subInfoLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        _subInfoLabel.font = [UIFont boldSystemFontOfSize:12.0];
+        _subInfoLabel.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+        _subInfoLabel.textAlignment = NSTextAlignmentCenter;
+        _subInfoLabel.adjustsFontSizeToFitWidth = YES;
+        _subInfoLabel.minimumScaleFactor = 0.68;
+        [self addSubview:_subInfoLabel];
+    }
+    return self;
+}
+
+- (void)onCloseBeaconTapped {
+    deactivateIpBeaconNow();
+}
+
+// Chỉ nhận cảm ứng tại nút [✕ TẮT]; toàn bộ phần còn lại cho phép chạm xuyên qua để không cản trở Auto hoặc thao tác tay!
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.hidden || self.alpha < 0.05 || !self.userInteractionEnabled) return nil;
+    CGPoint ptInHeader = [self convertPoint:point toView:self.headerBar];
+    CGRect closeHitRect = CGRectInset(self.closeButton.frame, -8.0, -6.0);
+    if (CGRectContainsPoint(closeHitRect, ptInHeader)) {
+        return self.closeButton;
+    }
+    return nil;
+}
+@end
+
+static ROLIPBeaconCardView *g_ipBeaconCardView = nil;
+static BOOL s_ipBeaconWasShowingOnUI = NO;
+
+static UIColor *rolColorFromHexString(NSString *hexStr, CGFloat alpha) {
+    NSString *clean = [[hexStr ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] uppercaseString];
+    if ([clean hasPrefix:@"#"]) clean = [clean substringFromIndex:1];
+    if (clean.length != 6) {
+        return [UIColor colorWithRed:0.06 green:0.73 blue:0.51 alpha:alpha];
+    }
+    unsigned int rgbVal = 0;
+    NSScanner *scanner = [NSScanner scannerWithString:clean];
+    if (![scanner scanHexInt:&rgbVal]) {
+        return [UIColor colorWithRed:0.06 green:0.73 blue:0.51 alpha:alpha];
+    }
+    CGFloat r = ((rgbVal >> 16) & 0xFF) / 255.0;
+    CGFloat g = ((rgbVal >> 8) & 0xFF) / 255.0;
+    CGFloat b = (rgbVal & 0xFF) / 255.0;
+    return [UIColor colorWithRed:r green:g blue:b alpha:alpha];
+}
+
+static BOOL rolIsBrightBeaconColor(UIColor *color) {
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if ([color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        return (lum > 0.62);
+    }
+    return NO;
+}
+
+static void deactivateIpBeaconNow(void) {
+    pthread_mutex_lock(&s_ipBeaconLock);
+    s_ipBeaconActiveUntil = 0;
+    pthread_mutex_unlock(&s_ipBeaconLock);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        syncIpBeaconOverlayUI();
+    });
+}
+
+static void syncIpBeaconOverlayUI(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ syncIpBeaconOverlayUI(); });
+        return;
+    }
+    UIView *topView = rolResolveOverlayHostView();
+    if (!topView) return;
+
+    NSTimeInterval nowRef = [NSDate timeIntervalSinceReferenceDate];
+    pthread_mutex_lock(&s_ipBeaconLock);
+    NSTimeInterval until = s_ipBeaconActiveUntil;
+    BOOL active = (until > 0.0 && nowRef < until);
+    int remSec = active ? (int)ceil(until - nowRef) : 0;
+    NSString *hexColor = [s_ipBeaconHexColor copy] ?: @"#10b981";
+    NSString *groupName = [s_ipBeaconGroupName copy] ?: @"NHÓM IP";
+    NSString *colorName = [s_ipBeaconColorName copy] ?: @"";
+    NSString *exitIp = [s_ipBeaconExitIp copy] ?: @"";
+    NSString *proxyLbl = [s_ipBeaconProxyLabel copy] ?: @"";
+    NSString *slotTxt = [s_ipBeaconSlotText copy] ?: @"";
+    NSString *lanIp = [s_ipBeaconLanIp copy] ?: @"";
+    pthread_mutex_unlock(&s_ipBeaconLock);
+
+    if (!active) {
+        if (g_ipBeaconBorderView) g_ipBeaconBorderView.hidden = YES;
+        if (g_ipBeaconCardView) g_ipBeaconCardView.hidden = YES;
+        if (s_ipBeaconWasShowingOnUI) {
+            s_ipBeaconWasShowingOnUI = NO;
+            s_multiPointBrightnessDimmed = false;
+            s_partyBrightnessReduced = false;
+            if ([UIScreen mainScreen].brightness > 0.55f) {
+                [UIScreen mainScreen].brightness = 0.45f;
+            }
+        }
+        return;
+    }
+
+    s_ipBeaconWasShowingOnUI = YES;
+    writeAutoDimDaemonFlag(NO);
+    if (![UIApplication sharedApplication].idleTimerDisabled) {
+        [UIApplication sharedApplication].idleTimerDisabled = YES;
+    }
+    if ([UIScreen mainScreen].brightness < 0.80f) {
+        [UIScreen mainScreen].brightness = 0.90f;
+    }
+
+    UIColor *accent = rolColorFromHexString(hexColor, 1.0);
+    UIColor *tintBg = rolColorFromHexString(hexColor, 0.13);
+    BOOL brightBg = rolIsBrightBeaconColor(accent);
+
+    if (!g_ipBeaconBorderView) {
+        g_ipBeaconBorderView = [[UIView alloc] initWithFrame:topView.bounds];
+        g_ipBeaconBorderView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        g_ipBeaconBorderView.userInteractionEnabled = NO;
+        g_ipBeaconBorderView.layer.cornerRadius = 14.0;
+        g_ipBeaconBorderView.layer.borderWidth = 10.0;
+        [topView addSubview:g_ipBeaconBorderView];
+    } else if (g_ipBeaconBorderView.superview != topView) {
+        [g_ipBeaconBorderView removeFromSuperview];
+        [topView addSubview:g_ipBeaconBorderView];
+    }
+    g_ipBeaconBorderView.frame = topView.bounds;
+    g_ipBeaconBorderView.backgroundColor = tintBg;
+    g_ipBeaconBorderView.layer.borderColor = accent.CGColor;
+    g_ipBeaconBorderView.hidden = NO;
+
+    CGFloat hostW = topView.bounds.size.width;
+    CGFloat cardW = MIN(MAX(hostW - 36.0, 280.0), 476.0);
+    CGRect cardFrame = CGRectMake((hostW - cardW) / 2.0, 12.0, cardW, 94.0);
+    if (!g_ipBeaconCardView) {
+        g_ipBeaconCardView = [[ROLIPBeaconCardView alloc] initWithFrame:cardFrame];
+        [topView addSubview:g_ipBeaconCardView];
+    } else if (g_ipBeaconCardView.superview != topView) {
+        [g_ipBeaconCardView removeFromSuperview];
+        [topView addSubview:g_ipBeaconCardView];
+    }
+    g_ipBeaconCardView.frame = cardFrame;
+    g_ipBeaconCardView.layer.borderColor = accent.CGColor;
+    g_ipBeaconCardView.headerBar.backgroundColor = accent;
+    g_ipBeaconCardView.headerLabel.textColor = brightBg
+        ? [UIColor colorWithRed:0.04 green:0.06 blue:0.10 alpha:1.0]
+        : [UIColor whiteColor];
+
+    NSString *colorTag = colorName.length > 0 ? [NSString stringWithFormat:@" (%@)", [colorName uppercaseString]] : @"";
+    NSString *slotTag = slotTxt.length > 0 ? [NSString stringWithFormat:@"  •  MÁY %@", slotTxt] : @"";
+    g_ipBeaconCardView.headerLabel.text = [NSString stringWithFormat:@"🎨 %@%@%@  •  %ds",
+                                           groupName, colorTag, slotTag, remSec];
+
+    NSString *primaryIpDisplay = exitIp.length > 0
+        ? [NSString stringWithFormat:@"🌐 IP: %@", exitIp]
+        : [NSString stringWithFormat:@"🌐 %@", proxyLbl.length > 0 ? proxyLbl : @"Đang kiểm tra IP..."];
+    g_ipBeaconCardView.ipMainLabel.textColor = brightBg ? accent : [UIColor whiteColor];
+    g_ipBeaconCardView.ipMainLabel.text = primaryIpDisplay;
+
+    ROLSettings *cfg = [ROLSettings shared];
+    NSString *charDisp = (cfg.characterName && cfg.characterName.length > 0) ? cfg.characterName : @"Chưa vào NV";
+    NSString *lanDisp = lanIp.length > 0 ? lanIp : getLocalLanIp();
+    NSString *proxyPart = (proxyLbl.length > 0 && ![proxyLbl isEqualToString:exitIp])
+        ? [NSString stringWithFormat:@"🔌 %@   •   ", proxyLbl]
+        : @"";
+    g_ipBeaconCardView.subInfoLabel.text = [NSString stringWithFormat:@"%@📱 LAN: %@   •   👤 %@",
+                                            proxyPart, lanDisp, charDisp];
+    g_ipBeaconCardView.hidden = NO;
+
+    [topView bringSubviewToFront:g_ipBeaconBorderView];
+    [topView bringSubviewToFront:g_ipBeaconCardView];
+    if (g_floatingBall) {
+        [topView bringSubviewToFront:g_floatingBall];
+        if (g_floatingBall.panel && !g_floatingBall.panel.hidden && g_floatingBall.panel.alpha > 0.05) {
+            [topView bringSubviewToFront:g_floatingBall.panel];
+        }
+    }
+}
+
 static void showOverlayUI() {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{ showOverlayUI(); });
@@ -27935,6 +28274,7 @@ static void showOverlayUI() {
     if (panelVisible && g_floatingBall.panel) {
         [topView bringSubviewToFront:g_floatingBall.panel];
     }
+    syncIpBeaconOverlayUI();
 }
 
 // ==============================================================================
@@ -28047,6 +28387,12 @@ static bool isTouchOnTweakOrAlertUI(UIWindow *win, UITouch *t) {
         if (!ob.hidden && ob.userInteractionEnabled && ob.alpha > 0.05) {
             CGPoint ptOb = [t locationInView:ob];
             if (CGRectContainsPoint(ob.bounds, ptOb)) return true;
+        }
+    }
+    if (g_ipBeaconCardView && !g_ipBeaconCardView.hidden && g_ipBeaconCardView.closeButton) {
+        CGPoint ptClose = [t locationInView:g_ipBeaconCardView.closeButton];
+        if (CGRectContainsPoint(CGRectInset(g_ipBeaconCardView.closeButton.bounds, -8.0, -6.0), ptClose)) {
+            return true;
         }
     }
     return false;
@@ -31904,6 +32250,16 @@ static void hook_GameBootstrap_Update(void *self) {
             ROL_Log(@"[ROLCluster] ⚡ Đã chuyển đổi Tiết Kiệm Pin (%@) từ xa trên Unity thread!", cur ? @"TẮT" : @"BẬT");
         }
     }
+    if (g_remoteCmdWakeForIpBeacon) {
+        g_remoteCmdWakeForIpBeacon = NO;
+        if (BatterySaver_Exit && (!BatterySaver_get_Active || BatterySaver_get_Active())) {
+            @try { BatterySaver_Exit(); } @catch (id ex) {}
+        }
+        s_batterySaverAutoEntered = false;
+        s_partyBatterySaverActive = false;
+        s_multiPointBrightnessDimmed = false;
+        s_partyBrightnessReduced = false;
+    }
     if (g_remoteCmdSendChat) {
         g_remoteCmdSendChat = NO;
         if (g_remoteCmdChatMsg.length > 0) {
@@ -33303,7 +33659,8 @@ static void hook_GameBootstrap_Update(void *self) {
     // Giảm độ sáng màn hình về mức tối đa (0%) & giữ 24 FPS mát máy mỗi khi Bot đang tự động đánh/farm
     // (không ép tối màn hình khi người dùng vừa thao tác chạm trong vòng 15 giây gần nhất)
     static NSTimeInterval s_lastAutoDimEnsure = 0;
-    if ((s_lastRealUserTouchTime == 0 || (now - s_lastRealUserTouchTime >= 15.0)) &&
+    if (!isIpBeaconActiveNow() &&
+        (s_lastRealUserTouchTime == 0 || (now - s_lastRealUserTouchTime >= 15.0)) &&
         (!s_multiPointBrightnessDimmed || (now - s_lastAutoDimEnsure >= 15.0))) {
         s_lastAutoDimEnsure = now;
         bool needFirstDim = !s_multiPointBrightnessDimmed;
@@ -35160,7 +35517,13 @@ run_main_fsm:
                     ROL_Log(@"[ROLAuto BatterySaver] Bắt đầu tính giờ cắm bãi tại chỗ [%@] (Hẹn giờ 5s tự bật tiết kiệm pin)...", cfg.targetMapName);
                 }
             }
-            if (cfg.autoBatterySaver && cfg.combatMode == 0) {
+            if (isIpBeaconActiveNow()) {
+                if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
+                    BatterySaver_Exit();
+                    s_batterySaverAutoEntered = false;
+                }
+                s_multiPointBrightnessDimmed = false;
+            } else if (cfg.autoBatterySaver && cfg.combatMode == 0) {
                 if ((now - s_farmingStartTime >= 5.0) && (!s_batterySaverAutoEntered || (now - s_lastBatterySaverPeriodicCheck >= 15.0))) {
                     s_lastBatterySaverPeriodicCheck = now;
                     bool isAlreadyActive = false;
