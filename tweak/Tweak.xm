@@ -547,6 +547,7 @@ static void ROL_Log(NSString *fmt, ...) {
 @property (nonatomic, assign) NSInteger pkKsTimeThreshold;    // Thời gian bị KS trước khi PK (15, 30, 60, 120s - mặc định 30s)
 @property (nonatomic, assign) BOOL pkRevengeEnabled;          // Tự trả thù kẻ đã giết mình (mặc định YES)
 @property (nonatomic, assign) BOOL pkBlacklistEnabled;        // PK theo danh sách thù địch (mặc định NO)
+@property (nonatomic, assign) BOOL casualWhitePkEnabled;      // Thi thoảng chữ trắng PK người chơi khác / farmer với nhau giống người thật (mặc định YES)
 @property (nonatomic, copy) NSString *pkBlacklistNames;       // Danh sách tên thù địch (cách nhau bằng dấu phẩy)
 @property (nonatomic, copy) NSString *lastKillerName;         // Tên kẻ thù giết mình gần nhất
 @property (nonatomic, assign) int heroPkCount;                // Số mạng PK của bản thân (0 = chữ trắng)
@@ -1816,6 +1817,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     if (self.pkKsTimeThreshold <= 0) self.pkKsTimeThreshold = 30;
     self.pkRevengeEnabled = [defaults objectForKey:@"ROL_PkRevenge"] ? [defaults boolForKey:@"ROL_PkRevenge"] : YES;
     self.pkBlacklistEnabled = [defaults objectForKey:@"ROL_PkBlacklist"] ? [defaults boolForKey:@"ROL_PkBlacklist"] : NO;
+    self.casualWhitePkEnabled = [defaults objectForKey:@"ROL_CasualWhitePk"] ? [defaults boolForKey:@"ROL_CasualWhitePk"] : YES;
     self.pkBlacklistNames = [defaults stringForKey:@"ROL_PkBlacklistNames"] ?: @"";
     self.lastKillerName = [defaults stringForKey:@"ROL_LastKillerName"] ?: @"";
     self.heroPkCount = 0;
@@ -1908,6 +1910,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
             if (pkD[@"ksThreshold"]) self.pkKsTimeThreshold = [pkD[@"ksThreshold"] integerValue];
             if (pkD[@"revenge"]) self.pkRevengeEnabled = [pkD[@"revenge"] boolValue];
             if (pkD[@"blacklistEnabled"]) self.pkBlacklistEnabled = [pkD[@"blacklistEnabled"] boolValue];
+            if (pkD[@"casualWhitePk"]) self.casualWhitePkEnabled = [pkD[@"casualWhitePk"] boolValue];
             if (pkD[@"blacklistNames"]) self.pkBlacklistNames = pkD[@"blacklistNames"];
             if (pkD[@"lastKiller"]) self.lastKillerName = pkD[@"lastKiller"];
             if (pkD[@"inviteCluster"]) self.autoPartyInviteCluster = [pkD[@"inviteCluster"] boolValue];
@@ -2149,6 +2152,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     [defaults setInteger:self.pkKsTimeThreshold forKey:@"ROL_PkKsThreshold"];
     [defaults setBool:self.pkRevengeEnabled forKey:@"ROL_PkRevenge"];
     [defaults setBool:self.pkBlacklistEnabled forKey:@"ROL_PkBlacklist"];
+    [defaults setBool:self.casualWhitePkEnabled forKey:@"ROL_CasualWhitePk"];
     [defaults setObject:self.pkBlacklistNames forKey:@"ROL_PkBlacklistNames"];
     [defaults setObject:self.lastKillerName forKey:@"ROL_LastKillerName"];
     [defaults setBool:self.autoPartyInviteCluster forKey:@"ROL_AutoPartyInviteCluster"];
@@ -2171,6 +2175,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
         @"ksThreshold": @(self.pkKsTimeThreshold),
         @"revenge": @(self.pkRevengeEnabled),
         @"blacklistEnabled": @(self.pkBlacklistEnabled),
+        @"casualWhitePk": @(self.casualWhitePkEnabled),
         @"blacklistNames": self.pkBlacklistNames ?: @"",
         @"lastKiller": self.lastKillerName ?: @"",
         @"inviteCluster": @(self.autoPartyInviteCluster),
@@ -7981,6 +7986,7 @@ static int g_currentPkTargetIdx = -1;
 static double g_ksPlayerStartTime = 0;
 static int g_lastPotentialKsPlayerIdx = -1;
 static NSString *g_lastAttackerPlayerName = nil;
+static uint32_t s_casualWhitePkCount = 0;
 
 static void hook_MuLoginClient_OnPartyRequest(void *client, uint64_t a1, void *a2, void *a3) {
     if (orig_MuLoginClient_OnPartyRequest) orig_MuLoginClient_OnPartyRequest(client, a1, a2, a3);
@@ -15531,6 +15537,7 @@ static void *telemetry_server_worker(void *arg) {
                 if (params[@"sync_cluster_map_enabled"] != nil) cfg.syncClusterMapEnabled = [params[@"sync_cluster_map_enabled"] boolValue];
                 if (params[@"pk_anti_ks"] != nil) cfg.pkAntiKsEnabled = [params[@"pk_anti_ks"] boolValue];
                 if (params[@"anti_ks"] != nil) cfg.pkAntiKsEnabled = [params[@"anti_ks"] boolValue];
+                if (params[@"casual_white_pk"] != nil) cfg.casualWhitePkEnabled = [params[@"casual_white_pk"] boolValue];
                 if (params[@"pk_revenge"] != nil) cfg.pkRevengeEnabled = [params[@"pk_revenge"] boolValue];
                 if (params[@"pk_blacklist_enabled"] != nil) cfg.pkBlacklistEnabled = [params[@"pk_blacklist_enabled"] boolValue];
                 if (params[@"pk_blacklist_names"] != nil) cfg.pkBlacklistNames = params[@"pk_blacklist_names"];
@@ -16482,6 +16489,8 @@ static void *telemetry_server_worker(void *arg) {
                 @"is_white_name": @(cfg.heroPkCount == 0 && cfg.heroPkLevel <= 3),
                 @"pk_engaged": @(g_pkEngaged),
                 @"anti_ks": @(cfg.pkAntiKsEnabled),
+                @"casual_white_pk": @(cfg.casualWhitePkEnabled),
+                @"casual_pk_count": @(s_casualWhitePkCount),
                 @"last_killer": cfg.lastKillerName ?: @"",
                 @"nav_defense": @(cfg.navKillHostileMonsters)
             },
@@ -26087,12 +26096,14 @@ static void hook_GameBootstrap_OnDestroy(void *self) {
 // ==============================================================================
 // 1.4 SMART WHITE-NAME PK (SELF-DEFENSE & RETALIATION) & PARTY COORDINATOR
 // ==============================================================================
+static inline float getNaturalAttackInterval(void *bootstrap);
+
 static void runSmartPkAndPartyCoordinator(void *bootstrap) {
     if (!bootstrap) return;
     if (!g_loginClient) g_loginClient = getLoginClient(bootstrap);
     if (!g_loginClient) return;
     ROLSettings *cfg = [ROLSettings shared];
-    
+
     // 1. Cập nhật chỉ số PK của bản thân từ MuLoginClient
     int heroPkCount = 0;
     int heroPkLevel = 3;
@@ -26100,10 +26111,20 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
     if (MuLoginClient_get_HeroPkLevel) heroPkLevel = MuLoginClient_get_HeroPkLevel(g_loginClient);
     cfg.heroPkCount = heroPkCount;
     cfg.heroPkLevel = heroPkLevel;
-    
-    // ĐỐI VỚI MÁY FARM VÀ NHÂN VẬT ĐANG CÀY LEVEL (< 150):
-    // TUYỆT ĐỐI KHÔNG PK NGƯỜI CHƠI, TẬP TRUNG 100% FARM QUÁI LÊN CẤP!
-    if (cfg.heroLevel < 150) {
+
+    static int s_casualPkActiveKey = -1;
+    static NSTimeInterval s_casualPkEndAt = 0;
+    static NSTimeInterval s_nextCasualPkAt = 0;
+    static uint32_t s_casualPkPersonaEpoch = 0;
+    static int s_casualPkSpotKey = -1;
+    static NSTimeInterval s_casualPkNoticeUntil = 0;
+    static NSString *s_lastCasualPkTargetName = nil;
+    static NSTimeInterval s_lastCasualPkTargetTime = 0;
+
+    // Đang giao dịch, dọn shop, Q150 hoặc nhân vật quá yếu (< Lv20 chưa phải farmer): tạm ngưng PK
+    if (g_autoTradeActive || g_botState != ROLBotStateFarming || cfg.heroLevel < 20) {
+        s_casualPkActiveKey = -1;
+        s_casualPkEndAt = 0;
         if (g_pkEngaged) {
             g_pkEngaged = NO;
             g_currentPkTargetIdx = -1;
@@ -26122,6 +26143,8 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
     // LẬP TỨC KHÓA TOÀN BỘ CHỨC NĂNG PK, DỪNG MỌI HÀNH VI TẤN CÔNG NGƯỜI CHƠI!
     BOOL isWhiteName = (heroPkCount == 0 && heroPkLevel <= 3);
     if (!isWhiteName) {
+        s_casualPkActiveKey = -1;
+        s_casualPkEndAt = 0;
         if (g_pkEngaged) {
             g_pkEngaged = NO;
             g_currentPkTargetIdx = -1;
@@ -26133,22 +26156,48 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
             ROL_Log(@"[ROLAuto PK] ⛔ CẢNH BÁO AN TOÀN: Nhân vật đã có mạng PK=%d (Cấp=%d). ĐÃ KHÓA PK TUYỆT ĐỐI ĐỂ GIỮ CHỮ TRẮNG!", heroPkCount, heroPkLevel);
         }
     } else {
-        // --- 2. QUÉT VÀ XỬ LÝ MỤC TIÊU PK TỰ VỆ / CHỐNG KS BÃI (KHI BẢN THÂN PK = 0 / CHỮ TRẮNG) ---
+        // --- 2. QUÉT VÀ XỬ LÝ MỤC TIÊU PK CHỮ TRẮNG (TỰ VỆ / CHỐNG KS / THI THOẢNG PK NGƯỜI CHƠI & FARMER VỚI NHAU) ---
         int heroIdx = (MuLoginClient_get_HeroIndex) ? MuLoginClient_get_HeroIndex(g_loginClient) : -1;
         int chosenTargetIdx = -1;
+        bool chosenIsCasual = false;
+        TileCoord chosenTargetTile = {0, 0};
+        float chosenDistToHero = 999.0f;
         NSString *chosenTargetReason = nil;
         NSString *chosenTargetName = nil;
-        double now = CFAbsoluteTimeGetCurrent();
-        
+        double now = [NSDate timeIntervalSinceReferenceDate];
+
+        ROLHumanPersona pkPersona = getHumanPersona(cfg);
+        if (s_casualPkPersonaEpoch != s_humanPersonaEpoch || s_nextCasualPkAt == 0) {
+            s_casualPkPersonaEpoch = s_humanPersonaEpoch;
+            s_casualPkActiveKey = -1;
+            s_casualPkEndAt = 0;
+            s_casualPkSpotKey = -1;
+            s_nextCasualPkAt = now + rolHumanRand(360.0, 1080.0) * (double)pkPersona.tempoScale;
+        }
+
+        int curMapForPk = getCurrentMapIndex(bootstrap);
+        bool allowCasualPkScan = (cfg.casualWhitePkEnabled && cfg.isFarmer && !isSuperVipAccount(cfg) &&
+                                  getHeroHpPercent() >= 75.0f &&
+                                  ((s_casualPkActiveKey >= 0 && now < s_casualPkEndAt) || (now >= s_nextCasualPkAt)));
+        if (s_casualPkActiveKey >= 0 && (now >= s_casualPkEndAt || getHeroHpPercent() < 45.0f)) {
+            s_casualPkActiveKey = -1;
+            s_casualPkEndAt = 0;
+            s_nextCasualPkAt = now + rolHumanRand(1080.0, 2700.0) * (double)pkPersona.tempoScale;
+        }
+
         NSArray *blacklist = (cfg.pkBlacklistNames.length > 0) ? [cfg.pkBlacklistNames componentsSeparatedByString:@","] : @[];
-        NSArray *clusterTeammates = (cfg.partyClusterMembers.length > 0) ? [cfg.partyClusterMembers componentsSeparatedByString:@","] : @[];
-        
+
         // Truy xuất NpcManager từ GameBootstrap để quét thực thể người chơi thực tế
         void *npcMgr = (g_offset_npcs > 0) ? *(void **)((uintptr_t)bootstrap + g_offset_npcs) : NULL;
         void *dict = npcMgr ? *(void **)((uintptr_t)npcMgr + 0x60) : NULL;
         int count = dict ? *(int *)((uintptr_t)dict + 0x20) : 0;
         void *entries = dict ? *(void **)((uintptr_t)dict + 0x18) : NULL;
-        
+
+        int casualCandKey = -1;
+        NSString *casualCandName = nil;
+        TileCoord casualCandTile = {0, 0};
+        float casualCandDist = 999.0f;
+
         if (npcMgr && entries && count > 0 && count <= 3000) {
             float nearestDist = 999.0f;
             for (int i = 0; i < count; i++) {
@@ -26158,16 +26207,16 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                 int key = *(int *)(entry + 8);
                 void *npc = *(void **)(entry + 16);
                 if (!npc) continue;
-                
-                // Kiểm tra xem entity có phải là người chơi (Player) không
+
+                // Kiểm tra xem entity có phải là người chơi (Player) và còn sống không
                 if (!NpcManager_IsPlayerIndex || !NpcManager_IsPlayerIndex(npcMgr, key)) continue;
                 if (key == heroIdx) continue;
-                
-                // Bỏ qua nếu là thành viên trong Party
+                if (NpcManager_IsDead && NpcManager_IsDead(npcMgr, key)) continue;
+
+                // Bỏ qua nếu đang chung Party hoặc cùng Guild (tránh tự đánh vào nhóm đang PT)
                 if (GameBootstrap_InHeroParty && GameBootstrap_InHeroParty(bootstrap, key)) continue;
-                // Bỏ qua nếu cùng Bang hội / Liên minh
                 if (GameBootstrap_IsGuildOrAlly && GameBootstrap_IsGuildOrAlly(bootstrap, key)) continue;
-                
+
                 // Lấy tọa độ của người chơi
                 int tx = 0, ty = 0;
                 if (g_offset_npc_tileX > 0 && g_offset_npc_tileY > 0) {
@@ -26175,14 +26224,13 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                     ty = *(int *)((uintptr_t)npc + g_offset_npc_tileY);
                 }
                 if (tx <= 0 || ty <= 0) continue;
-                
+                if (curMapForPk >= 0 && isInsideTownSafezone(curMapForPk, (TileCoord){tx, ty})) continue;
+
                 // Khoảng cách tới nhân vật và khoảng cách tới bãi train
                 float distToHero = hypotf((float)(cfg.currentCoord.x - tx), (float)(cfg.currentCoord.y - ty));
                 float distToSpot = hypotf((float)(cfg.targetSpot.x - tx), (float)(cfg.targetSpot.y - ty));
-                
-                // Người chơi phải ở gần bãi train (<= 14 ô) hoặc gần nhân vật (<= 12 ô)
                 if (distToHero > 14.0f && distToSpot > 14.0f) continue;
-                
+
                 // Lấy tên người chơi
                 NSString *pName = nil;
                 void *strObj = NULL;
@@ -26194,24 +26242,15 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                         }
                     }
                 }
-                
-                // Bỏ qua nếu là chính nhân vật của mình
+
+                // Bỏ qua bản thân & đối tác trade / pocket buff đang bám theo
                 if (cfg.characterName.length > 0 && pName && [pName localizedCaseInsensitiveCompare:cfg.characterName] == NSOrderedSame) continue;
                 if (s_lastKnownHeroName.length > 0 && pName && [pName localizedCaseInsensitiveCompare:s_lastKnownHeroName] == NSOrderedSame) continue;
-                
-                // Bỏ qua đồng đội trong cụm (Cluster teammates) -> TUYỆT ĐỐI KHÔNG PK
-                BOOL isClusterMate = NO;
-                if (pName) {
-                    for (NSString *cm in clusterTeammates) {
-                        NSString *trimCm = [cm stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                        if (trimCm.length > 0 && [pName localizedCaseInsensitiveContainsString:trimCm]) {
-                            isClusterMate = YES;
-                            break;
-                        }
-                    }
-                }
-                if (isClusterMate) continue;
-                
+                if (cfg.elfPocketBuffEnabled && cfg.elfFollowTargetName.length > 0 && pName &&
+                    [pName localizedCaseInsensitiveCompare:cfg.elfFollowTargetName] == NSOrderedSame) continue;
+                if (cfg.tradePartnerName.length > 0 && pName &&
+                    [pName localizedCaseInsensitiveCompare:cfg.tradePartnerName] == NSOrderedSame) continue;
+
                 // TRƯỜNG HỢP A: PK THEO DANH SÁCH THÙ ĐỊCH (BLACKLIST)
                 if (cfg.pkBlacklistEnabled && pName) {
                     for (NSString *blName in blacklist) {
@@ -26219,51 +26258,108 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                         if (trimBl.length > 0 && [pName localizedCaseInsensitiveContainsString:trimBl]) {
                             chosenTargetIdx = key;
                             chosenTargetName = pName;
+                            chosenTargetTile = (TileCoord){tx, ty};
+                            chosenDistToHero = distToHero;
                             chosenTargetReason = [NSString stringWithFormat:@"Danh sách thù địch (%@)", trimBl];
                             break;
                         }
                     }
                     if (chosenTargetIdx >= 0) break;
                 }
-                
+
                 // TRƯỜNG HỢP B: TRẢ THÙ KẺ ĐÃ GIẾT MÌNH (REVENGE)
                 if (cfg.pkRevengeEnabled && cfg.lastKillerName.length > 0 && pName) {
                     if ([pName localizedCaseInsensitiveContainsString:cfg.lastKillerName]) {
                         chosenTargetIdx = key;
                         chosenTargetName = pName;
+                        chosenTargetTile = (TileCoord){tx, ty};
+                        chosenDistToHero = distToHero;
                         chosenTargetReason = [NSString stringWithFormat:@"Trả thù kẻ giết mình (%@)", cfg.lastKillerName];
                         break;
                     }
                 }
-                
-                // TRƯỜNG HỢP C: CHỐNG KS BÃI (ANTI-KS)
-                // CHỈ tự vệ nếu người chơi đó CHỦ ĐỘNG TẤN CÔNG / GÂY SÁT THƯƠNG CHO BẢN THÂN!
-                // TUYỆT ĐỐI KHÔNG tự tiện đánh người vô tội / người AFK đứng gần để bảo vệ CHỮ TRẮNG (Zero Red Name)!
-                if (cfg.pkAntiKsEnabled && isHeroActivelyTakingDamage()) {
+
+                // TRƯỜNG HỢP C: PHẢN KHÁNG TỰ VỆ KHI BỊ ĐÁNH (kể cả khi chạm trán ngẫu nhiên)
+                if ((cfg.pkAntiKsEnabled || (cfg.casualWhitePkEnabled && cfg.isFarmer)) && isHeroActivelyTakingDamage() && distToHero <= 11.0f) {
                     if (distToHero < nearestDist) {
                         nearestDist = distToHero;
                         if (g_lastPotentialKsPlayerIdx != key) {
                             g_lastPotentialKsPlayerIdx = key;
                             g_ksPlayerStartTime = now;
                         }
-                        if (now - g_ksPlayerStartTime >= 2.0 || g_currentPkTargetIdx == key) {
+                        if (now - g_ksPlayerStartTime >= 1.8 || g_currentPkTargetIdx == key) {
                             chosenTargetIdx = key;
                             chosenTargetName = pName ?: [NSString stringWithFormat:@"Player#%d", key];
-                            chosenTargetReason = [NSString stringWithFormat:@"Tự vệ chống kẻ tấn công (cách %.1f ô)", distToHero];
+                            chosenTargetTile = (TileCoord){tx, ty};
+                            chosenDistToHero = distToHero;
+                            chosenTargetReason = [NSString stringWithFormat:@"Tự vệ chữ trắng (cách %.1f ô)", distToHero];
                         }
+                    }
+                }
+
+                // TRƯỜNG HỢP D: THI THOẢNG PK NGƯỜI CHƠI / FARMER KHÁC (KHÔNG CẦN CÙNG BÃI, ĐỂ GIỐNG NGƯỜI THẬT)
+                if (allowCasualPkScan && distToHero <= (isHeroDarkKnightClass(cfg) ? 8.5f : 11.0f)) {
+                    bool recentlyFoughtSame = (s_casualPkActiveKey != key && pName && s_lastCasualPkTargetName &&
+                                               [pName localizedCaseInsensitiveCompare:s_lastCasualPkTargetName] == NSOrderedSame &&
+                                               (now - s_lastCasualPkTargetTime < 300.0));
+                    if (!recentlyFoughtSame && (s_casualPkActiveKey == key || distToHero < casualCandDist)) {
+                        casualCandDist = distToHero;
+                        casualCandKey = key;
+                        casualCandName = pName ?: [NSString stringWithFormat:@"Player#%d", key];
+                        casualCandTile = (TileCoord){tx, ty};
+                        if (s_casualPkActiveKey == key) break;
                     }
                 }
             }
         }
-        
+
+        if (chosenTargetIdx < 0 && allowCasualPkScan && casualCandKey >= 0) {
+            if (s_casualPkActiveKey == casualCandKey && now < s_casualPkEndAt) {
+                chosenTargetIdx = casualCandKey;
+                chosenTargetName = casualCandName;
+                chosenTargetTile = casualCandTile;
+                chosenDistToHero = casualCandDist;
+                chosenIsCasual = true;
+                chosenTargetReason = [NSString stringWithFormat:@"PK giải trí chữ trắng vs %@ (cách %.1f ô)", casualCandName, casualCandDist];
+            } else if (s_casualPkActiveKey < 0) {
+                // Giả lập phản xạ quan sát 2.0-5.0s trước khi ra đòn (tránh khóa ngay lập tức như bot)
+                if (s_casualPkSpotKey != casualCandKey) {
+                    s_casualPkSpotKey = casualCandKey;
+                    s_casualPkNoticeUntil = now + rolHumanRand(2.0, 5.0);
+                } else if (now >= s_casualPkNoticeUntil) {
+                    s_casualPkSpotKey = -1;
+                    uint32_t rollProb = (pkPersona.archetype == ROLArchetypeCautiousKiter) ? 30u : 48u;
+                    if (arc4random_uniform(100) < rollProb) {
+                        double clashDur = rolHumanRand(4.5, 9.0);
+                        s_casualPkActiveKey = casualCandKey;
+                        s_casualPkEndAt = now + clashDur;
+                        s_lastCasualPkTargetName = casualCandName;
+                        s_lastCasualPkTargetTime = now;
+                        s_casualWhitePkCount++;
+                        chosenTargetIdx = casualCandKey;
+                        chosenTargetName = casualCandName;
+                        chosenTargetTile = casualCandTile;
+                        chosenDistToHero = casualCandDist;
+                        chosenIsCasual = true;
+                        chosenTargetReason = [NSString stringWithFormat:@"PK chữ trắng %.0fs vs %@", clashDur, casualCandName];
+                        recordRolFarmEvent([NSString stringWithFormat:@"⚔️ PK chữ trắng thử sức [%@]", casualCandName]);
+                    } else {
+                        // Lần này bỏ qua như người chơi thật không muốn giao chiến, đợi 6-14p sau xét lại
+                        s_nextCasualPkAt = now + rolHumanRand(360.0, 840.0) * (double)pkPersona.tempoScale;
+                    }
+                }
+            }
+        }
+
         static NSTimeInterval s_pkEngageStartTime = 0;
-        // KÍCH HOẠT HOẶC DUY TRÌ PK KHI TÌM THẤY MỤC TIÊU VÀ ĐANG CHỮ TRẮNG (PK = 0):
+        static NSTimeInterval s_nextPkSwingAt = 0;
         if (chosenTargetIdx >= 0) {
             if (!g_pkEngaged || g_currentPkTargetIdx != chosenTargetIdx) {
                 s_pkEngageStartTime = now;
+                s_nextPkSwingAt = 0;
             }
-            // Timeout an toàn: Nếu PK quá 6.0s mà đối phương không chết hoặc ta không còn mất máu -> Nhả target để tiếp tục farm & nhặt đồ!
-            if ((now - s_pkEngageStartTime > 6.0) && !isHeroActivelyTakingDamage()) {
+            // Timeout an toàn: Nếu PK thường > 6s không mất máu hoặc hết thời gian giao tranh -> nhả target
+            if (!chosenIsCasual && (now - s_pkEngageStartTime > 6.5) && !isHeroActivelyTakingDamage()) {
                 chosenTargetIdx = -1;
             }
         }
@@ -26272,20 +26368,33 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
             g_currentPkTargetIdx = chosenTargetIdx;
             if (g_offset_cfgPkHold) *(bool *)((uintptr_t)bootstrap + g_offset_cfgPkHold) = true;
             if (GameBootstrap_AimLockPlayer) GameBootstrap_AimLockPlayer(bootstrap, chosenTargetIdx, true);
+            float maxPkRange = isHeroDarkKnightClass(cfg) ? 2.2f : fmaxf(3.0f, getHeroClassAttackRange());
+            if (chosenTargetTile.x > 0 && chosenTargetTile.y > 0 && chosenDistToHero > maxPkRange) {
+                stepTowardsTarget(bootstrap, cfg.currentCoord, chosenTargetTile);
+            }
             if (GameBootstrap_TickPkAuto) GameBootstrap_TickPkAuto(bootstrap);
-            if (GameBootstrap_TryCastBattleSkill) GameBootstrap_TryCastBattleSkill(bootstrap, false);
-            if (GameBootstrap_RightButtonCast) GameBootstrap_RightButtonCast(bootstrap);
-            
-            g_statusText = [NSString stringWithFormat:@"⚔️ [PK Tự Vệ / Chữ Trắng] %@", chosenTargetReason];
+            if (now >= s_nextPkSwingAt) {
+                s_nextPkSwingAt = now + (double)getNaturalAttackInterval(bootstrap);
+                if (GameBootstrap_TryCastBattleSkill) GameBootstrap_TryCastBattleSkill(bootstrap, false);
+                if (GameBootstrap_RightButtonCast) GameBootstrap_RightButtonCast(bootstrap);
+                emitCorrelatedHumanInput(0, (float)(chosenTargetTile.x - cfg.currentCoord.x), (float)(chosenTargetTile.y - cfg.currentCoord.y));
+            }
+
+            g_statusText = [NSString stringWithFormat:@"⚔️ [PK Chữ Trắng] %@", chosenTargetReason];
             static double s_lastPkLog = 0;
             if (now - s_lastPkLog >= 3.0) {
                 s_lastPkLog = now;
-                ROL_Log(@"[ROLAuto PK] ⚔️ Đang PK người chơi không cùng party index %d (%@) - Lý do: %@ (Hero PK=0/Trắng)",
-                        chosenTargetIdx, chosenTargetName ?: @"?", chosenTargetReason);
+                ROL_Log(@"[ROLAuto PK] ⚔️ Đang PK người chơi index %d (%@) - Lý do: %@ (Hero PK=%d/Cấp=%d)",
+                        chosenTargetIdx, chosenTargetName ?: @"?", chosenTargetReason, heroPkCount, heroPkLevel);
             }
         } else {
             // Không còn mục tiêu PK nào -> Tắt chế độ PK và quay lại farm quái bình thường
             if (g_pkEngaged) {
+                if (s_casualPkActiveKey >= 0) {
+                    s_casualPkActiveKey = -1;
+                    s_casualPkEndAt = 0;
+                    s_nextCasualPkAt = now + rolHumanRand(1080.0, 2700.0) * (double)pkPersona.tempoScale;
+                }
                 g_pkEngaged = NO;
                 g_currentPkTargetIdx = -1;
                 g_ksPlayerStartTime = 0;
@@ -26293,7 +26402,7 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                 if (g_offset_cfgPkHold) *(bool *)((uintptr_t)bootstrap + g_offset_cfgPkHold) = false;
                 if (GameBootstrap_AimLockPlayer) GameBootstrap_AimLockPlayer(bootstrap, -1, false);
                 if (GameBootstrap_ReleaseAttackLock) GameBootstrap_ReleaseAttackLock(bootstrap);
-                ROL_Log(@"[ROLAuto PK] ✅ Đã dọn sạch/hết mục tiêu PK. Trở lại trạng thái farm quái an toàn!");
+                ROL_Log(@"[ROLAuto PK] ✅ Kết thúc nhịp PK chữ trắng. Trở lại trạng thái farm quái an toàn!");
             }
         }
     }
