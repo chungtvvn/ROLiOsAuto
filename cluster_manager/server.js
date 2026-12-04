@@ -2918,6 +2918,7 @@ app.all('/api/device/:ip/touch', (req, res) => {
 const FREE_SERVERS = [1, 4, 6, 8, 10, 12, 14, 16];
 const lastServerHopAt = new Map(); // ip -> timestamp ms
 const lastZonePushAt = new Map();  // ip -> timestamp ms
+const lastBusyZonesCsv = new Map(); // ip -> last busy zones string
 
 async function rebalanceFreeServersAndZones({ forceServerHop = false, reason = 'auto' } = {}) {
   const now = Date.now();
@@ -2944,6 +2945,7 @@ async function rebalanceFreeServersAndZones({ forceServerHop = false, reason = '
       presetIdx: Number(d.patrol_preset?.selected_index ?? -1),
       combatMode: Number(d.combat_mode ?? 0),
       zoneIdx: Number(d.active_devias_zone ?? -1),
+      nearbyCompetitors: Number(d.nearby_competitors ?? 0),
       sessionMin: Number(d.farm_stats?.session_min ?? 0),
       botRunning: !!d.bot_running,
       isBusy
@@ -2997,9 +2999,9 @@ async function rebalanceFreeServersAndZones({ forceServerHop = false, reason = '
     }
   }
 
-  // 2. Trên cùng 1 Server Free: nếu >= 2 farmer cùng hệ đứng cùng Phân Khu Devias 3/4 -> tách ngay sang Phân Khu 0..15 khác!
+  // 2. Trên cùng 1 Server Free: đồng bộ danh sách Phân Khu đang bận/đông người và chủ động tách farmer sang Phân Khu vắng (0..15)!
   const zoneMoves = [];
-  const ZONE_COOLDOWN_MS = 180 * 1000;
+  const ZONE_COOLDOWN_MS = 90 * 1000;
   const groupsBySvClass = new Map();
   for (const f of onlineFarmers) {
     if (!f.svNum || f.isBusy || !f.botRunning || f.combatMode !== 2) continue;
@@ -3010,24 +3012,50 @@ async function rebalanceFreeServersAndZones({ forceServerHop = false, reason = '
     groupsBySvClass.get(gk).push(f);
   }
   for (const [gk, grp] of groupsBySvClass.entries()) {
-    if (grp.length <= 1) continue;
     const usedZones = new Set();
+    const crowdedZones = new Set();
     for (const f of grp) {
-      if (!usedZones.has(f.zoneIdx)) {
+      if (f.nearbyCompetitors >= 2) crowdedZones.add(f.zoneIdx);
+    }
+
+    // Gửi danh sách phân khu bận (có farmer khác hoặc đang đông >= 2 người) xuống từng máy để tự né khi đổi bãi
+    for (const f of grp) {
+      const otherBusy = [];
+      for (const peer of grp) {
+        if (peer.ip === f.ip) continue;
+        if (peer.zoneIdx >= 0 && peer.zoneIdx < 16) otherBusy.push(peer.zoneIdx);
+      }
+      for (const cz of crowdedZones) {
+        if (cz !== f.zoneIdx && !otherBusy.includes(cz)) otherBusy.push(cz);
+      }
+      otherBusy.sort((a, b) => a - b);
+      const csv = otherBusy.join(',');
+      if (lastBusyZonesCsv.get(f.ip) !== csv) {
+        lastBusyZonesCsv.set(f.ip, csv);
+        fetchDevice(f.ip, `/cmd?action=set_devias_busy_zones&zones=${encodeURIComponent(csv)}`, 2000).catch(() => {});
+      }
+    }
+
+    if (grp.length <= 1 && crowdedZones.size === 0) continue;
+    for (const f of grp) {
+      const hasOverlap = usedZones.has(f.zoneIdx);
+      const isCrowded = f.nearbyCompetitors >= 2;
+      if (!hasOverlap && !isCrowded) {
         usedZones.add(f.zoneIdx);
         continue;
       }
+      if (!hasOverlap && isCrowded) usedZones.add(f.zoneIdx);
       if (now - (lastZonePushAt.get(f.ip) || 0) < ZONE_COOLDOWN_MS) continue;
       const freeZ = [];
       for (let z = 0; z < 16; z++) {
-        if (!usedZones.has(z)) freeZ.push(z);
+        if (!usedZones.has(z) && !crowdedZones.has(z)) freeZ.push(z);
       }
       if (freeZ.length === 0) continue;
       const pickZ = freeZ[Math.floor(Math.random() * freeZ.length)];
       usedZones.add(pickZ);
       lastZonePushAt.set(f.ip, now);
-      zoneMoves.push({ ip: f.ip, charName: f.charName, sv: f.svNum, group: gk, toZone: pickZ + 1 });
-      console.log(`[ClusterSpread] 🧭 Tách trùng bãi [${gk}] ${f.charName} (${f.ip}) -> Phân khu [${pickZ + 1}/16] (${reason})`);
+      zoneMoves.push({ ip: f.ip, charName: f.charName, sv: f.svNum, group: gk, toZone: pickZ + 1, crowded: isCrowded });
+      console.log(`[ClusterSpread] 🧭 ${isCrowded ? 'Tránh chỗ đông' : 'Tách trùng bãi'} [${gk}] ${f.charName} (${f.ip}, comp=${f.nearbyCompetitors}) -> Phân khu vắng [${pickZ + 1}/16] (${reason})`);
       fetchDevice(f.ip, `/cmd?action=set_devias_zone&zone=${pickZ}`, 2500).catch(() => {});
     }
   }
