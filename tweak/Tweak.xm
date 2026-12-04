@@ -19940,31 +19940,47 @@ static bool shouldVisitClassGearShop(void *self, ROLSettings *cfg, NSTimeInterva
         int effSerpStr = (s_dkSerpentReqStr > 0) ? s_dkSerpentReqStr : 137;
         int effTopStr = (s_dkTopShop1HReqStr > 0) ? s_dkTopShop1HReqStr : 106;
         int effTopAgi = (s_dkTopShop1HReqAgi > 0) ? s_dkTopShop1HReqAgi : 74;
+        bool hasUpgradedDkWpn = hasHeroUpgradedWeapon(self, NULL);
+        bool needStarterKit = (!hasAnyWeapon) || (heroLvl >= 6 && heroStr >= 55 && (equippedArmorPcs < 4 || !hasUpgradedDkWpn));
+        bool needScaleSet = (hasUpgradeableArmor && equippedArmorPcs >= 4 && heroLvl >= 14 && heroStr >= 105);
         bool readyForSerpentPair = (!dualSerpent && heroStr >= effSerpStr);
-        bool needHanzoDiscovery = (!s_hanzoHasScannedWeapons && !dualFinal && gold >= 15000);
+        bool needHanzoDiscovery = (!s_hanzoHasScannedWeapons && !dualFinal && heroStr >= 55 && gold >= 22000);
         bool readyForFinal1HPair = (!dualFinal && getDkShop1HSwordRank(s_dkTopShop1HSub) >= 50 && heroStr >= effTopStr && heroAgi >= effTopAgi && heroLvl >= s_dkTopShop1HReqLvl);
 
-        if (!hasAnyWeapon || readyForSerpentPair || needHanzoDiscovery || readyForFinal1HPair || (!dualSerpent && (!slot0Is2H && !hasAnyWeapon))) {
+        if (!hasAnyWeapon || needStarterKit || readyForSerpentPair || needHanzoDiscovery || readyForFinal1HPair) {
             hasUpgradeableWeapon = true;
         }
-        if (!hasUpgradeableWeapon && !hasUpgradeableArmor) return false;
+        if (!needStarterKit && !needScaleSet && !readyForSerpentPair && !needHanzoDiscovery && !readyForFinal1HPair) {
+            return false; // Tránh chạy về Safezone Lorencia lắt nhắt khi chưa tới mốc đồ mới!
+        }
 
-        int minGoldDk = inLorencia ? ((equippedArmorPcs < 5 || !hasAnyWeapon) ? 1200 : 12000) : ((curMap == 2 && heroLvl < 35) ? 8000 : 25000);
-        if (readyForFinal1HPair && !inLorencia) minGoldDk = MAX(minGoldDk, 60000);
+        // CHỈ VỀ SHOP KHI ĐÃ TÍCH ĐỦ ZEN TRỌN MỐC ĐỒ MỚI (mua dứt điểm 1 lần rồi cày thẳng cấp!):
+        int minGoldDk = 22000;
+        if (!hasAnyWeapon) {
+            minGoldDk = 3500; // Đang tay không -> đủ 3.5k Zen mua vũ khí ngay
+        } else if (readyForFinal1HPair) {
+            minGoldDk = inLorencia ? 165000 : 185000; // Đủ mua trọn cặp kiếm 1 tay cuối (2x Blade)
+        } else if (readyForSerpentPair) {
+            minGoldDk = inLorencia ? 85000 : 95000;   // Đủ mua trọn cặp 2x Serpent Sword (+ bù giáp Scale)
+        } else if (needScaleSet && !needStarterKit) {
+            minGoldDk = inLorencia ? 52000 : 65000;   // Đủ mua trọn bộ giáp Scale tại Herald ngoài cổng Đông
+        } else {
+            minGoldDk = inLorencia ? 18000 : 28000;   // Mốc khởi đầu Lv6+ (STR>=55): đủ mua cả bộ giáp + 2 kiếm 1 tay
+        }
         if (gold < minGoldDk) return false;
 
         bool deviasDkUpgrade = (curMap == 2 && heroLvl < 150 && (hasUpgradeableWeapon || hasUpgradeableArmor));
         bool serpentStrCrossed = (readyForSerpentPair && (s_lastGearShopStr < 0 || s_lastGearShopStr < effSerpStr));
         bool finalAgiCrossed = (readyForFinal1HPair && (s_lastGearShopAgi < 0 || s_lastGearShopAgi < effTopAgi || s_lastGearShopStr < effTopStr));
-        int strDeltaLor = s_lastGearShopEmptyVisit ? 15 : 12;
-        int lvlDeltaLor = s_lastGearShopEmptyVisit ? 4 : 3;
-        int goldDeltaLor = s_lastGearShopEmptyVisit ? 8000 : 5000;
+        int strDeltaLor = s_lastGearShopEmptyVisit ? 40 : 32;
+        int lvlDeltaLor = s_lastGearShopEmptyVisit ? 9 : 7;
+        int goldDeltaLor = s_lastGearShopEmptyVisit ? 55000 : 40000;
         bool bigStatJumpDk = serpentStrCrossed || finalAgiCrossed ||
-                             (s_lastGearShopStr >= 0 && heroStr >= s_lastGearShopStr + (inLorencia ? strDeltaLor : 25)) ||
-                             (s_lastGearShopLevel >= 0 && heroLvl >= s_lastGearShopLevel + (inLorencia ? lvlDeltaLor : 6)) ||
+                             (s_lastGearShopStr >= 0 && heroStr >= s_lastGearShopStr + (inLorencia ? strDeltaLor : 30)) ||
+                             (s_lastGearShopLevel >= 0 && heroLvl >= s_lastGearShopLevel + (inLorencia ? lvlDeltaLor : 7)) ||
                              (inLorencia && s_lastGearShopGold >= 0 && gold >= s_lastGearShopGold + goldDeltaLor) ||
-                             (deviasDkUpgrade && s_lastGearShopGold >= 0 && gold >= s_lastGearShopGold + 15000);
-        NSTimeInterval dkCooldown = inLorencia ? (s_lastGearShopEmptyVisit ? 600.0 : 180.0) : (deviasDkUpgrade ? 300.0 : 2400.0);
+                             (deviasDkUpgrade && s_lastGearShopGold >= 0 && gold >= s_lastGearShopGold + 45000);
+        NSTimeInterval dkCooldown = inLorencia ? (s_lastGearShopEmptyVisit ? 900.0 : 420.0) : (deviasDkUpgrade ? 480.0 : 2400.0);
         if (s_lastGearShopCheckTime > 0 && !bigStatJumpDk && (now - s_lastGearShopCheckTime < dkCooldown)) {
             return false;
         }
@@ -21453,9 +21469,14 @@ static bool checkNeedsSuppliesInTown(void *self, ROLSettings *cfg) {
         if (!byteObj || (uintptr_t)byteObj < 0x100000000 || getItemTypeFromByteObj(byteObj) < 0) emptyCount++;
     }
     
-    // ĐANG Ở LÀNG: MUA ĐỦ TIẾP TẾ TRƯỚC KHI XUẤT PHÁT RA BÃI TRAIN (ĐẶC BIỆT KHI Ở DEVIAS 3 MUA ĐỦ 40 BÓ TÊN)
-    BOOL needMp = (cfg.buyMp && (mpCount <= 0 || mpCount < MAX(1, targetMp / 2)));
-    BOOL needHp = (cfg.buyHp && (hpCount <= 0 || hpCount < MAX(1, targetHp / 2)));
+    // ĐANG Ở LÀNG: MUA ĐỦ TIẾP TẾ TRƯỚC KHI XUẤT PHÁT RA BÃI TRAIN
+    // Đặc biệt: DK Farmer cấp thấp (Lv < 35 tại Lorencia) KHÔNG rẽ đi mua máu/mana làm cạn sạch Zen mua kiếm/giáp & mất thời gian chạy qua cổng Nam!
+    int curGoldTown = MuLoginClient_get_Gold ? MuLoginClient_get_Gold(login) : 0;
+    bool skipEarlyDkPotions = (isAutoSupplyFarmer(cfg) && isHeroDarkKnightClass(cfg) &&
+                               cfg.heroLevel > 0 && cfg.heroLevel < 35 &&
+                               (curMapInTown == 0 || curGoldTown < 35000));
+    BOOL needMp = (!skipEarlyDkPotions && cfg.buyMp && (mpCount <= 0 || mpCount < MAX(1, targetMp / 2)));
+    BOOL needHp = (!skipEarlyDkPotions && cfg.buyHp && (hpCount <= 0 || hpCount < MAX(1, targetHp / 2)));
     bool usingBow = isHeroUsingBow(self);
     BOOL needArrows = (cfg.buyArrows && usingBow && arrowCount <= 0);
     BOOL needCleanJunk = (cfg.autoCleanJunk && emptyCount <= 1);
@@ -21563,17 +21584,21 @@ static void beginGoingToClassGearShop(void *self, ROLSettings *cfg, NSTimeInterv
         bool dualSerpentG = false, dualFinalG = false;
         getDkHeroWeaponBuildState(self, loginDkG, NULL, NULL, &dualSerpentG, &dualFinalG);
 
-        bool onWestSide = (curMapIdx == 0 && cfg.currentCoord.x > 0 && cfg.currentCoord.x < 122);
-        bool alexPotentiallyHas = (!s_hasCheckedLorenciaGearNpcs || s_alexHasWeapons || s_alexHasArmor);
+        bool onWestSide = (curMapIdx == 0 && cfg.currentCoord.x > 0 && cfg.currentCoord.x < 105);
+        bool alexPotentiallyHas = (!s_hasCheckedLorenciaGearNpcs && !s_heraldHasArmor);
         bool heraldPotentiallyHas = (!s_hasCheckedLorenciaGearNpcs || s_heraldHasWeapons || s_heraldHasArmor);
 
-        if (dualSerpentG && !dualFinalG && s_dkTopShop1HNpcId > 0) {
+        // Ưu tiên Herald (183, 137) ngay ngoài Cổng Đông khi đang thiếu giáp (0 bước vào Safezone khi đang farm cánh Đông/Nam/Bắc!),
+        // chỉ vào Hanzo (114, 141) khi chuyên mua cặp kiếm 1 tay (Serpent / Blade / quét thợ rèn lần đầu đã đủ giáp).
+        if (armPcsG < 5 && heraldPotentiallyHas && !onWestSide) {
+            s_gearShopTargetNpc = 248; // Herald ngoài cổng Đông Lorencia (183, 137) - không cần đi xuyên vào Safezone!
+        } else if (dualSerpentG && !dualFinalG && s_dkTopShop1HNpcId > 0) {
             s_gearShopTargetNpc = s_dkTopShop1HNpcId;
         } else if (!dualSerpentG && heroStrG >= ((s_dkSerpentReqStr > 0) ? s_dkSerpentReqStr : 137) && s_dkSerpentNpcId > 0) {
             s_gearShopTargetNpc = s_dkSerpentNpcId;
         } else if (!s_hanzoHasScannedWeapons || (!dualFinalG && armPcsG >= 5)) {
-            s_gearShopTargetNpc = 251; // Thợ rèn Hanzo trong thành Lorencia (114, 141)
-        } else if ((onWestSide && alexPotentiallyHas) || (!heraldPotentiallyHas && alexPotentiallyHas)) {
+            s_gearShopTargetNpc = 251; // Thợ rèn Hanzo (114, 141)
+        } else if (onWestSide && alexPotentiallyHas) {
             s_gearShopTargetNpc = 230;
         } else {
             s_gearShopTargetNpc = 248;
@@ -22014,18 +22039,23 @@ static std::vector<TileCoord> runAStarInternal(void *bootstrap, TileCoord start,
             if (!isRawWalkable(bootstrap, nx, ny)) continue;
             if (useHardInflation && isHard && !(nx == goal.x && ny == goal.y) && !(nx == start.x && ny == start.y)) continue;
 
-            // Ưu tiên đi bãi quái ngoài, gán penalty nặng cho ô Safezone (Làng)
-            // khi cả điểm xuất phát và đích đều nằm ngoài Safezone (tránh đi xuyên qua trung tâm thành!).
+            // CHẶN TUYỆT ĐỐI CẮT XUYÊN QUA SAFEZONE LÀNG (kể cả ở pass fallback useHardInflation=false!):
+            // Tránh nhân vật đang tuần tra ngoài đồng đi xuyên qua Safezone Lorencia gây mất trạng thái chiến đấu & kích hoạt nhầm hồi sinh!
             ROLSettings *curCfg = [ROLSettings shared];
-            if (curCfg.combatMode == 2 &&
-                g_botState != ROLBotStateGoingToNPC && g_botState != ROLBotStateBuyingSupplies &&
+            float townAvoidPen = 0.0f;
+            if (g_botState != ROLBotStateGoingToNPC && g_botState != ROLBotStateBuyingSupplies &&
                 g_botState != ROLBotStateGoingToGearShop && g_botState != ROLBotStateBuyingGear &&
                 g_botState != ROLBotStateGoingToVault && g_botState != ROLBotStateStashingVault &&
-                g_botState != ROLBotStateBrowsingLorenciaPShops) {
+                g_botState != ROLBotStateDoingPostQuestTrade && g_botState != ROLBotStateBrowsingLorenciaPShops) {
                 int curMap = getCurrentMapIndex(bootstrap);
-                if (isInsideTownSafezone(curMap, (TileCoord){nx, ny})) {
-                    if (!isInsideTownSafezone(curMap, start) && !isInsideTownSafezone(curMap, goal)) {
-                        penalty += 120.0f;
+                if (!isInsideTownSafezone(curMap, start) && !isInsideTownSafezone(curMap, goal)) {
+                    if (isInsideTownSafezone(curMap, (TileCoord){nx, ny})) {
+                        townAvoidPen = 550.0f;
+                    } else if (curMap == 0 && nx >= 113 && nx <= 153 && ny >= 110 && ny <= 147 &&
+                               !(start.x >= 113 && start.x <= 153 && start.y >= 110 && start.y <= 147) &&
+                               !(goal.x >= 113 && goal.x <= 153 && goal.y >= 110 && goal.y <= 147)) {
+                        // Vành đai đệm 2 ô quanh tường thành Lorencia để nhân vật đi vòng mượt ngoài bãi quái, không chạm rìa cổng thành!
+                        townAvoidPen = 180.0f;
                     }
                 }
             }
@@ -22046,7 +22076,7 @@ static std::vector<TileCoord> runAStarInternal(void *bootstrap, TileCoord start,
                 }
             }
 
-            float stepCost = baseCosts[i] + (useHardInflation ? penalty : 0.0f) + monDangerPen;
+            float stepCost = baseCosts[i] + (useHardInflation ? penalty : 0.0f) + townAvoidPen + monDangerPen;
             float newG = curG + stepCost;
 
             if (s_nodeStates[nx][ny].searchId != s_currentSearchId) {
@@ -23716,54 +23746,51 @@ static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
         bool safeStepDownL = (s_noriaSafeStepDownUntil > 0 && nowL < s_noriaSafeStepDownUntil);
 
         if ((rawLvlL <= 5 && !hasUpgradedWpnL && !hasWingL) || safeStepDownL) {
-            // Tầng 1 Lorencia (Lv 1-5 tân thủ): 22 trạm Đông -> Đông Nam -> Nam xa cổng thành (min_wd=3.0, 100% LOS)
-            static const TileCoord lorenciaT1Pts[22] = {
-                {188, 121}, {207, 114}, {210, 93},  {199, 76},  {180, 67},  {161, 59},  {141, 55},  {128, 48},
-                {112, 50},  {96, 53},   {116, 49},  {133, 49},  {150, 62},  {169, 70},  {183, 71},  {192, 86},
-                {192, 107}, {193, 128}, {198, 148}, {213, 149}, {213, 131}, {202, 125}
+            // Tầng 1 Lorencia (Lv 1-5): Vòng khép kín 16 trạm gọn quái dày sát Cánh Đông & Đông Nam (cách Safezone >= 20 ô, đánh liên hoàn không đi trống!)
+            static const TileCoord lorenciaT1Pts[16] = {
+                {184, 126}, {196, 126}, {206, 118}, {208, 104}, {204, 90},  {194, 80},  {182, 74},  {172, 82},
+                {176, 96},  {184, 108}, {192, 118}, {198, 134}, {208, 142}, {208, 130}, {196, 134}, {186, 132}
             };
-            for (int i = 0; i < 22; i++) {
+            for (int i = 0; i < 16; i++) {
                 TileCoord pt = lorenciaT1Pts[i];
                 [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&pt objCType:@encode(TileCoord)]];
             }
             cfg.targetSpot = lorenciaT1Pts[0];
-            totalAdded = 22;
-            ROL_Log(@"[ROLAuto Lorencia] ⚔️ Nạp Tầng 1 BÃI TÂN THỦ LORENCIA (22 trạm, min_wd=3.0, dir=%d) cho '%@' (Lv=%d, giáp=%d/5)!",
+            totalAdded = 16;
+            ROL_Log(@"[ROLAuto Lorencia] ⚔️ Nạp Tầng 1 ĐÔNG LORENCIA QUÁI DÀY (16 trạm, cách xa safezone, dir=%d) cho '%@' (Lv=%d, giáp=%d/5)!",
                     s_charPatrolDir, cfg.characterName, rawLvlL, armorPcsL);
-        } else if (rawLvlL <= 9 && !hasUpgradedWpnL && !hasWingL) {
-            // Tầng 2 Lorencia (Lv 6-9 chưa nâng vũ khí): 26 trạm phủ trọn 4 cánh Đông-Nam-Tây-Bắc ngoài thành (min_wd=3.0, 100% LOS)
-            static const TileCoord lorenciaT2Pts[26] = {
-                {191, 121}, {212, 118}, {216, 97},  {206, 79},  {187, 69},  {170, 57},  {149, 54},  {129, 48},
-                {108, 50},  {88, 57},   {74, 72},   {66, 91},   {64, 112},  {65, 133},  {63, 154},  {74, 169},
-                {92, 180},  {112, 175}, {133, 178}, {154, 176}, {170, 175}, {191, 175}, {206, 171}, {214, 152},
-                {212, 131}, {202, 125}
+        } else if (rawLvlL <= 11 && !hasUpgradedWpnL && !hasWingL) {
+            // Tầng 2 Lorencia (Lv 6-11): Vòng 22 trạm Đông -> Nam săn Bull Fighter / Hound / Elite Bull mật độ cao, tuyệt đối không băng ngang cổng thành!
+            static const TileCoord lorenciaT2Pts[22] = {
+                {188, 126}, {204, 120}, {212, 104}, {206, 86},  {192, 72},  {174, 62},  {154, 56},  {134, 50},
+                {114, 52},  {96, 58},   {84, 72},   {96, 68},   {116, 62},  {136, 60},  {156, 66},  {174, 74},
+                {188, 86},  {196, 102}, {200, 118}, {204, 136}, {196, 148}, {188, 138}
             };
-            for (int i = 0; i < 26; i++) {
+            for (int i = 0; i < 22; i++) {
                 TileCoord pt = lorenciaT2Pts[i];
                 [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&pt objCType:@encode(TileCoord)]];
             }
             cfg.targetSpot = lorenciaT2Pts[0];
-            totalAdded = 26;
-            ROL_Log(@"[ROLAuto Lorencia] ⚔️ Nạp Tầng 2 LORENCIA 4 HƯỚNG (26 trạm, min_wd=3.0, dir=%d) cho '%@' (Lv=%d, giáp=%d/5)!",
+            totalAdded = 22;
+            ROL_Log(@"[ROLAuto Lorencia] ⚔️ Nạp Tầng 2 ĐÔNG-NAM BULL/HOUND (22 trạm, không chạm safezone, dir=%d) cho '%@' (Lv=%d, giáp=%d/5)!",
                     s_charPatrolDir, cfg.characterName, rawLvlL, armorPcsL);
         } else {
-            // Tầng 3 Lorencia (Lv 10-25+ hoặc đã mua/nâng cấp vũ khí mới): 51 trạm vành đai sâu săn Skeleton / Lich / Giant / Elite Bull (100% LOS)
-            static const TileCoord lorenciaOuterPts[51] = {
-                {202, 131}, {218, 146}, {215, 167}, {204, 171}, {191, 175}, {170, 175}, {164, 178}, {157, 198},
-                {136, 203}, {115, 203}, {94, 198},  {74, 190},  {59, 184},  {39, 175},  {37, 154},  {36, 133},
-                {30, 112},  {38, 92},   {41, 71},   {56, 55},   {75, 45},   {96, 42},   {118, 42},  {139, 44},
-                {160, 48},  {177, 61},  {187, 61},  {204, 74},  {216, 92},  {218, 113}, {196, 113}, {190, 92},
-                {190, 81},  {178, 70},  {158, 63},  {138, 54},  {123, 48},  {102, 52},  {92, 60},   {87, 81},
-                {84, 102},  {79, 123},  {84, 144},  {92, 156},  {108, 171}, {129, 176}, {150, 179}, {170, 175},
-                {191, 175}, {200, 154}, {202, 139}
+            // Tầng 3 Lorencia (Lv 12+ hoặc đã nâng kiếm/giáp): Vành đai ngoài 42 trạm Bắc - Tây Bắc - Đông Bắc săn Skeleton / Lich / Giant lên Lv 20 cực nhanh!
+            static const TileCoord lorenciaOuterPts[42] = {
+                {192, 140}, {206, 152}, {210, 168}, {196, 174}, {178, 176}, {162, 182}, {152, 196}, {136, 203},
+                {118, 203}, {98, 198},  {80, 190},  {64, 182},  {48, 172},  {40, 154},  {40, 134},  {38, 114},
+                {42, 92},   {52, 72},   {68, 56},   {88, 48},   {110, 44},  {132, 46},  {154, 50},  {174, 60},
+                {192, 72},  {206, 88},  {214, 106}, {212, 124}, {198, 124}, {192, 106}, {182, 88},  {166, 74},
+                {148, 66},  {128, 62},  {108, 66},  {90, 78},   {82, 98},   {82, 120},  {84, 144},  {96, 164},
+                {118, 176}, {148, 178}
             };
-            for (int i = 0; i < 51; i++) {
+            for (int i = 0; i < 42; i++) {
                 TileCoord pt = lorenciaOuterPts[i];
                 [cfg.customPatrolWaypoints addObject:[NSValue valueWithBytes:&pt objCType:@encode(TileCoord)]];
             }
             cfg.targetSpot = lorenciaOuterPts[0];
-            totalAdded = 51;
-            ROL_Log(@"[ROLAuto Lorencia] ⚔️ Nạp Tầng 3 VÀNH ĐAI SÂU LORENCIA SĂN SKELETON/LICH (51 trạm, wpnSub=%d, dir=%d) cho '%@' (Lv=%d, giáp=%d/5)!",
+            totalAdded = 42;
+            ROL_Log(@"[ROLAuto Lorencia] ⚔️ Nạp Tầng 3 VÀNH ĐAI SKELETON/LICH/GIANT (42 trạm xa safezone, wpnSub=%d, dir=%d) cho '%@' (Lv=%d, giáp=%d/5)!",
                     wpnSubL, s_charPatrolDir, cfg.characterName, rawLvlL, armorPcsL);
         }
     } else if (idx == 2 || idx == 3 || idx == 16 || [mapName isEqualToString:@"Devias 3"] || [mapName isEqualToString:@"Devias 4"]) {
@@ -33041,7 +33068,7 @@ static void hook_GameBootstrap_Update(void *self) {
             bool progHasUpgradedWpn = hasHeroUpgradedWeapon(self, NULL);
             bool noriaStepDownActive = (s_noriaSafeStepDownUntil > 0 && now < s_noriaSafeStepDownUntil);
             int curStarterTier = isDkHeroProg
-                ? (noriaStepDownActive ? 1 : ((lvl >= 10 || progHasUpgradedWpn || progHasWing) ? 3 : ((lvl <= 5) ? 1 : 2)))
+                ? (noriaStepDownActive ? 1 : ((lvl >= 12 || progHasUpgradedWpn || progHasWing) ? 3 : ((lvl <= 5) ? 1 : 2)))
                 : (noriaStepDownActive ? 1 : ((lvl >= 10 || progHasUpgradedWpn || progHasWing) ? 3 : ((lvl <= 7 && progArmorPcs <= 2) ? 1 : 2)));
             
             int curMapForProg = getCurrentMapIndex(self);
@@ -33053,11 +33080,11 @@ static void hook_GameBootstrap_Update(void *self) {
             bool readyForDevias2 = ((progArmorPcs >= 3 && progHasWpn) || progHasWing || lvl >= 28 || curMapForProg == 2) && (curMapForProg == 2 || curGoldForProg >= 2000);
             bool readyForDevias3 = ((progArmorPcs >= 2 && progHasWpn) || progHasWing || lvl >= 38 || curMapForProg == 2) && (curMapForProg == 2 || curGoldForProg >= 2000);
 
-            // Nếu đã đủ level sang Devias/Atlans nhưng chưa đủ 2000 Zen để Warp -> Tự động bật nhặt Zen khi farm map tân thủ!
-            if (lvl >= 20 && lvl < 150 && curMapForProg != 2 && curGoldForProg < 2000 && !cfg.lootZen) {
+            // Nhân vật cấp thấp (< Lv 35) hoặc chưa đủ Zen mua đồ / Warp -> Luôn bật nhặt Zen để tích đủ Zen mua vũ khí, giáp & biến map nhanh!
+            if (((lvl > 0 && lvl < 35 && curGoldForProg < 180000) || (lvl >= 20 && lvl < 150 && curMapForProg != 2 && curGoldForProg < 2000)) && !cfg.lootZen) {
                 cfg.lootZen = YES;
                 [cfg save];
-                ROL_Log(@"[ROLAuto Progression] 💰 Lv%d cần >= 2000 Zen để biến map (hiện có %d) -> Bật nhặt Zen tại %@!",
+                ROL_Log(@"[ROLAuto Progression] 💰 Lv%d cần tích Zen mua đồ & biến map (hiện có %d) -> Tự bật nhặt Zen tại %@!",
                         lvl, curGoldForProg, isDkHeroProg ? @"Lorencia" : @"Noria");
             }
 
@@ -33502,7 +33529,12 @@ static void hook_GameBootstrap_Update(void *self) {
                                 bool dualSerpent = false, dualFinal = false;
                                 getDkHeroWeaponBuildState(self, loginPtr, NULL, NULL, &dualSerpent, &dualFinal);
                                 if (!dualSerpent) {
-                                    sType = 0;
+                                    // Đệm nhẹ AGI (32 rồi 44) ở giai đoạn tân thủ Lorencia để đủ điều kiện mặc đủ Giáp Bronze/Scale + Kiếm 1 tay tốc độ chém nhanh & tăng tỷ lệ đánh trúng!
+                                    if (curStr < 55) sType = 0;
+                                    else if (curAgi < 32) sType = 1;
+                                    else if (curStr < 95) sType = 0;
+                                    else if (curAgi < 44) sType = 1;
+                                    else sType = 0;
                                 } else if (!dualFinal) {
                                     int targetFinalAgi = (s_dkTopShop1HReqAgi > 0) ? s_dkTopShop1HReqAgi : 74;
                                     int targetFinalStr = (s_dkTopShop1HReqStr > 0) ? s_dkTopShop1HReqStr : 106;
@@ -35001,14 +35033,15 @@ static void hook_GameBootstrap_Update(void *self) {
                 int strG = (loginG && (uintptr_t)loginG > 0x100000000) ? ((g_offset_login_str > 0) ? *(int32_t *)((uintptr_t)loginG + g_offset_login_str) : *(int32_t *)((uintptr_t)loginG + 0x4d4)) : 0;
                 int agiG = (loginG && (uintptr_t)loginG > 0x100000000) ? ((g_offset_login_agi > 0) ? *(int32_t *)((uintptr_t)loginG + g_offset_login_agi) : *(int32_t *)((uintptr_t)loginG + 0x4d8)) : 0;
                 int effSerpStrG = (s_dkSerpentReqStr > 0) ? s_dkSerpentReqStr : 137;
-                bool readySerpentNowG = (!dualSerpentG && strG >= effSerpStrG && goldG >= ((curMapIdxG == 0) ? 12000 : 25000));
-                bool needHanzoScanG = (!s_hanzoHasScannedWeapons && !dualFinalG && goldG >= 15000);
+                bool readySerpentNowG = (!dualSerpentG && strG >= effSerpStrG && goldG >= ((curMapIdxG == 0) ? 85000 : 95000));
+                bool needHanzoScanG = (!s_hanzoHasScannedWeapons && !dualFinalG && strG >= 55 && goldG >= 22000);
                 int topStrReqG = (s_dkTopShop1HReqStr > 0) ? s_dkTopShop1HReqStr : 106;
                 int topAgiReqG = (s_dkTopShop1HReqAgi > 0) ? s_dkTopShop1HReqAgi : 74;
-                bool readyFinalNowG = (!dualFinalG && getDkShop1HSwordRank(s_dkTopShop1HSub) >= 50 && strG >= topStrReqG && agiG >= topAgiReqG && goldG >= ((curMapIdxG == 0) ? 15000 : 60000));
-                bool dkStarterEquippedG = (dkArmNowG >= 4 && dkHasWpnG);
-                bool dkFieldMilestoneOk = (!dkStarterEquippedG) || readySerpentNowG || needHanzoScanG || readyFinalNowG ||
-                                          (goldG >= 20000 && (s_lastGearShopCheckTime <= 0 || now - s_lastGearShopCheckTime >= 900.0));
+                bool readyFinalNowG = (!dualFinalG && getDkShop1HSwordRank(s_dkTopShop1HSub) >= 50 && strG >= topStrReqG && agiG >= topAgiReqG && goldG >= ((curMapIdxG == 0) ? 165000 : 185000));
+                bool dkStarterReadyNowG = ((!dkHasWpnG && goldG >= 3500) ||
+                                           (cfg.heroLevel >= 6 && strG >= 55 && (dkArmNowG < 4 || !hasUpgradedWpnG) && goldG >= 18000));
+                bool dkScaleReadyNowG = (dkArmNowG >= 4 && cfg.heroLevel >= 14 && strG >= 105 && goldG >= 52000);
+                bool dkFieldMilestoneOk = dkStarterReadyNowG || dkScaleReadyNowG || readySerpentNowG || needHanzoScanG || readyFinalNowG;
                 if ((curMapIdxG == 0 || curMapIdxG == 2) && !inTownNowG && dkFieldMilestoneOk && shouldVisitClassGearShop(self, cfg, now)) {
                     bool hasSpaceDk = (loginG && findFirstEmptyBagSlotForGear(loginG, 0) >= 12);
                     if (hasSpaceDk) {
@@ -36494,10 +36527,11 @@ run_main_fsm:
                 static NSTimeInterval s_patrolTrackedSince = 0;
                 NSString *patrolLabel = [NSString stringWithFormat:@"Tuần tra săn quái: Trạm [%d/%d]", s_patrolStationIdx + 1, numWps];
 
+                bool isLowLvlLorDkSweep = (curMapSweep == 0 && !isHeroUsingBow(self) && cfg.heroLevel > 0 && cfg.heroLevel < 25);
                 bool cruisingForward = (isFastMazeSweep && now < s_mazeForwardCruiseUntil);
-                // Trong Lost Tower / Q150: tầm quét gọn 11.5 ô (cung) / 9.5 ô (cận chiến); lúc lướt chuyển phòng chỉ đánh quái chắn trước mặt <= 4.2 ô!
-                float patrolScanRange = cruisingForward ? 4.2f : (isFastMazeSweep ? (isHeroUsingBow(self) ? 11.5f : 9.5f) : (isHeroUsingBow(self) ? 16.0f : 12.0f));
-                float patrolLootRange = cruisingForward ? 6.5f : (isFastMazeSweep ? 10.5f : MAX(patrolScanRange, 13.0f));
+                // Với DK cận chiến cấp thấp ở Lorencia: giữ tầm quét gọn 10.2 ô để đánh gọn cụm quái trước mặt và lướt liên tục, không chạy ngược xa!
+                float patrolScanRange = cruisingForward ? 4.2f : (isFastMazeSweep ? (isHeroUsingBow(self) ? 11.5f : 9.5f) : (isHeroUsingBow(self) ? 16.0f : (isLowLvlLorDkSweep ? 10.2f : 12.0f)));
+                float patrolLootRange = cruisingForward ? 6.5f : (isFastMazeSweep ? 10.5f : (isLowLvlLorDkSweep ? 11.0f : MAX(patrolScanRange, 13.0f)));
                 bool inCombatOrLoot = tryRunPatrolCombatOrLoot(self, player, cfg, now, patrolScanRange, patrolLootRange, patrolLabel,
                                                              &s_lastPatrolMonsterSeen, &s_wasInPatrolCombat, &s_lastPatrolEngagePoll,
                                                              &s_patrolTrackedKey, &s_patrolTrackedSince);
@@ -36508,7 +36542,7 @@ run_main_fsm:
 
                 // 4. DI CHUYỂN TUẦN TRA TỰ NHIÊN THEO CÁ TÍNH TỪNG NHÂN VẬT (LỆCH PHA NHỊP NGHỈ + TỐI ƯU EXP/H)
                 // Khi hoàn toàn không có quái/đồ và máu an toàn: thỉnh thoảng dừng nhìn quanh ngắn hoặc thở ngắn mỗi 6-10p
-                // (KHÔNG dừng nghỉ khi đang quét mê cung Lost Tower / săn Q150 hoặc đang chạy hành lang nối vùng > 18 ô!)
+                // (KHÔNG dừng nghỉ khi đang quét mê cung Lost Tower / săn Q150, DK tân thủ Lorencia < Lv25, hoặc đang chạy hành lang nối vùng > 18 ô!)
                 static NSTimeInterval s_patrolHumanPauseUntil = 0;
                 static NSTimeInterval s_nextPatrolBreatherAt = 0;
                 if (s_nextPatrolBreatherAt == 0) {
@@ -36519,11 +36553,11 @@ run_main_fsm:
                 float distToTarget = hypotf((float)(cfg.currentCoord.x - s_humanActiveTarget.x), (float)(cfg.currentCoord.y - s_humanActiveTarget.y));
                 bool isLongCrossCorridor = (distToTarget > 18.0f);
 
-                if (!isFastMazeSweep && s_patrolHumanPauseUntil > now && !isLongCrossCorridor) {
+                if (!isFastMazeSweep && !isLowLvlLorDkSweep && s_patrolHumanPauseUntil > now && !isLongCrossCorridor) {
                     s_humanProgressTime = now;
                     break;
                 }
-                if (!isFastMazeSweep && !isLongCrossCorridor && now >= s_nextPatrolBreatherAt && getHeroHpPercent() >= 85.0f && !isHeroActivelyTakingDamage()) {
+                if (!isFastMazeSweep && !isLowLvlLorDkSweep && !isLongCrossCorridor && now >= s_nextPatrolBreatherAt && getHeroHpPercent() >= 85.0f && !isHeroActivelyTakingDamage()) {
                     double breathDur = rolHumanRand(1.0, 1.8);
                     s_patrolHumanPauseUntil = now + breathDur;
                     s_nextPatrolBreatherAt = now + rolHumanRand(900.0, 1500.0);
@@ -38625,9 +38659,17 @@ run_main_fsm:
                     bool wantFinalAtShop = (!dualFinalSt5 && getDkShop1HSwordRank(s_dkTopShop1HSub) >= 50 && heroStrSt5 >= s_dkTopShop1HReqStr && heroAgiSt5 >= s_dkTopShop1HReqAgi);
                     bool dkWpnNeedsMore = wantSerpentAtShop || wantFinalAtShop || !s_hanzoHasScannedWeapons || !hasHeroUpgradedWeapon(self, NULL);
 
-                    bool chainToHanzo = (!s_gearShopFailedOrTimedOut && !(s_lorGearVisitedMask & 4) && dkWpnNeedsMore && curGoldStage5 >= 1500 && (!s_hanzoHasScannedWeapons || s_hanzoHasWeapons));
-                    bool chainToHerald = (!s_gearShopFailedOrTimedOut && !(s_lorGearVisitedMask & 1) && (dkArmorNeedsMore || (!dualSerpentSt5 && s_dkSerpentNpcId == 248)) && curGoldStage5 >= 1500 && (!s_hasCheckedLorenciaGearNpcs || s_heraldHasWeapons || s_heraldHasArmor));
-                    bool chainToAlex = (!s_gearShopFailedOrTimedOut && !(s_lorGearVisitedMask & 2) && (dkArmorNeedsMore || (!dualSerpentSt5 && s_dkSerpentNpcId != 251)) && curGoldStage5 >= 1500 && (!s_hasCheckedLorenciaGearNpcs || s_alexHasWeapons || s_alexHasArmor));
+                    int minGoldForHanzoChain = wantFinalAtShop ? 90000 : (wantSerpentAtShop ? 45000 : 8000);
+                    bool chainToHanzo = (!s_gearShopFailedOrTimedOut && !(s_lorGearVisitedMask & 4) && dkWpnNeedsMore &&
+                                         heroStrSt5 >= 55 && curGoldStage5 >= minGoldForHanzoChain && (!s_hanzoHasScannedWeapons || s_hanzoHasWeapons));
+                    bool chainToHerald = (!s_gearShopFailedOrTimedOut && !(s_lorGearVisitedMask & 1) &&
+                                          (dkArmorNeedsMore || (!dualSerpentSt5 && s_dkSerpentNpcId == 248)) &&
+                                          curGoldStage5 >= 8000 && (!s_hasCheckedLorenciaGearNpcs || s_heraldHasWeapons || s_heraldHasArmor));
+                    // TUYỆT ĐỐI KHÔNG chạy xuyên ngang Safezone Lorencia sang Cổng Tây Alex (59, 129) trừ khi cả Herald & Hanzo đều không bán đồ!
+                    bool chainToAlex = (!s_gearShopFailedOrTimedOut && !(s_lorGearVisitedMask & 2) &&
+                                        !s_heraldHasArmor && !s_hanzoHasWeapons &&
+                                        (dkArmorNeedsMore || !dualSerpentSt5) && curGoldStage5 >= 12000 &&
+                                        (!s_hasCheckedLorenciaGearNpcs || s_alexHasWeapons || s_alexHasArmor));
                     bool timedOutLor = s_gearShopFailedOrTimedOut;
                     s_gearShopFailedOrTimedOut = false;
                     if (chainToHanzo) {
