@@ -574,6 +574,7 @@ static void ROL_Log(NSString *fmt, ...) {
 
 // --- CẤU HÌNH SOCKS5 PROXY & QUẢN LÝ CỤM FARM ---
 @property (nonatomic, assign) BOOL proxyEnabled;
+@property (nonatomic, copy) NSString *proxyScope; // "game" hoặc "system" (Phạm vi toàn máy)
 @property (nonatomic, assign) BOOL isFarmer; // New flag: true if character participates in farmer logic
 @property (nonatomic, copy) NSString *proxyHost;
 @property (nonatomic, assign) int proxyPort;
@@ -1779,6 +1780,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
 
     // Nạp cấu hình SOCKS5 Proxy & Cụm Farm
     self.proxyEnabled = [defaults objectForKey:@"ROL_ProxyEnabled"] ? [defaults boolForKey:@"ROL_ProxyEnabled"] : NO;
+    self.proxyScope = [defaults stringForKey:@"ROL_ProxyScope"] ?: @"game";
     self.proxyHost = [defaults stringForKey:@"ROL_ProxyHost"] ?: @"";
     self.proxyPort = (int)[defaults integerForKey:@"ROL_ProxyPort"];
     self.proxyUser = [defaults stringForKey:@"ROL_ProxyUser"] ?: @"";
@@ -1806,6 +1808,10 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
         NSDictionary *pr = [NSJSONSerialization JSONObjectWithData:activePrData options:0 error:nil];
         if ([pr isKindOfClass:[NSDictionary class]]) {
             if (pr[@"enabled"]) self.proxyEnabled = [pr[@"enabled"] boolValue];
+            if ([pr[@"scope"] isKindOfClass:[NSString class]] &&
+                ([pr[@"scope"] isEqualToString:@"system"] || [pr[@"scope"] isEqualToString:@"game"])) {
+                self.proxyScope = pr[@"scope"];
+            }
             if (pr[@"host"]) self.proxyHost = pr[@"host"];
             if (pr[@"port"]) self.proxyPort = [pr[@"port"] intValue];
             if (pr[@"user"]) self.proxyUser = pr[@"user"];
@@ -2133,6 +2139,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
 
     // Lưu Cấu hình SOCKS5 Proxy & Cụm Farm
     [defaults setBool:self.proxyEnabled forKey:@"ROL_ProxyEnabled"];
+    [defaults setObject:(self.proxyScope.length > 0 ? self.proxyScope : @"game") forKey:@"ROL_ProxyScope"];
     [defaults setObject:self.proxyHost forKey:@"ROL_ProxyHost"];
     [defaults setInteger:self.proxyPort forKey:@"ROL_ProxyPort"];
     [defaults setObject:self.proxyUser forKey:@"ROL_ProxyUser"];
@@ -2145,9 +2152,11 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     [defaults setBool:self.clusterTelemetryEnabled forKey:@"ROL_ClusterTelemetry"];
     [defaults setObject:self.selectedServerName forKey:@"ROL_SelectedServerName"];
     
-    // Quy tắc anti-ban: Chỉ chuyển sang chế độ "game" SAU KHI đã đăng nhập vào thế giới game thành công;
-    // khi chưa đăng nhập xong hoặc đang relogin thì luôn giữ "system" để Safari/OAuth cũng đi qua SOCKS5!
-    NSString *existingScope = self.proxyEnabled ? (s_inGameWorldActive ? @"game" : @"system") : @"off";
+    // Quy tắc anti-ban & Phạm vi toàn máy:
+    // - Nếu proxyScope == "system": LUÔN giữ "system" 100% thời gian (kể cả khi đang trong thế giới game).
+    // - Nếu proxyScope == "game": khi chưa đăng nhập xong (s_inGameWorldActive == NO) tạm nâng "system" cho OAuth, vào game xong về "game".
+    BOOL forceSystemScope = [self.proxyScope isEqualToString:@"system"];
+    NSString *existingScope = self.proxyEnabled ? (forceSystemScope ? @"system" : (s_inGameWorldActive ? @"game" : @"system")) : @"off";
     NSDictionary *prDict = @{
         @"enabled": @(self.proxyEnabled),
         @"scope": existingScope,
@@ -3079,16 +3088,33 @@ static void resetProxyHealthState(void);
 
 static void syncExternalProxyAndReloginIfChanged() {
     static time_t s_lastExtProxyMtime = 0;
+    static time_t s_lastDocProxyMtime = 0;
     static time_t s_lastExtReloginMtime = 0;
+    NSString *docPrPath = getPersistentProxyConfigPath();
+    NSString *changedPrPath = nil;
+    struct stat stDocPr = {};
+    if (docPrPath.length > 0 && stat(docPrPath.UTF8String, &stDocPr) == 0 && stDocPr.st_mtime != s_lastDocProxyMtime) {
+        s_lastDocProxyMtime = stDocPr.st_mtime;
+        changedPrPath = docPrPath;
+    }
     struct stat stPr = {};
     if (stat("/private/var/tmp/rol_proxy_settings.json", &stPr) == 0 && stPr.st_mtime != s_lastExtProxyMtime) {
         s_lastExtProxyMtime = stPr.st_mtime;
-        NSData *prD = [NSData dataWithContentsOfFile:@"/private/var/tmp/rol_proxy_settings.json"];
+        if (!changedPrPath || stPr.st_mtime >= stDocPr.st_mtime) {
+            changedPrPath = @"/private/var/tmp/rol_proxy_settings.json";
+        }
+    }
+    if (changedPrPath) {
+        NSData *prD = [NSData dataWithContentsOfFile:changedPrPath];
         if (prD) {
             NSDictionary *pr = [NSJSONSerialization JSONObjectWithData:prD options:0 error:nil];
             if ([pr isKindOfClass:[NSDictionary class]]) {
                 ROLSettings *pCfg = [ROLSettings shared];
                 if (pr[@"enabled"]) pCfg.proxyEnabled = [pr[@"enabled"] boolValue];
+                if ([pr[@"scope"] isKindOfClass:[NSString class]] &&
+                    ([pr[@"scope"] isEqualToString:@"system"] || [pr[@"scope"] isEqualToString:@"game"])) {
+                    pCfg.proxyScope = pr[@"scope"];
+                }
                 if ([pr[@"host"] isKindOfClass:[NSString class]]) pCfg.proxyHost = pr[@"host"];
                 if (pr[@"port"]) pCfg.proxyPort = [pr[@"port"] intValue];
                 if ([pr[@"user"] isKindOfClass:[NSString class]]) pCfg.proxyUser = pr[@"user"];
@@ -3099,9 +3125,9 @@ static void syncExternalProxyAndReloginIfChanged() {
                 if ([pr[@"backup_pass"] isKindOfClass:[NSString class]]) pCfg.backupProxyPass = pr[@"backup_pass"];
                 invalidateProxyDnsCache();
                 resetProxyHealthState();
-                ROL_Log(@"[ROLProxy] 🔄 Đồng bộ Proxy tức thời: enabled=%d, host=%@:%d, backup=%@:%d, scope=%@",
-                        (int)pCfg.proxyEnabled, pCfg.proxyHost, pCfg.proxyPort,
-                        pCfg.backupProxyHost ?: @"", pCfg.backupProxyPort, pr[@"scope"] ?: @"game");
+                ROL_Log(@"[ROLProxy] 🔄 Đồng bộ Proxy tức thời (%@): enabled=%d, host=%@:%d, backup=%@:%d, scope=%@",
+                        [changedPrPath lastPathComponent], (int)pCfg.proxyEnabled, pCfg.proxyHost, pCfg.proxyPort,
+                        pCfg.backupProxyHost ?: @"", pCfg.backupProxyPort, pCfg.proxyScope ?: @"game");
             }
         }
     }
@@ -17328,6 +17354,10 @@ static void *telemetry_server_worker(void *arg) {
                 NSString *pUser = params[@"user"] ?: cfg.proxyUser ?: @"";
                 NSString *pPass = params[@"pass"] ?: cfg.proxyPass ?: @"";
                 cfg.proxyEnabled = pEnabled;
+                if ([params[@"scope"] isKindOfClass:[NSString class]] &&
+                    ([params[@"scope"] isEqualToString:@"system"] || [params[@"scope"] isEqualToString:@"game"])) {
+                    cfg.proxyScope = params[@"scope"];
+                }
                 cfg.proxyHost = pHost;
                 cfg.proxyPort = (int)pPort;
                 cfg.proxyUser = pUser;
@@ -18112,6 +18142,7 @@ static void *telemetry_server_worker(void *arg) {
             }),
             @"proxy": @{
                 @"enabled": @(cfg.proxyEnabled),
+                @"scope": cfg.proxyScope ?: @"game",
                 @"host": cfg.proxyHost ?: @"",
                 @"port": @(cfg.proxyPort),
                 @"backup_host": cfg.backupProxyHost ?: @"",

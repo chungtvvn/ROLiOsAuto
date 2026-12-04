@@ -944,6 +944,43 @@ static bool isGameLoggedInNow(time_t *outSigMtime) {
     return [trimmed hasPrefix:@"1"];
 }
 
+static void syncProxyConfigToGameContainers(NSData *data, time_t srcMtime) {
+    if (!data || data.length == 0) return;
+    NSString *baseDir = @"/var/mobile/Containers/Data/Application";
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *uuids = [fm contentsOfDirectoryAtPath:baseDir error:nil];
+    for (NSString *uuid in uuids) {
+        NSString *appDataDir = [baseDir stringByAppendingPathComponent:uuid];
+        NSString *metaPath = [appDataDir stringByAppendingPathComponent:@".com.apple.mobile_container_manager.metadata.plist"];
+        NSDictionary *meta = [NSDictionary dictionaryWithContentsOfFile:metaPath];
+        NSString *bundleId = [meta[@"MCMMetadataIdentifier"] isKindOfClass:[NSString class]] ? meta[@"MCMMetadataIdentifier"] : @"";
+        NSString *docsDir = [appDataDir stringByAppendingPathComponent:@"Documents"];
+        NSString *devIdMarker = [docsDir stringByAppendingPathComponent:@"rol_device_id.conf"];
+        if (![bundleId isEqualToString:@"app.realmoflegends.game"] && ![fm fileExistsAtPath:devIdMarker]) {
+            continue;
+        }
+        [fm createDirectoryAtPath:docsDir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *cand = [docsDir stringByAppendingPathComponent:@"rol_proxy_settings.json"];
+        NSData *existing = [NSData dataWithContentsOfFile:cand];
+        if (existing && [existing isEqualToData:data]) continue;
+        struct stat stCand = {};
+        bool shouldWrite = (stat(cand.UTF8String, &stCand) != 0 || srcMtime >= stCand.st_mtime);
+        if (!shouldWrite && existing) {
+            NSDictionary *exDict = [NSJSONSerialization JSONObjectWithData:existing options:0 error:nil];
+            NSString *exHost = ([exDict isKindOfClass:[NSDictionary class]] && [exDict[@"host"] isKindOfClass:[NSString class]]) ? exDict[@"host"] : @"";
+            if (![exDict[@"enabled"] boolValue] && exHost.length == 0) {
+                shouldWrite = true;
+            }
+        }
+        if (shouldWrite) {
+            if ([data writeToFile:cand atomically:YES]) {
+                chown(cand.UTF8String, 501, 501);
+                chmod(cand.UTF8String, 0666);
+            }
+        }
+    }
+}
+
 static bool loadConfig(UpstreamConfig *out, bool *outHasCustomConfig) {
     memset(out, 0, sizeof(*out));
     strcpy(out->scope, "game");
@@ -957,19 +994,43 @@ static bool loadConfig(UpstreamConfig *out, bool *outHasCustomConfig) {
     );
     NSData *data = bestPath ? [NSData dataWithContentsOfFile:bestPath] : nil;
     if (!data) return false;
+
+    NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![dict isKindOfClass:[NSDictionary class]]) return false;
+
+    // Bảo vệ khi game mới mở lần đầu trong App Sandbox chưa đọc được /var/tmp nên tạo file rỗng (enabled=false, host="")
+    if ([bestPath hasPrefix:@"/var/mobile/Containers/Data/Application/"]) {
+        NSString *candHost = [dict[@"host"] isKindOfClass:[NSString class]] ? dict[@"host"] : @"";
+        if (![dict[@"enabled"] boolValue] && candHost.length == 0) {
+            time_t extMtime = 0;
+            NSString *extPath = findNewestFileMatching(
+                @[ [NSString stringWithUTF8String:kProxyConfigPath], [NSString stringWithUTF8String:kProxyPrefPath] ],
+                NULL,
+                &extMtime
+            );
+            NSData *extData = extPath ? [NSData dataWithContentsOfFile:extPath] : nil;
+            NSDictionary *extDict = extData ? [NSJSONSerialization JSONObjectWithData:extData options:0 error:nil] : nil;
+            NSString *extHost = ([extDict isKindOfClass:[NSDictionary class]] && [extDict[@"host"] isKindOfClass:[NSString class]]) ? extDict[@"host"] : @"";
+            if (extHost.length > 0) {
+                bestPath = extPath;
+                data = extData;
+                dict = extDict;
+                cfgMtime = time(NULL);
+            }
+        }
+    }
+
     if (outHasCustomConfig) *outHasCustomConfig = true;
 
-    // Đồng bộ bản mới nhất từ Container Documents ra /var/tmp & Preferences để tránh Sandbox chặn ghi
+    // Đồng bộ hai chiều giữa /var/tmp, Preferences và Container Documents của game (vượt rào iOS App Sandbox)
     if (bestPath && ![bestPath isEqualToString:[NSString stringWithUTF8String:kProxyConfigPath]]) {
-        struct stat stTmp = {};
-        if (stat(kProxyConfigPath, &stTmp) != 0 || cfgMtime > stTmp.st_mtime) {
+        NSData *oldTmp = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:kProxyConfigPath]];
+        if (!oldTmp || ![oldTmp isEqualToData:data]) {
             [data writeToFile:[NSString stringWithUTF8String:kProxyConfigPath] atomically:NO];
             chmod(kProxyConfigPath, 0666);
         }
     }
-
-    NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![dict isKindOfClass:[NSDictionary class]]) return false;
+    syncProxyConfigToGameContainers(data, cfgMtime);
 
     out->enabled = [dict[@"enabled"] boolValue];
     NSString *scope = [dict[@"scope"] isKindOfClass:[NSString class]] ? dict[@"scope"] : (out->enabled ? @"system" : @"off");
@@ -989,11 +1050,14 @@ static bool loadConfig(UpstreamConfig *out, bool *outHasCustomConfig) {
     NSString *bPass = [dict[@"backup_pass"] isKindOfClass:[NSString class]] ? dict[@"backup_pass"] : @"";
     snprintf(out->backup_pass, sizeof(out->backup_pass), "%s", bPass.UTF8String ?: "");
 
-    // QUY TẮC ANTI-BAN: Chỉ chuyển sang chế độ "game" SAU KHI đăng nhập vào thế giới game thành công (in_game == 1)!
-    // Nếu chưa đăng nhập xong (màn hình login / mới wipe / relogin), tự giữ chế độ "system" để cả trình duyệt OAuth/login đi qua SOCKS5!
-    if (out->enabled && out->host[0] != '\0' && out->port > 0 && strcmp(out->scope, "off") != 0) {
-        bool inGame = isGameLoggedInNow(NULL);
-        snprintf(out->scope, sizeof(out->scope), "%s", inGame ? "game" : "system");
+    // QUY TẮC ANTI-BAN & PHẠM VI TOÀN MÁY:
+    // - Nếu cấu hình là "system" (Phạm vi Toàn máy): LUÔN giữ nguyên "system" 100% thời gian (cả ngoài iOS, Safari, OAuth lẫn khi đang trong game)!
+    // - Nếu cấu hình là "game" (Chỉ cho Game): khi CHƯA vào thế giới game (inGame == false, đang ở màn hình login/OAuth),
+    //   tạm nâng lên "system" để trình duyệt đăng nhập đi qua SOCKS5; vào game xong mới trả về "game".
+    if (out->enabled && out->host[0] != '\0' && out->port > 0 && strcmp(out->scope, "game") == 0) {
+        if (!isGameLoggedInNow(NULL)) {
+            snprintf(out->scope, sizeof(out->scope), "%s", "system");
+        }
     }
     return true;
 }
