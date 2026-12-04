@@ -8511,6 +8511,7 @@ static bool hook_GameBootstrap_HelperUpkeepBuffs(void *self, const void *method)
 
 static int getEquipmentSlotForPart(int part, int cat) {
     if (part >= 0 && part <= 11) {
+        if (part == 7) return 7; // Wings / Cape
         if (part == 8) return 8; // Pet
         if (part >= 2 && part <= 6) return part; // 2=Helm, 3=Armor, 4=Pants, 5=Gloves, 6=Boots
         if (part == 0) return 0; // Weapon R
@@ -8523,6 +8524,7 @@ static int getEquipmentSlotForPart(int part, int cat) {
     if (cat == 11) return 6; // Boots
     if (cat == 6) return 1; // Shield
     if (cat >= 0 && cat <= 5) return 0; // Weapons
+    if (cat == 12) return 7; // Wings
     if (cat == 13) return 8; // Pet / Helper
     return -1;
 }
@@ -8541,14 +8543,83 @@ static inline bool isWeaponTwoHanded(int cat, int sub) {
     return false;
 }
 
-// Thứ tự cấp giáp DK chuẩn MU: Leather(5) < Bronze(0) < Scale(6) < Brass(8) < Plate(9)/Dragon(1)/Cao cấp
+// Thứ tự cấp giáp DK chuẩn MU: Leather(5) < Bronze(0) < Scale(6) < Brass(8) < Plate(9) < Dragon(1) < Black Dragon(16) < Dark Phoenix(17) < Great Dragon(21) < Dragon Knight(29)
 static inline int getDkShopArmorTier(int sub) {
-    if (sub == 5) return 1; // Leather
-    if (sub == 0) return 2; // Bronze
-    if (sub == 6) return 3; // Scale
-    if (sub == 8) return 4; // Brass
-    if (sub == 9 || sub == 1 || sub == 16 || sub == 17 || sub == 21) return 5; // Plate / Dragon+
+    if (sub == 5) return 1;  // Leather
+    if (sub == 0) return 2;  // Bronze
+    if (sub == 6) return 3;  // Scale
+    if (sub == 8) return 4;  // Brass
+    if (sub == 9) return 5;  // Plate
+    if (sub == 1) return 7;  // Dragon (Rồng Đỏ - mạnh hơn Plate!)
+    if (sub == 16) return 9; // Black Dragon (Hắc Long)
+    if (sub == 17) return 11; // Dark Phoenix (Phượng Hoàng)
+    if (sub == 21) return 13; // Great Dragon (Long Vương)
+    if (sub == 29 || sub == 34 || sub == 45) return 15; // Dragon Knight / Ashcrow / Titan
     return 0;
+}
+
+static inline int getElfArmorTier(int sub) {
+    if (sub == 10) return 1; // Vine (Dây)
+    if (sub == 11) return 2; // Silk (Lụa)
+    if (sub == 12) return 3; // Wind (Gió)
+    if (sub == 13) return 4; // Spirit (Tinh Nữ)
+    if (sub == 14) return 5; // Guardian (Nữ Thần)
+    if (sub == 19) return 6; // Divine (Thánh Nữ)
+    if (sub == 24) return 7; // Red Spirit (Giai Nhân)
+    if (sub == 26 || sub == 31 || sub == 39) return 8; // Sylphid Ray / Iris / Violent Wind
+    return 0;
+}
+
+static inline int getDwArmorTier(int sub) {
+    if (sub == 2) return 1;  // Pad
+    if (sub == 4) return 2;  // Bone
+    if (sub == 7) return 3;  // Sphinx
+    if (sub == 3) return 4;  // Legendary (mạnh hơn Sphinx dù sub=3!)
+    if (sub == 18) return 5; // Grand Soul
+    if (sub == 22) return 6; // Dark Soul
+    if (sub == 30 || sub == 35 || sub == 52) return 7; // Venom Mist / Eclipse / Hades
+    return 0;
+}
+
+static inline bool isWingItemMatchingHeroClass(int cat, int sub, NSString *heroClass, bool heroEvolved, int *outBaseScore) {
+    if (outBaseScore) *outBaseScore = 0;
+    NSString *hc = heroClass ? [heroClass lowercaseString] : @"";
+    int base = 0;
+    bool reqClass2 = false;
+    bool reqClass3 = false;
+
+    if (cat == 12) {
+        if ([hc containsString:@"elf"] || [hc containsString:@"tiên"] || [hc containsString:@"muse"]) {
+            if (sub == 50) base = 320;
+            else if (sub == 0) base = 500;                   // Wings of Elf (Cánh Tiên Nữ C1)
+            else if (sub == 3) { base = 1150; reqClass2 = true; } // Wings of Spirits (Cánh Tinh Linh C2)
+            else if (sub == 38) { base = 2200; reqClass3 = true; } // Wing of Illusion (C3)
+        } else if ([hc containsString:@"knight"] || [hc containsString:@"chiến"] || [hc containsString:@"blade"]) {
+            if (sub == 51) base = 320;
+            else if (sub == 2) base = 500;                   // Wings of Satan (Cánh Quỷ C1)
+            else if (sub == 5) { base = 1150; reqClass2 = true; } // Wings of Dragon (Cánh Rồng C2)
+            else if (sub == 36) { base = 2200; reqClass3 = true; } // Wing of Storm (C3)
+        } else if ([hc containsString:@"wizard"] || [hc containsString:@"soul"] || [hc containsString:@"phù thủy"]) {
+            if (sub == 52) base = 320;
+            else if (sub == 1) base = 500;                   // Wings of Heaven (C1)
+            else if (sub == 4) { base = 1150; reqClass2 = true; } // Wings of Soul (C2)
+            else if (sub == 37) { base = 2200; reqClass3 = true; } // Wing of Eternal (C3)
+        } else if ([hc containsString:@"gladiator"] || [hc containsString:@"duel"] || [hc containsString:@"đấu sĩ"]) {
+            if (sub == 1 || sub == 2) base = 500;
+            else if (sub == 6) base = 1150;                  // Wings of Darkness
+            else if (sub == 39) { base = 2200; reqClass3 = true; }
+        } else if ([hc containsString:@"lord"] || [hc containsString:@"chúa tể"]) {
+            if (sub == 40) { base = 2200; reqClass3 = true; }
+        }
+    } else if (cat == 13 && sub == 30) {
+        if ([hc containsString:@"lord"] || [hc containsString:@"chúa tể"]) {
+            base = 1150; // Cape of Lord
+        }
+    }
+    if (base <= 0) return false;
+    if ((reqClass2 || reqClass3) && !heroEvolved) return false;
+    if (outBaseScore) *outBaseScore = base;
+    return true;
 }
 
 static bool isItemMatchingHeroClass(int cat, int sub, NSString *heroClass, NSString *dispName) {
@@ -8556,16 +8627,17 @@ static bool isItemMatchingHeroClass(int cat, int sub, NSString *heroClass, NSStr
     NSString *name = dispName ? [dispName lowercaseString] : @"";
     
     // FAIRY ELF / MUSE ELF:
-    if ([hClass containsString:@"elf"] || [hClass containsString:@"tiên nữ"]) {
+    if ([hClass containsString:@"elf"] || [hClass containsString:@"tiên nữ"] || [hClass containsString:@"muse"]) {
         if (cat == 4) return true;
+        if (cat == 12) return isWingItemMatchingHeroClass(cat, sub, heroClass, true, NULL);
         if (cat >= 7 && cat <= 11) {
-            // MU Online Elf Armor subs: 10=Vine, 11=Silk, 12=Wind, 13=Spirit, 14=Guardian, 19=Divine, 24=Red Spirit
-            if (sub == 10 || sub == 11 || sub == 12 || sub == 13 || sub == 14 || sub == 19 || sub == 24) return true;
+            if (getElfArmorTier(sub) > 0) return true;
             if ([name containsString:@"nữ thần"] || [name containsString:@"tinh nữ"] || [name containsString:@"thánh nữ"] ||
                 [name containsString:@"dây"] || [name containsString:@"lụa"] || [name containsString:@"gió"] ||
                 [name containsString:@"giai nhân"] || [name containsString:@"vine"] || [name containsString:@"silk"] ||
                 [name containsString:@"wind"] || [name containsString:@"spirit"] || [name containsString:@"guardian"] ||
-                [name containsString:@"divine"] || [name containsString:@"red spirit"] || [name containsString:@"iris"]) {
+                [name containsString:@"divine"] || [name containsString:@"red spirit"] || [name containsString:@"iris"] ||
+                [name containsString:@"sylphid"]) {
                 return true;
             }
         }
@@ -8575,13 +8647,14 @@ static bool isItemMatchingHeroClass(int cat, int sub, NSString *heroClass, NSStr
     // DARK WIZARD / SOUL MASTER:
     if ([hClass containsString:@"wizard"] || [hClass containsString:@"soul"] || [hClass containsString:@"phù thủy"]) {
         if (cat == 5 || cat == 6) return true;
+        if (cat == 12) return isWingItemMatchingHeroClass(cat, sub, heroClass, true, NULL);
         if (cat >= 7 && cat <= 11) {
-            if (sub == 1 || sub == 2 || sub == 3 || sub == 4 || sub == 7 || sub == 8 || sub == 22) return true;
+            if (getDwArmorTier(sub) > 0 || sub == 1 || sub == 8) return true;
             if ([name containsString:@"ma pháp"] || [name containsString:@"xương"] || [name containsString:@"kim ngân"] ||
                 [name containsString:@"ma thuật"] || [name containsString:@"huyền thoại"] || [name containsString:@"ma vương"] ||
                 [name containsString:@"thái dương"] || [name containsString:@"pad"] || [name containsString:@"bone"] ||
                 [name containsString:@"sphinx"] || [name containsString:@"legendary"] || [name containsString:@"grand soul"] ||
-                [name containsString:@"dark soul"] || [name containsString:@"eclipse"]) {
+                [name containsString:@"dark soul"] || [name containsString:@"eclipse"] || [name containsString:@"venom"]) {
                 return true;
             }
         }
@@ -8589,15 +8662,17 @@ static bool isItemMatchingHeroClass(int cat, int sub, NSString *heroClass, NSStr
     }
     
     // DARK KNIGHT / BLADE KNIGHT:
-    if ([hClass containsString:@"knight"] || [hClass containsString:@"chiến binh"]) {
+    if ([hClass containsString:@"knight"] || [hClass containsString:@"chiến binh"] || [hClass containsString:@"blade"]) {
         if ((cat >= 0 && cat <= 3) || cat == 6) return true;
+        if (cat == 12) return isWingItemMatchingHeroClass(cat, sub, heroClass, true, NULL);
         if (cat >= 7 && cat <= 11) {
-            if (sub == 0 || sub == 1 || sub == 5 || sub == 6 || sub == 8 || sub == 9 || sub == 16 || sub == 17 || sub == 21) return true;
+            if (getDkShopArmorTier(sub) > 0) return true;
             if ([name containsString:@"da"] || [name containsString:@"đồng"] || [name containsString:@"trâu xanh"] ||
                 [name containsString:@"thiết phiến"] || [name containsString:@"rồng đỏ"] || [name containsString:@"hắc long"] ||
                 [name containsString:@"phượng hoàng"] || [name containsString:@"long vương"] || [name containsString:@"leather"] ||
                 [name containsString:@"bronze"] || [name containsString:@"scale"] || [name containsString:@"brass"] ||
-                [name containsString:@"plate"] || [name containsString:@"dragon"]) {
+                [name containsString:@"plate"] || [name containsString:@"dragon"] || [name containsString:@"ashcrow"] ||
+                [name containsString:@"titan"]) {
                 return true;
             }
         }
@@ -8631,28 +8706,35 @@ static inline int getDkShop1HSwordRank(int sub) {
     return -1;
 }
 
+static inline int calculateElfWeaponQualityScore(int cat, int sub, int level, uint8_t excFlags, bool hasLuck, int opt3, bool isAncient, bool hasSkill);
+
 static int calculateClassItemQualityScore(int cat, int sub, int level, int def, int dmgMax, uint8_t excFlags, bool hasLuck, int opt3, bool isAncient, NSString *heroClass) {
     int score = calculateItemQualityScore(cat, sub, level, def, dmgMax, excFlags, hasLuck, opt3, isAncient);
     NSString *hc = heroClass ? [heroClass lowercaseString] : @"";
-    if ([hc containsString:@"knight"] || [hc containsString:@"chiến binh"]) {
+    if ([hc containsString:@"knight"] || [hc containsString:@"chiến binh"] || [hc containsString:@"blade"]) {
         if (cat >= 7 && cat <= 11) {
-            // Ưu tiên đúng thứ tự giáp DK: Leather(1) < Bronze(2) < Scale(3) < Brass(4) < Plate/Dragon(5)
+            // Ưu tiên đúng thứ tự giáp DK: Leather(1) < Bronze(2) < Scale(3) < Brass(4) < Plate(5) < Dragon(7) < Black Dragon(9)...
             score += getDkShopArmorTier(sub) * 80;
         } else if (excFlags == 0 && !isAncient) {
             if (cat == 0 && sub == 8) {
-                // Serpent Sword (1H, 137 STR, 0 AGI): ưu tiên vượt trội mọi vũ khí đầu game, khiên & kiếm 2 tay trắng!
                 score += 190;
             } else if (cat == 0 && sub == 5) {
-                // Blade (0,5 - 1H, 106 STR, 74 AGI): Kiếm 1 tay cuối shop thợ rèn, mạnh hơn Serpent Sword!
                 score += 340;
             } else if (cat == 0 && !isWeaponTwoHanded(cat, sub) && sub >= 13) {
-                // Kiếm 1 tay cao cấp sau Blade (Double Blade 13, Lighting 14, SoD 16...)
                 score += 300 + (sub - 13) * 10;
             } else if (cat <= 3 && isWeaponTwoHanded(cat, sub) && !(cat == 0 && sub >= 17 && level >= 4)) {
                 score = MAX(15, score - 140);
             } else if (cat == 6) {
                 score = MAX(10, score - 80);
             }
+        }
+    } else if ([hc containsString:@"elf"] || [hc containsString:@"tiên nữ"] || [hc containsString:@"muse"]) {
+        if (cat >= 7 && cat <= 11) {
+            score += getElfArmorTier(sub) * 55;
+        }
+    } else if ([hc containsString:@"wizard"] || [hc containsString:@"soul"] || [hc containsString:@"phù thủy"]) {
+        if (cat >= 7 && cat <= 11) {
+            score += getDwArmorTier(sub) * 65;
         }
     }
     return score;
@@ -8766,24 +8848,25 @@ static bool isDropItemBetterThanEquipped(void *item, ROLSettings *cfg) {
     int reqAgi = *(int32_t *)((uintptr_t)item + 0x58);
     int reqEne = *(int32_t *)((uintptr_t)item + 0x5c);
     int reqLvl = *(int32_t *)((uintptr_t)item + 0x68);
-    if (heroStr > 0 && reqStr > heroStr) return false;
-    if (heroAgi > 0 && reqAgi > heroAgi) return false;
+    bool isElfWeaponDrop = (cat == 4 && isHeroElfClass(cfg));
+    int allowStrSlack = isElfWeaponDrop ? 85 : 35;
+    int allowAgiSlack = isElfWeaponDrop ? 55 : 35;
+    int allowLvlSlack = isElfWeaponDrop ? 10 : 5;
+    if (heroStr > 0 && reqStr > heroStr + allowStrSlack) return false;
+    if (heroAgi > 0 && reqAgi > heroAgi + allowAgiSlack) return false;
     if (heroEne > 0 && reqEne > heroEne) return false;
-    if (cfg.heroLevel > 0 && reqLvl > cfg.heroLevel) return false;
+    if (cfg.heroLevel > 0 && reqLvl > cfg.heroLevel + allowLvlSlack) return false;
     
     uint8_t lvlByte = *(uint8_t *)((uintptr_t)item + 0x12);
     int level = (MuItem_GetLevel ? MuItem_GetLevel(item) : ((lvlByte >> 3) & 0x0F));
     uint8_t opt1 = *(uint8_t *)((uintptr_t)item + 0x14);
     uint8_t extOpt = *(uint8_t *)((uintptr_t)item + 0x15);
     bool opt380 = (*(uint8_t *)((uintptr_t)item + 0x16) != 0);
-    int32_t harmony = *(int32_t *)((uintptr_t)item + 0x18);
     uint8_t exc = (MuItem_GetExcellentFlags ? MuItem_GetExcellentFlags(item) : (opt1 & 0x3F));
     bool luck = (MuItem_GetHasLuckOption ? MuItem_GetHasLuckOption(item) : ((opt1 & 0x04) != 0));
     int opt3 = (MuItem_GetOption3 ? MuItem_GetOption3(item) : (lvlByte & 0x03));
     bool ancient = (MuItem_GetIsAncient ? MuItem_GetIsAncient(item) : ((extOpt & 0x0F) != 0));
 
-    // CHỈ CHO PHÉP NHẶT ĐỒ NÂNG CẤP NẾU LÀ ĐỒ HOÀN HẢO (EXC), ĐỒ THẦN (ANCIENT), HOẶC ĐỒ 380!
-    // Ngoại lệ thông minh cho DK: nếu nhặt được kiếm 1 tay chủ lực (Serpent Sword 0,8 / Blade 0,5 / sub>=13) CÓ SKILL mà 2 tay chưa có kiếm +Skill -> cho nhặt để lấy skill vũ khí!
     bool dropHasSkill = (MuItem_GetHasSkillOption ? MuItem_GetHasSkillOption(item) : ((lvlByte & 0x80) != 0));
     bool dkWantsSkillSword = false;
     if (exc == 0 && !ancient && !opt380 && isHeroDarkKnightClass(cfg) &&
@@ -8804,19 +8887,35 @@ static bool isDropItemBetterThanEquipped(void *item, ROLSettings *cfg) {
         }
         if (!anyEquippedHasSkill) dkWantsSkillSword = true;
     }
-    if (exc == 0 && !ancient && !opt380 && !dkWantsSkillSword) {
+    bool elfWantsSkillCrossbow = (exc == 0 && !ancient && !opt380 && isElfWeaponDrop &&
+                                  isCrossbowSub(sub) && sub >= 11 && dropHasSkill);
+    if (exc == 0 && !ancient && !opt380 && !dkWantsSkillSword && !elfWantsSkillCrossbow) {
         return false;
     }
 
-    int def = *(int32_t *)((uintptr_t)item + 0x40);
-    int dmg = *(int32_t *)((uintptr_t)item + 0x38);
-    int candScore = calculateClassItemQualityScore(cat, sub, level, def, dmg, exc, luck, opt3, ancient, s_lastKnownHeroClass);
+    int candScore = (cat == 4)
+        ? calculateElfWeaponQualityScore(cat, sub, level, exc, luck, opt3, ancient, dropHasSkill)
+        : calculateClassItemQualityScore(cat, sub, level, 0, 0, exc, luck, opt3, ancient, s_lastKnownHeroClass);
     if (cat <= 3 && dropHasSkill) candScore += 35;
     
     if (!login || g_offset_invSlots == 0) return true;
     void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
     if (!invSlots || (uintptr_t)invSlots < 0x100000000) return true;
     uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
+    if (cat == 4) {
+        int eqBowBest = 0;
+        for (uint32_t es = 0; es <= 1 && es < numSlots; es++) {
+            void *eObj = ((void **)((uintptr_t)invSlots + 0x20))[es];
+            if (!eObj || (uintptr_t)eObj < 0x100000000) continue;
+            int16_t et = getItemTypeFromByteObj(eObj);
+            if (et < 0 || (et / 512) != 4 || isQuiverItem(et, eObj)) continue;
+            uint8_t *er = (uint8_t *)((uintptr_t)eObj + 0x20);
+            int esc = calculateElfWeaponQualityScore(4, et % 512, (er[1] >> 3) & 0x0F, er[3] & 0x3F,
+                                                     (er[1] & 0x04) != 0, er[1] & 0x03, (er[4] & 0x0F) != 0, (er[1] & 0x80) != 0);
+            if (esc > eqBowBest) eqBowBest = esc;
+        }
+        return (candScore > eqBowBest);
+    }
     if (numSlots <= (uint32_t)slot) return true;
     
     void *eqObj = ((void **)((uintptr_t)invSlots + 0x20))[slot];
@@ -8828,11 +8927,13 @@ static bool isDropItemBetterThanEquipped(void *item, ROLSettings *cfg) {
     int eqSub = eqT % 512;
     uint8_t *eqRaw = (uint8_t *)((uintptr_t)eqObj + 0x20);
     int eqLvl = (eqRaw[1] >> 3) & 0x0F;
+    bool eqHasSkill = ((eqRaw[1] & 0x80) != 0);
     bool eqLuck = ((eqRaw[1] & 0x04) != 0);
-    int eqOpt3 = (eqRaw[1] & 0x03);
+    int eqOpt3 = (eqRaw[1] & 0x03) + (((eqRaw[3] & 0x40) != 0) ? 4 : 0);
     uint8_t eqExc = eqRaw[3] & 0x3F;
     bool eqAncient = ((eqRaw[4] & 0x0F) != 0);
-    int eqScore = calculateItemQualityScore(eqCat, eqSub, eqLvl, 0, 0, eqExc, eqLuck, eqOpt3, eqAncient);
+    int eqScore = calculateClassItemQualityScore(eqCat, eqSub, eqLvl, 0, 0, eqExc, eqLuck, eqOpt3, eqAncient, s_lastKnownHeroClass);
+    if (eqCat <= 3 && eqHasSkill) eqScore += 35;
     
     return (candScore > eqScore);
 }
@@ -8867,8 +8968,11 @@ static void checkAndAutoEquipPet(void *self, void *login, ROLSettings *cfg, NSTi
     if (g_offset_invSlots == 0) return;
     
     static NSTimeInterval s_lastPetCheck = 0;
-    if (now - s_lastPetCheck < 3.0) return;
+    static double s_nextPetCheckGap = 3.2;
+    if (now - s_lastPetCheck < s_nextPetCheckGap) return;
+    ROLHumanPersona petPersona = getHumanPersona(cfg);
     s_lastPetCheck = now;
+    s_nextPetCheckGap = rolHumanAsymRand(2.6, 5.2, petPersona.seed ^ 0x9E71u) * petPersona.tempoScale;
     
     void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
     if (!invSlots || (uintptr_t)invSlots < 0x100000000) return;
@@ -8930,10 +9034,10 @@ static void checkAndAutoEquipPet(void *self, void *login, ROLSettings *cfg, NSTi
                        [cfg.targetMapName localizedCaseInsensitiveContainsString:@"Icarus"];
 
     // ==============================================================================
-    // THAY DƠI CHO HORN KHI VÀO ATLANS (VÀ CƯỠI HORN KHI Ở CÁC MAP NGOÀI ĐỂ ĐI NHANH)
+    // THAY DƠI CHO HORN TRÊN CÁC MAP CẤM HORN (ATLANS / TARKAN / ICARUS)
+    // VÀ ƯU TIÊN CƯỠI HORN Ở CÁC MAP NGOÀI (FALLBACK ĐEO DƠI QUỶ NẾU CHƯA CÓ HORN!)
     // ==============================================================================
-    if (isAtlans) {
-        // Nếu đang đeo Horn (2): Bắt buộc tháo và ưu tiên đổi ngay sang Dơi Quỷ (0)
+    if (isNoHornMap) {
         if (currentEquippedPetKind == 2) {
             int swapSlot = -1;
             int emptySlot = -1;
@@ -8944,74 +9048,78 @@ static void checkAndAutoEquipPet(void *self, void *login, ROLSettings *cfg, NSTi
                     continue;
                 }
                 int k = -1;
-                if (isPetItem(getItemTypeFromByteObj(byteObj), byteObj, &k) && k == 0) { // 0 = Satan / Dơi Quỷ
+                if (isPetItem(getItemTypeFromByteObj(byteObj), byteObj, &k) && k == 0) {
                     uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
-                    if ((int)raw[2] > 0) {
-                        swapSlot = (int)s;
-                        break;
-                    }
+                    if ((int)raw[2] > 0) { swapSlot = (int)s; break; }
                 }
             }
             if (emptySlot >= 0) {
-                ROL_Log(@"[ROLAuto Pet] 🌊 ATLANS: Tháo Horn về ô trống balo %d!", emptySlot);
+                ROL_Log(@"[ROLAuto Pet] 🌊 Map cấm Horn (%d): Tháo Horn về ô trống balo %d!", curMapIdx, emptySlot);
+                emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                 MuLoginClient_SendItemMove(login, 8, emptySlot);
                 return;
             } else if (swapSlot >= 0) {
-                ROL_Log(@"[ROLAuto Pet] 🌊 ATLANS: Balo đầy, thử đổi Horn sang Dơi Quỷ (ô %d)!", swapSlot);
+                ROL_Log(@"[ROLAuto Pet] 🌊 Map cấm Horn (%d): Đổi Horn sang Dơi Quỷ (ô %d)!", curMapIdx, swapSlot);
                 s_lastPetMoveAt = now;
                 s_lastPetMoveSlot = swapSlot;
+                emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                 MuLoginClient_SendItemMove(login, swapSlot, 8);
                 return;
             }
         }
-        
-        // Nếu ở Atlans mà chưa đeo Dơi (ô 8 trống hoặc đang đeo pet khác hoặc Dơi cũ chết dur=0):
+
         if (!hasActivePet || currentEquippedPetKind != 0) {
+            int bestSatanSlot = -1, bestAngelSlot = -1;
             for (uint32_t s = 12; s < numSlots; s++) {
                 if (s < 80 && s_petSlotBlacklistUntil[s] > now) continue;
                 void *byteObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
                 if (!byteObj || (uintptr_t)byteObj < 0x100000000) continue;
                 int16_t t = getItemTypeFromByteObj(byteObj);
                 int k = -1;
-                if (isPetItem(t, byteObj, &k) && k == 0) { // 0 = Satan / Dơi Quỷ
+                if (isPetItem(t, byteObj, &k)) {
                     uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
-                    int dur = (int)raw[2];
-                    if (dur > 0) {
-                        ROL_Log(@"[ROLAuto Pet] 🦇 ATLANS: Tự động trang bị Dơi Quỷ (Satan) balo slot %u lên Slot 8 (độ bền %d)!", s, dur);
-                        s_lastPetMoveAt = now;
-                        s_lastPetMoveSlot = (int)s;
-                        MuLoginClient_SendItemMove(login, (int)s, 8);
-                        return;
-                    }
+                    if ((int)raw[2] <= 0) continue;
+                    if (k == 0 && bestSatanSlot < 0) bestSatanSlot = (int)s;
+                    else if (k == 1 && bestAngelSlot < 0) bestAngelSlot = (int)s;
                 }
             }
+            int pickSlot = (bestSatanSlot >= 0) ? bestSatanSlot : ((!hasActivePet) ? bestAngelSlot : -1);
+            if (pickSlot >= 0) {
+                ROL_Log(@"[ROLAuto Pet] 🦇 Tự động trang bị Pet chiến đấu balo slot %d lên Slot 8 (map=%d)!", pickSlot, curMapIdx);
+                s_lastPetMoveAt = now;
+                s_lastPetMoveSlot = pickSlot;
+                emitCorrelatedHumanInput(2, 0.0f, 0.0f);
+                MuLoginClient_SendItemMove(login, pickSlot, 8);
+                return;
+            }
         }
-    } else if (!isNoHornMap) {
-        // TRÊN CÁC BẢN ĐỒ HỖ TRỢ HORN (NGOÀI ATLANS/TARKAN/ICARUS): ƯU TIÊN CƯỠI HORN OF UNIRIA!
-        // Nếu đã đang cưỡi Horn còn độ bền (dur > 0) -> Hoàn hảo, giữ nguyên cưỡi!
+    } else {
         if (hasActivePet && currentEquippedPetKind == 2) {
             return;
         }
-        // Nếu chưa cưỡi Horn (ô 8 trống, hoặc đang đeo Dơi, hoặc Horn cũ đã chết dur=0):
-        // Quét balo tìm Horn còn độ bền để đeo ngay lập tức!
+        int bestHornSlot = -1, bestSatanSlot = -1;
         for (uint32_t s = 12; s < numSlots; s++) {
             if (s < 80 && s_petSlotBlacklistUntil[s] > now) continue;
             void *byteObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
             if (!byteObj || (uintptr_t)byteObj < 0x100000000) continue;
             int16_t t = getItemTypeFromByteObj(byteObj);
             int k = -1;
-            if (isPetItem(t, byteObj, &k) && k == 2) {
+            if (isPetItem(t, byteObj, &k)) {
                 uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
-                int dur = (int)raw[2];
-                if (dur > 0) {
-                    ROL_Log(@"[ROLAuto Pet] 🦄 TỰ ĐỘNG CƯỠI HORN! Balo slot %u có Sừng Uniria (độ bền %d) -> Trang bị lên Slot 8 để tăng tốc độ di chuyển khi farm!",
-                            s, dur);
-                    s_lastPetMoveAt = now;
-                    s_lastPetMoveSlot = (int)s;
-                    MuLoginClient_SendItemMove(login, (int)s, 8);
-                    return;
-                }
+                if ((int)raw[2] <= 0) continue;
+                if (k == 2 && bestHornSlot < 0) bestHornSlot = (int)s;
+                else if (k == 0 && bestSatanSlot < 0) bestSatanSlot = (int)s;
             }
+        }
+        int pickPetSlot = (bestHornSlot >= 0) ? bestHornSlot : ((!hasActivePet) ? bestSatanSlot : -1);
+        if (pickPetSlot >= 0) {
+            ROL_Log(@"[ROLAuto Pet] 🦄 Tự động đeo %s (balo slot %d -> Slot 8)!",
+                    (pickPetSlot == bestHornSlot) ? "Horn of Uniria" : "Dơi Quỷ (Satan)", pickPetSlot);
+            s_lastPetMoveAt = now;
+            s_lastPetMoveSlot = pickPetSlot;
+            emitCorrelatedHumanInput(2, 0.0f, 0.0f);
+            MuLoginClient_SendItemMove(login, pickPetSlot, 8);
+            return;
         }
     }
 }
@@ -9152,18 +9260,187 @@ static void checkAndAutoEquipQuiver(void *self, void *login, ROLSettings *cfg, N
 static inline uint32_t getUnlockedInvSlotLimit(void *login, uint32_t numSlots);
 static int findEmpty2x3BagSlot(void *login, uint64_t skipMask);
 static void beginGoingToSupplyNpc(void *bootstrap, ROLSettings *cfg, NSTimeInterval now, NSString *customStatus);
+static inline bool isHeroClassEvolved(NSString *cls);
+
+static bool isVaultOpenNow(void *login);
+
+static inline int getElfBowBasePowerRank(int sub) {
+    switch (sub) {
+        case 0:  return 15;   // Short Bow
+        case 8:  return 25;   // Crossbow
+        case 1:  return 38;   // Bow
+        case 9:  return 50;   // Golden Crossbow
+        case 2:  return 64;   // Elven Bow
+        case 10: return 78;   // Arquebus
+        case 3:  return 94;   // Battle Bow
+        case 4:  return 115;  // Tiger Bow (Cung cuối shop Noria)
+        // --- Mốc mạnh hơn Tiger Bow (ưu tiên Nỏ tốc độ cao + Bolt +3) ---
+        case 11: return 165;  // Light Crossbow
+        case 5:  return 180;  // Silver Bow
+        case 12: return 220;  // Serpent Crossbow
+        case 6:  return 245;  // Chaos Nature Bow
+        case 13: return 300;  // Bluewing Crossbow
+        case 14: return 350;  // Aquagold Crossbow
+        case 17: return 380;  // Celestial Bow
+        case 16: return 410;  // Saint Crossbow
+        case 18: return 470;  // Divine Crossbow of Archangel
+        case 19: return 515;  // Great Reign Crossbow (Nỏ Rồng)
+        case 20: return 545;  // Arrow Viper Bow
+        case 21: return 575;  // Sylph Wind Bow
+        case 22: return 605;  // Albatross Bow
+        default: return (sub > 22) ? (320 + sub * 10) : MAX(10, sub * 18);
+    }
+}
 
 static inline int calculateElfWeaponQualityScore(int cat, int sub, int level, uint8_t excFlags, bool hasLuck, int opt3, bool isAncient, bool hasSkill) {
-    int score = calculateItemQualityScore(cat, sub, level, 0, 0, excFlags, hasLuck, opt3, isAncient);
-    if (cat == 4) {
-        if (hasSkill) score += 45;
-        // Ưu tiên vượt trội cho Bluewing Crossbow + Skill (cat=4, sub=13, hasSkill) & các Nỏ cấp cao + Skill (Aquagold 14, Saint 16, Divine 18, Great Reign 19)
-        // để luôn thay thế toàn bộ Cung shop / Cung thường / Cung Exc cấp thấp cũ!
-        if (isCrossbowSub(sub) && sub >= 13 && hasSkill) {
-            score += 280 + (sub - 13) * 15;
-        }
+    if (cat != 4) {
+        return calculateItemQualityScore(cat, sub, level, 0, 0, excFlags, hasLuck, opt3, isAncient);
+    }
+    int score = 50 + getElfBowBasePowerRank(sub);
+    score += level * 12;
+    score += opt3 * 10;
+    if (hasLuck) score += 35;
+    int excCount = 0;
+    for (int b = 0; b < 6; b++) { if (excFlags & (1 << b)) excCount++; }
+    score += excCount * 115;
+    if (isAncient) score += 300;
+
+    bool hasPenSkill = (g_bootstrapInstance && GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(g_bootstrapInstance, 52) >= 0);
+    if (hasSkill) {
+        // Khi chưa học Penetration (52), +Skill trên Cung/Nỏ quyết định chiêu Triple Shot (24) nên phải được trọng số cao để không bao giờ mất skill bắn chùm!
+        score += hasPenSkill ? 110 : 220;
+    }
+    if (isCrossbowSub(sub) && sub >= 11 && (hasSkill || hasPenSkill)) {
+        score += 35; // Ưu tiên Nỏ mạnh hơn Tiger Bow (Light 11, Serpent 12, Bluewing 13, Aquagold 14, Saint 16, Divine 18, Great Reign 19)
     }
     return score;
+}
+
+// Bảng ánh xạ chuẩn các loại Ngọc Kỹ Năng (Orbs - cat == 12) sang Skill ID thực tế trong GameBootstrap.SkillIndexOf
+static bool resolveHeroClassOrbInfo(int cat, int sub, NSString *itemName, ROLSettings *cfg, int heroEne, int *outSkillId, int *outReqLvl, int *outReqEne, bool *outReqClass2) {
+    if (outSkillId) *outSkillId = -1;
+    if (outReqLvl) *outReqLvl = 0;
+    if (outReqEne) *outReqEne = 0;
+    if (outReqClass2) *outReqClass2 = false;
+    if (cat != 12 || !cfg) return false;
+    // Loại trừ tuyệt đối Cánh (0..6, 36..43, 49..53), Lông Vũ (14), Chaos (15), Crest/Cụm Ngọc (30..31), Hộp Sự Kiện (32..35)
+    if ((sub >= 0 && sub <= 6) || sub == 14 || sub == 15 || (sub >= 30 && sub <= 43) || (sub >= 49 && sub <= 53)) {
+        return false;
+    }
+
+    NSString *nm = itemName ? [itemName lowercaseString] : @"";
+    if (nm.length == 0) {
+        NSString *byType = getItemNameByType((int16_t)(cat * 512 + sub));
+        if (byType) nm = [byType lowercaseString];
+    }
+
+    int skId = -1, reqLvl = 0, reqEne = 0;
+    bool reqClass2 = false;
+
+    if (isHeroElfClass(cfg)) {
+        if (sub == 17 || [nm containsString:@"penetration"] || [nm containsString:@"xuyên tâm"]) {
+            skId = 52; reqLvl = 130;
+        } else if (sub == 24 || [nm containsString:@"multi-shot"] || [nm containsString:@"five shot"] || [nm containsString:@"ngũ tiễn"]) {
+            skId = 235; reqLvl = 220;
+        } else if (sub == 8 || [nm containsString:@"healing"] || [nm containsString:@"hồi máu"] || [nm containsString:@"trị thương"]) {
+            skId = 26; reqEne = 52;
+        } else if (sub == 9 || [nm containsString:@"greater defense"] || [nm containsString:@"tăng thủ"] || [nm containsString:@"hộ thể"]) {
+            skId = 27; reqEne = 72;
+        } else if (sub == 10 || [nm containsString:@"greater damage"] || [nm containsString:@"tăng công"] || [nm containsString:@"chiến thần"]) {
+            skId = 28; reqEne = 92;
+        } else if (sub == 18 || [nm containsString:@"ice arrow"] || [nm containsString:@"băng tiễn"]) {
+            skId = 51; reqEne = 258; reqClass2 = true;
+        }
+        // Elf thuần AGI (ENE = 15, không bật Pocket Buff): không nhặt các Orb thuần ENE không bao giờ học được
+        if (reqEne > 0 && !cfg.elfPocketBuffEnabled && heroEne > 0 && heroEne < reqEne) {
+            return false;
+        }
+    } else if (isHeroDarkKnightClass(cfg)) {
+        if (sub == 7 || [nm containsString:@"twisting"] || [nm containsString:@"xoay kiếm"]) {
+            skId = 41; reqLvl = 80;
+        } else if (sub == 13 || [nm containsString:@"impale"] || [nm containsString:@"đâm gió"]) {
+            skId = 47; reqLvl = 28;
+        } else if (sub == 16 || [nm containsString:@"fortitude"] || [nm containsString:@"swell"] || [nm containsString:@"greater life"] || [nm containsString:@"gồng máu"]) {
+            skId = 48; reqLvl = 120;
+        } else if (sub == 19 || [nm containsString:@"death stab"] || [nm containsString:@"đâm xoáy"]) {
+            skId = 43; reqLvl = 160; reqClass2 = true;
+        } else if (sub == 12 || [nm containsString:@"rageful"] || [nm containsString:@"anger"] || [nm containsString:@"địa liệt"]) {
+            skId = 42; reqLvl = 170; reqClass2 = true;
+        } else if (sub == 44 || [nm containsString:@"destruction"] || [nm containsString:@"hủy diệt"]) {
+            skId = 232; reqLvl = 220; reqClass2 = true;
+        }
+    } else {
+        NSString *hCls = s_lastKnownHeroClass ? [s_lastKnownHeroClass lowercaseString] : (cfg.characterClass ? [cfg.characterClass lowercaseString] : @"");
+        if ([hCls containsString:@"gladiator"] || [hCls containsString:@"duel"] || [hCls containsString:@"đấu sĩ"]) {
+            if (sub == 7 || [nm containsString:@"twisting"]) { skId = 41; reqLvl = 80; }
+            else if (sub == 13 || [nm containsString:@"impale"]) { skId = 47; reqLvl = 28; }
+            else if (sub == 46 || [nm containsString:@"flame strike"]) { skId = 236; reqLvl = 220; }
+            else if ([nm containsString:@"power slash"]) { skId = 56; }
+        } else if ([hCls containsString:@"lord"] || [hCls containsString:@"chúa tể"]) {
+            if ([nm containsString:@"fireburst"] || [nm containsString:@"fire burst"]) { skId = 61; }
+            else if ([nm containsString:@"fire scream"]) { skId = 78; }
+        }
+    }
+
+    if (skId <= 0) return false;
+    if (outSkillId) *outSkillId = skId;
+    if (outReqLvl) *outReqLvl = reqLvl;
+    if (outReqEne) *outReqEne = reqEne;
+    if (outReqClass2) *outReqClass2 = reqClass2;
+    return true;
+}
+
+// Kiểm tra nhân vật có CẦN nhặt / giữ viên Orb kỹ năng này hay không:
+// - BẮT BUỘC chưa học kỹ năng đó (SkillIndexOf < 0)
+// - Nếu kiểm tra nhặt đất (selfBagSlot < 0): chưa có sẵn bản sao viên Orb cùng skill trong túi đồ
+// - Nếu kiểm tra giữ trong túi (selfBagSlot >= 12): chỉ giữ đúng 1 viên đầu tiên, bán toàn bộ viên trùng thứ 2 trở đi!
+static bool isUnlearnedOrbWantedByHero(void *bootstrap, void *login, int cat, int sub, NSString *itemName, ROLSettings *cfg, int selfBagSlot, int *outSkillId) {
+    if (outSkillId) *outSkillId = -1;
+    if (cat != 12) return false;
+    if (!bootstrap) bootstrap = g_bootstrapInstance;
+    if (!login && bootstrap) login = getLoginClient(bootstrap);
+    if (!login) login = s_currentLoginClient ? s_currentLoginClient : g_loginClient;
+    if (!cfg) cfg = [ROLSettings shared];
+
+    int heroEne = 0;
+    if (login && (uintptr_t)login > 0x100000000) {
+        heroEne = (g_offset_login_ene > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_ene) : *(int32_t *)((uintptr_t)login + 0x4e0);
+    }
+    int skId = -1, reqLvl = 0, reqEne = 0;
+    bool reqC2 = false;
+    if (!resolveHeroClassOrbInfo(cat, sub, itemName, cfg, heroEne, &skId, &reqLvl, &reqEne, &reqC2)) {
+        return false;
+    }
+    if (outSkillId) *outSkillId = skId;
+
+    // 1. ĐÃ HỌC KỸ NĂNG NÀY RỒI -> TUYỆT ĐỐI KHÔNG NHẶT & CHO PHÉP BÁN NGAY NẾU CÒN DƯ TRONG TÚI!
+    if (bootstrap && GameBootstrap_SkillIndexOf) {
+        int ownedIdx = -1;
+        @try { ownedIdx = GameBootstrap_SkillIndexOf(bootstrap, skId); } @catch (id ex) { ownedIdx = -1; }
+        if (ownedIdx >= 0) return false;
+    }
+
+    // 2. KIỂM TRA TRÙNG LẶP TRONG BALO (CHỈ GIỮ TỐI ĐA 1 VIÊN CHỜ ĐỦ CẤP/CHỈ SỐ ĐỂ HỌC):
+    if (login && (uintptr_t)login > 0x100000000 && g_offset_invSlots > 0) {
+        void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
+        if (invSlots && (uintptr_t)invSlots > 0x100000000) {
+            uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
+            uint32_t maxU = getUnlockedInvSlotLimit(login, numSlots);
+            for (uint32_t s = 12; s < maxU; s++) {
+                void *bObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
+                if (!bObj || (uintptr_t)bObj < 0x100000000) continue;
+                int16_t bt = getItemTypeFromByteObj(bObj);
+                if (bt < 0 || (bt / 512) != 12) continue;
+                int bSub = bt % 512;
+                int bSkId = -1;
+                if (resolveHeroClassOrbInfo(12, bSub, nil, cfg, heroEne, &bSkId, NULL, NULL, NULL) && bSkId == skId) {
+                    if (selfBagSlot < 0) return false; // Đã có sẵn 1 viên trong túi -> không nhặt thêm viên trùng!
+                    return ((int)s == selfBagSlot);    // Trong túi chỉ giữ viên ở ô đầu tiên, các viên trùng sau trả false để bán!
+                }
+            }
+        }
+    }
+    return true;
 }
 
 static void getByteObjItemRequirements(void *byteObj, int *outStr, int *outAgi, int *outEne, int *outLvl, bool *outHasSkill) {
@@ -9192,13 +9469,43 @@ static void getByteObjItemRequirements(void *byteObj, int *outStr, int *outAgi, 
             } @catch (id ex) {}
         }
         if (!parsedFromMuItem) {
-            if (cat == 4 && sub == 13) {
-                // Fallback chuẩn công thức MU cho Bluewing Crossbow (DropLvl=68, StrCoeff=40, AgiCoeff=110)
-                int dropLvl = 68 + lvl * 3;
-                reqStr = 20 + ((40 * dropLvl * 3) / 100) + 2;
-                reqAgi = 20 + ((110 * dropLvl * 3) / 100) + 2;
-            } else if (cat == 12 && sub == 17) {
-                reqLvl = 130;
+            if (cat == 4 && !isQuiverItem(fullType, byteObj)) {
+                // Fallback chuẩn công thức MU cho toàn bộ Cung & Nỏ (cat == 4) khi chưa parse qua MuItem_FromPacket
+                int baseDropLvl = 36, strCoeff = 36, agiCoeff = 100;
+                switch (sub) {
+                    case 0:  baseDropLvl = 2;  strCoeff = 30; agiCoeff = 80;  break; // Short Bow
+                    case 1:  baseDropLvl = 8;  strCoeff = 32; agiCoeff = 90;  break; // Bow
+                    case 2:  baseDropLvl = 16; strCoeff = 34; agiCoeff = 95;  break; // Elven Bow
+                    case 3:  baseDropLvl = 26; strCoeff = 36; agiCoeff = 100; break; // Battle Bow
+                    case 4:  baseDropLvl = 40; strCoeff = 36; agiCoeff = 105; break; // Tiger Bow
+                    case 5:  baseDropLvl = 56; strCoeff = 38; agiCoeff = 108; break; // Silver Bow
+                    case 6:  baseDropLvl = 75; strCoeff = 40; agiCoeff = 110; break; // Chaos Nature Bow
+                    case 8:  baseDropLvl = 4;  strCoeff = 32; agiCoeff = 85;  break; // Crossbow
+                    case 9:  baseDropLvl = 12; strCoeff = 35; agiCoeff = 92;  break; // Golden Crossbow
+                    case 10: baseDropLvl = 24; strCoeff = 38; agiCoeff = 98;  break; // Arquebus
+                    case 11: baseDropLvl = 42; strCoeff = 40; agiCoeff = 105; break; // Light Crossbow
+                    case 12: baseDropLvl = 52; strCoeff = 40; agiCoeff = 108; break; // Serpent Crossbow
+                    case 13: baseDropLvl = 68; strCoeff = 40; agiCoeff = 110; break; // Bluewing Crossbow
+                    case 14: baseDropLvl = 78; strCoeff = 42; agiCoeff = 112; break; // Aquagold Crossbow
+                    case 16: baseDropLvl = 88; strCoeff = 44; agiCoeff = 114; break; // Saint Crossbow
+                    case 17: baseDropLvl = 92; strCoeff = 42; agiCoeff = 112; break; // Celestial Bow
+                    case 18: baseDropLvl = 96; strCoeff = 45; agiCoeff = 115; break; // Divine Crossbow
+                    case 19: baseDropLvl = 100; strCoeff = 46; agiCoeff = 116; break; // Great Reign Crossbow
+                    default: baseDropLvl = 70; strCoeff = 42; agiCoeff = 110; break;
+                }
+                int dropLvl = baseDropLvl + lvl * 3;
+                uint8_t excB = raw[3] & 0x3F;
+                if (excB != 0) dropLvl += 20;
+                reqStr = 20 + ((strCoeff * dropLvl * 3) / 100) + 2;
+                reqAgi = 20 + ((agiCoeff * dropLvl * 3) / 100) + 2;
+            } else if (cat == 12) {
+                if (sub == 7) reqLvl = 80;       // Twisting Slash
+                else if (sub == 13) reqLvl = 28; // Impale
+                else if (sub == 16) reqLvl = 120; // Greater Fortitude
+                else if (sub == 17) reqLvl = 130; // Penetration
+                else if (sub == 19) reqLvl = 160; // Death Stab
+                else if (sub == 12) reqLvl = 170; // Rageful Blow
+                else if (sub == 24 || sub == 44) reqLvl = 220; // Multi-Shot / Destruction
             }
         }
     }
@@ -9226,6 +9533,55 @@ static bool canHeroCurrentlyEquipByteObj(void *login, ROLSettings *cfg, void *by
     return true;
 }
 
+static int getElfBestOwnedWeaponInfo(void *login, bool *outHasCrossbowAboveTiger, bool *outHasBluewingOrBetter, bool *outEquippedHasSkill) {
+    if (outHasCrossbowAboveTiger) *outHasCrossbowAboveTiger = false;
+    if (outHasBluewingOrBetter) *outHasBluewingOrBetter = false;
+    if (outEquippedHasSkill) *outEquippedHasSkill = false;
+    if (!login || (uintptr_t)login < 0x100000000 || g_offset_invSlots == 0) return 0;
+
+    void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
+    if (!invSlots || (uintptr_t)invSlots < 0x100000000) return 0;
+    uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
+    uint32_t maxUnlocked = getUnlockedInvSlotLimit(login, numSlots);
+
+    int bestScore = 0;
+    bool hasXbowAboveTiger = false;
+    bool hasBluewingPlus = false;
+    bool eqHasSk = false;
+    int lightXbowSkillScore = calculateElfWeaponQualityScore(4, 11, 0, 0, false, 0, false, true);
+    int bluewingSkillScore = calculateElfWeaponQualityScore(4, 13, 0, 0, false, 0, false, true);
+    bool hasPen = (g_bootstrapInstance && GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(g_bootstrapInstance, 52) >= 0);
+
+    for (uint32_t s = 0; s < maxUnlocked; s++) {
+        if (s >= 2 && s < 12) continue;
+        void *o = ((void **)((uintptr_t)invSlots + 0x20))[s];
+        if (!o || (uintptr_t)o < 0x100000000) continue;
+        int16_t t = getItemTypeFromByteObj(o);
+        if (t < 0 || (t / 512) != 4 || isQuiverItem(t, o)) continue;
+        int sub = t % 512;
+        uint8_t *raw = (uint8_t *)((uintptr_t)o + 0x20);
+        int lvl = (raw[1] >> 3) & 0x0F;
+        bool luck = ((raw[1] & 0x04) != 0);
+        int opt3 = (raw[1] & 0x03);
+        uint8_t exc = raw[3] & 0x3F;
+        bool anc = ((raw[4] & 0x0F) != 0);
+        bool sk = ((raw[1] & 0x80) != 0);
+        if (s <= 1 && sk) eqHasSk = true;
+        int sc = calculateElfWeaponQualityScore(4, sub, lvl, exc, luck, opt3, anc, sk);
+        if (sc > bestScore) bestScore = sc;
+        if ((isCrossbowSub(sub) && sub >= 11 && (sk || hasPen)) || sc >= lightXbowSkillScore) {
+            hasXbowAboveTiger = true;
+        }
+        if ((isCrossbowSub(sub) && sub >= 13 && (sk || hasPen)) || sc >= bluewingSkillScore) {
+            hasBluewingPlus = true;
+        }
+    }
+    if (outHasCrossbowAboveTiger) *outHasCrossbowAboveTiger = hasXbowAboveTiger;
+    if (outHasBluewingOrBetter) *outHasBluewingOrBetter = hasBluewingPlus;
+    if (outEquippedHasSkill) *outEquippedHasSkill = eqHasSk;
+    return bestScore;
+}
+
 static void getElfPendingCrossbowStatTargets(void *login, ROLSettings *cfg, int *outNeedStr, int *outNeedAgi, bool *outHasCrossbowSkillEquipped, bool *outHasCrossbowSkillInBag) {
     if (outNeedStr) *outNeedStr = 0;
     if (outNeedAgi) *outNeedAgi = 0;
@@ -9238,6 +9594,11 @@ static void getElfPendingCrossbowStatTargets(void *login, ROLSettings *cfg, int 
     uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
     if (numSlots <= 12) return;
     uint32_t maxUnlocked = getUnlockedInvSlotLimit(login, numSlots);
+
+    int curStr = (g_offset_login_str > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_str) : 0;
+    int curAgi = (g_offset_login_agi > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_agi) : 0;
+    bool hasPen = (g_bootstrapInstance && GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(g_bootstrapInstance, 52) >= 0);
+    int lightXbowSkillScore = calculateElfWeaponQualityScore(4, 11, 0, 0, false, 0, false, true);
 
     int eqScore = 0;
     bool eqXbowSkill = false;
@@ -9256,13 +9617,13 @@ static void getElfPendingCrossbowStatTargets(void *login, ROLSettings *cfg, int 
         bool esk = ((eraw[1] & 0x80) != 0);
         int sc = calculateElfWeaponQualityScore(4, esub, elvl, eexc, eluck, eopt3, eanc, esk);
         if (sc > eqScore) eqScore = sc;
-        int baseBluewingSkillScore = calculateElfWeaponQualityScore(4, 13, 0, 0, false, 0, false, true);
-        if ((isCrossbowSub(esub) && esub >= 13 && esk) || sc >= baseBluewingSkillScore) {
+        if ((isCrossbowSub(esub) && esub >= 11 && (esk || hasPen)) || sc >= lightXbowSkillScore) {
             eqXbowSkill = true;
         }
     }
     if (outHasCrossbowSkillEquipped) *outHasCrossbowSkillEquipped = eqXbowSkill;
 
+    // 1. Quét TẤT CẢ Nỏ / Cung mạnh hơn vũ khí đang đeo trong balo (Light 11, Serpent 12, Bluewing 13, Aquagold 14, Saint 16, Exc Bow/Xbow...)
     int bestBagScore = eqScore;
     int targetStr = 0, targetAgi = 0;
     bool bagXbowSkill = false;
@@ -9279,20 +9640,62 @@ static void getElfPendingCrossbowStatTargets(void *login, ROLSettings *cfg, int 
         uint8_t bexc = braw[3] & 0x3F;
         bool banc = ((braw[4] & 0x0F) != 0);
         bool bsk = ((braw[1] & 0x80) != 0);
-        if (isCrossbowSub(bsub) && bsub >= 13 && bsk) {
-            bagXbowSkill = true;
-            int sc = calculateElfWeaponQualityScore(4, bsub, blvl, bexc, bluck, bopt3, banc, bsk);
-            if (sc > bestBagScore) {
+        int sc = calculateElfWeaponQualityScore(4, bsub, blvl, bexc, bluck, bopt3, banc, bsk);
+        if ((isCrossbowSub(bsub) && bsub >= 11 && (bsk || hasPen)) || sc >= lightXbowSkillScore) {
+            if (sc > eqScore) bagXbowSkill = true;
+        }
+        if (sc > bestBagScore) {
+            int rS = 0, rA = 0, rE = 0, rL = 0;
+            getByteObjItemRequirements(bObj, &rS, &rA, &rE, &rL, NULL);
+            if ((rL <= 0 || !cfg || cfg.heroLevel <= 0 || cfg.heroLevel >= rL) &&
+                (curStr <= 0 || rS <= curStr + 110)) {
+                bestBagScore = sc;
+                targetStr = rS;
+                targetAgi = rA;
+            }
+        }
+    }
+
+    // 2. Nếu chưa có vũ khí chờ chỉ số, kiểm tra thêm Giáp Elf Exc/Ancient tốt hơn trong túi đang thiếu một ít STR/AGI (<= +40 điểm)
+    if (targetStr == 0 && targetAgi == 0) {
+        for (uint32_t s = 12; s < maxUnlocked; s++) {
+            void *bObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
+            if (!bObj || (uintptr_t)bObj < 0x100000000) continue;
+            int16_t bt = getItemTypeFromByteObj(bObj);
+            if (bt < 0) continue;
+            int bcat = bt / 512, bsub = bt % 512;
+            if (bcat < 7 || bcat > 11 || getElfArmorTier(bsub) <= 0) continue;
+            uint8_t *br = (uint8_t *)((uintptr_t)bObj + 0x20);
+            uint8_t bexc = br[3] & 0x3F;
+            bool banc = ((br[4] & 0x0F) != 0);
+            if (bexc == 0 && !banc) continue;
+            int slot = getEquipmentSlotForPart(-1, bcat);
+            if (slot < 2 || slot > 6 || (uint32_t)slot >= numSlots) continue;
+            int candArmSc = calculateClassItemQualityScore(bcat, bsub, (br[1] >> 3) & 0x0F, 0, 0, bexc, (br[1] & 0x04) != 0,
+                                                           (br[1] & 0x03) + (((br[3] & 0x40) != 0) ? 4 : 0), banc, @"Fairy Elf");
+            int eqArmSc = 0;
+            void *eo = ((void **)((uintptr_t)invSlots + 0x20))[slot];
+            if (eo && (uintptr_t)eo > 0x100000000 && getItemTypeFromByteObj(eo) >= 0) {
+                int16_t et = getItemTypeFromByteObj(eo);
+                uint8_t *er = (uint8_t *)((uintptr_t)eo + 0x20);
+                eqArmSc = calculateClassItemQualityScore(et / 512, et % 512, (er[1] >> 3) & 0x0F, 0, 0, er[3] & 0x3F, (er[1] & 0x04) != 0,
+                                                         (er[1] & 0x03) + (((er[3] & 0x40) != 0) ? 4 : 0), (er[4] & 0x0F) != 0, @"Fairy Elf");
+            }
+            if (candArmSc > eqArmSc) {
                 int rS = 0, rA = 0, rE = 0, rL = 0;
                 getByteObjItemRequirements(bObj, &rS, &rA, &rE, &rL, NULL);
-                if (rL <= 0 || !cfg || cfg.heroLevel <= 0 || cfg.heroLevel >= rL) {
-                    bestBagScore = sc;
-                    targetStr = rS;
-                    targetAgi = rA;
+                if ((rL <= 0 || !cfg || cfg.heroLevel <= 0 || cfg.heroLevel >= rL) &&
+                    (curStr <= 0 || rS <= curStr + 40) && (curAgi <= 0 || rA <= curAgi + 40)) {
+                    if (rS > curStr || rA > curAgi) {
+                        targetStr = rS;
+                        targetAgi = rA;
+                        break;
+                    }
                 }
             }
         }
     }
+
     if (outHasCrossbowSkillInBag) *outHasCrossbowSkillInBag = bagXbowSkill;
     if (outNeedStr) *outNeedStr = targetStr;
     if (outNeedAgi) *outNeedAgi = targetAgi;
@@ -9304,13 +9707,36 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
     if (g_offset_invSlots == 0) return;
     
     static NSTimeInterval s_lastUpgradeCheck = 0;
-    if (now - s_lastUpgradeCheck < 2.0) return;
+    static double s_nextUpgradeCheckGap = 2.6;
+    if (now - s_lastUpgradeCheck < s_nextUpgradeCheckGap) return;
+    ROLHumanPersona upgPersona = getHumanPersona(cfg);
     s_lastUpgradeCheck = now;
+    s_nextUpgradeCheckGap = rolHumanAsymRand(2.2, 4.7, upgPersona.seed ^ 0x51A7u) * upgPersona.tempoScale;
+    double eqHumanPause = rolHumanAsymRand(0.88, 1.58, upgPersona.seed ^ (uint32_t)(now * 10.0)) * upgPersona.tempoScale;
     
     void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
     if (!invSlots || (uintptr_t)invSlots < 0x100000000) return;
     uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
     if (numSlots <= 12) return;
+
+    int curMapUpg = self ? getCurrentMapIndex(self) : getMapIndexFromName(cfg.currentMapName);
+    bool inTownUpg = isInsideTownSafezone(curMapUpg, cfg.currentCoord);
+    bool unsafeMidHitSwap = (!inTownUpg && isHeroActivelyTakingDamage() && getHeroHpPercent() < 68.0f);
+    static int s_pendingUpgBagSlot = -1;
+    static NSTimeInterval s_pendingUpgReadyAt = 0;
+    auto humanReadyToEquipFromSlot = [&](int candBagSlot, bool slotCurrentlyEmpty) -> bool {
+        if (slotCurrentlyEmpty || inTownUpg) {
+            s_pendingUpgBagSlot = -1;
+            return true;
+        }
+        if (unsafeMidHitSwap) return false;
+        if (s_pendingUpgBagSlot != candBagSlot) {
+            s_pendingUpgBagSlot = candBagSlot;
+            s_pendingUpgReadyAt = now + rolHumanAsymRand(0.95, 2.25, upgPersona.seed ^ (uint32_t)candBagSlot) * upgPersona.tempoScale;
+            return false;
+        }
+        return (now >= s_pendingUpgReadyAt);
+    };
     
     // Antistall: blacklist failed slots until level up (or 300s) so a single failing item doesn't spam packets
     static uint8_t s_failedMoveAttempts[256] = {0};
@@ -9525,7 +9951,7 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
         }
         
         // Nếu chưa có Cung/Nỏ hoặc có Cung/Nỏ tốt hơn trong Balo đã đủ chỉ số -> Tháo sạch cả vũ khí cũ lẫn tên lệch loại ở 2 tay trước, rồi lắp vào targetWSlot!
-        if (bestBowBagSlot >= 12) {
+        if (bestBowBagSlot >= 12 && humanReadyToEquipFromSlot(bestBowBagSlot, !hasBowEquipped)) {
             void *bestBowObj = ((void **)((uintptr_t)invSlots + 0x20))[bestBowBagSlot];
             int16_t bFullType = bestBowObj ? getItemTypeFromByteObj(bestBowObj) : -1;
             int bSub = (bFullType >= 0 ? (bFullType % 512) : 0);
@@ -9542,7 +9968,8 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                 if (emptyOldBag >= 12) {
                     ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo vật phẩm ở slot đích %d -> balo slot %d trước khi lắp %s mới (balo %d)!",
                             targetWSlot, emptyOldBag, isCrossbowSub(bSub) ? "Nỏ" : "Cung", bestBowBagSlot);
-                    s_quiverEquipPauseUntil = now + 1.2;
+                    s_quiverEquipPauseUntil = now + eqHumanPause;
+                    emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                     MuLoginClient_SendItemMove(login, targetWSlot, emptyOldBag);
                     return;
                 } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming && (now - s_lastUpgradeCleanTripAt >= 180.0)) {
@@ -9567,7 +9994,8 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                         ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo %s cũ ở tay đối diện (slot %d -> balo %d) để lắp %s mới vào slot %d!",
                                 otherIsWeapon ? "vũ khí 2H" : "tên cũ", otherHandSlot, emptyOtherBag,
                                 isCrossbowSub(bSub) ? "Nỏ" : "Cung", targetWSlot);
-                        s_quiverEquipPauseUntil = now + 1.2;
+                        s_quiverEquipPauseUntil = now + eqHumanPause;
+                        emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                         MuLoginClient_SendItemMove(login, otherHandSlot, emptyOtherBag);
                         return;
                     } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming && (now - s_lastUpgradeCleanTripAt >= 180.0)) {
@@ -9582,10 +10010,13 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
             ROL_Log(@"[ROLAuto Upgrade] 🏹 TIÊN NỮ TRANG BỊ VŨ KHÍ! Lắp %s balo slot %d (Score %d > cũ %d) vào slot %d!",
                     isCrossbowSub(bSub) ? "Nỏ" : "Cung", bestBowBagSlot, bestBowScore, curBowScore, targetWSlot);
             s_failedMoveAttempts[bestBowBagSlot]++;
-            s_quiverEquipPauseUntil = now + 1.2;
+            s_pendingUpgBagSlot = -1;
+            s_quiverEquipPauseUntil = now + eqHumanPause;
+            emitCorrelatedHumanInput(2, 0.0f, 0.0f);
             MuLoginClient_SendItemMove(login, bestBowBagSlot, targetWSlot);
+            invalidateOwnedSkillScan();
 
-            // Nhân vật cấp thấp (< Lv 220 chưa có Infinity Arrow): tự đồng bộ loại đạn & đặt cờ mua đủ 5 bó sau khi thay cung/nỏ
+            // Nhân vật cấp thấp (< Lv 220 chưa có Infinity Arrow): tự đồng bộ loại đạn & đặt cờ mua đủ bó sau khi thay cung/nỏ
             if (cfg.heroLevel > 0 && cfg.heroLevel < 220) {
                 bool changedCfg = false;
                 if (cfg.arrowType != newAmmoType) { cfg.arrowType = newAmmoType; changedCfg = true; }
@@ -9600,8 +10031,8 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
             return;
         }
         
-        // 1.2 Nếu CHƯA CÓ CUNG trong cả người lẫn balo -> Rút từ THÙNG ĐỒ KHO (Vault)!
-        if (!hasBowEquipped && g_offset_vaultSlots > 0 && MuLoginClient_SendItemMoveEx) {
+        // 1.2 Nếu CHƯA CÓ CUNG trong cả người lẫn balo -> Rút từ THÙNG ĐỒ KHO (Vault) vũ khí đã đủ chỉ số đeo!
+        if (!hasBowEquipped && g_offset_vaultSlots > 0 && MuLoginClient_SendItemMoveEx && isVaultOpenNow(login)) {
             void *vaultSlots = *(void **)((uintptr_t)login + g_offset_vaultSlots);
             if (vaultSlots && (uintptr_t)vaultSlots > 0x100000000) {
                 uint32_t numVault = *(uint32_t *)((uintptr_t)vaultSlots + 0x18);
@@ -9615,6 +10046,7 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                     int vcat = vt / 512;
                     int vsub = vt % 512;
                     if (vcat != 4 || isQuiverItem(vt, vObj)) continue;
+                    if (!canHeroCurrentlyEquipByteObj(login, cfg, vObj, NULL, NULL)) continue;
                     
                     uint8_t *vraw = (uint8_t *)((uintptr_t)vObj + 0x20);
                     int vlvl = (vraw[1] >> 3) & 0x0F;
@@ -9622,24 +10054,20 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                     int vopt3 = (vraw[1] & 0x03);
                     uint8_t vexc = vraw[3] & 0x3F;
                     bool vanc = ((vraw[4] & 0x0F) != 0);
-                    int vscore = calculateItemQualityScore(vcat, vsub, vlvl, 0, 0, vexc, vluck, vopt3, vanc);
+                    bool vsk = ((vraw[1] & 0x80) != 0);
+                    int vscore = calculateElfWeaponQualityScore(vcat, vsub, vlvl, vexc, vluck, vopt3, vanc, vsk);
                     if (vscore > bestVaultScore) {
                         bestVaultScore = vscore;
                         bestVaultSlot = (int)vs;
                     }
                 }
                 if (bestVaultSlot >= 0) {
-                    int emptyBagSlot = -1;
-                    for (uint32_t s = 12; s < numSlots; s++) {
-                        void *byteObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
-                        if (!byteObj || (uintptr_t)byteObj < 0x100000000 || getItemTypeFromByteObj(byteObj) < 0) {
-                            emptyBagSlot = (int)s;
-                            break;
-                        }
-                    }
+                    int emptyBagSlot = findFirstEmpty2x4BagSlot(login, 0);
+                    if (emptyBagSlot < 12) emptyBagSlot = findFirstEmptyBagSlotForGear(login, 0);
                     if (emptyBagSlot >= 12) {
-                        ROL_Log(@"[ROLAuto Vault] 🏦 TIÊN NỮ TỰ LẤY CUNG TỪ THÙNG ĐỒ KHO! Rút Cung slot %d (Score %d) từ Kho -> Balo slot %d!",
+                        ROL_Log(@"[ROLAuto Vault] 🏦 TIÊN NỮ TỰ LẤY CUNG/NỎ TỪ THÙNG ĐỒ KHO! Rút slot %d (Score %d) từ Kho -> Balo slot %d!",
                                 bestVaultSlot, bestVaultScore, emptyBagSlot);
+                        emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                         MuLoginClient_SendItemMoveEx(login, 2, bestVaultSlot, 0, emptyBagSlot);
                         return;
                     }
@@ -9665,8 +10093,9 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
         memset(s_failedMoveAttempts, 0, sizeof(s_failedMoveAttempts));
     }
     uint32_t maxUnlockedUp = getUnlockedInvSlotLimit(login, numSlots);
+    bool heroEvolvedUp = isHeroClassEvolved(s_lastKnownHeroClass);
     for (uint32_t s = 12; s < maxUnlockedUp; s++) {
-        if (s_failedMoveAttempts[s] >= 3) continue;
+        if (s_failedMoveAttempts[s] >= 4) continue;
         void *byteObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
         if (!byteObj || (uintptr_t)byteObj < 0x100000000) continue;
         int16_t t = getItemTypeFromByteObj(byteObj);
@@ -9674,7 +10103,62 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
         int cat = t / 512;
         int sub = t % 512;
 
-        // 3A. TỰ ĐỘNG ĐEO / NÂNG CẤP NHẪN (SLOT 10, 11) & DÂY CHUYỀN (SLOT 9) CÓ +OPTION / EXC / ANCIENT
+        // 3A. TỰ ĐỘNG ĐEO / NÂNG CẤP CÁNH & ÁO CHOÀNG (SLOT 7) ĐÚNG HỆ NHÂN VẬT
+        int candWingBase = 0;
+        if ((cat == 12 || (cat == 13 && sub == 30)) && numSlots > 7 &&
+            isWingItemMatchingHeroClass(cat, sub, s_lastKnownHeroClass, heroEvolvedUp, &candWingBase)) {
+            if (!canHeroCurrentlyEquipByteObj(login, cfg, byteObj, NULL, NULL)) continue;
+            uint8_t *rawW = (uint8_t *)((uintptr_t)byteObj + 0x20);
+            int lvlW = (rawW[1] >> 3) & 0x0F;
+            bool luckW = ((rawW[1] & 0x04) != 0);
+            int opt3W = (rawW[1] & 0x03) + (((rawW[3] & 0x40) != 0) ? 4 : 0);
+            uint8_t excW = rawW[3] & 0x3F;
+            int candWingScore = candWingBase + lvlW * 28 + opt3W * 35 + (luckW ? 50 : 0) + __builtin_popcount(excW) * 220;
+
+            int curWingScore = 0;
+            void *curWingObj = ((void **)((uintptr_t)invSlots + 0x20))[7];
+            bool hasOldWing = false;
+            if (curWingObj && (uintptr_t)curWingObj > 0x100000000) {
+                int16_t wt = getItemTypeFromByteObj(curWingObj);
+                if (wt >= 0) {
+                    hasOldWing = true;
+                    int eqWingBase = 500;
+                    isWingItemMatchingHeroClass(wt / 512, wt % 512, s_lastKnownHeroClass, heroEvolvedUp, &eqWingBase);
+                    uint8_t *erW = (uint8_t *)((uintptr_t)curWingObj + 0x20);
+                    int elW = (erW[1] >> 3) & 0x0F;
+                    bool eluckW = ((erW[1] & 0x04) != 0);
+                    int eoptW = (erW[1] & 0x03) + (((erW[3] & 0x40) != 0) ? 4 : 0);
+                    uint8_t eexcW = erW[3] & 0x3F;
+                    curWingScore = eqWingBase + elW * 28 + eoptW * 35 + (eluckW ? 50 : 0) + __builtin_popcount(eexcW) * 220;
+                }
+            }
+            if (candWingScore > curWingScore && humanReadyToEquipFromSlot((int)s, !hasOldWing)) {
+                if (hasOldWing) {
+                    int emptyBagW = findFirstEmpty2x4BagSlot(login, 0);
+                    if (emptyBagW < 12) emptyBagW = findFirstEmptyBagSlotForGear(login, 0);
+                    if (emptyBagW >= 12) {
+                        ROL_Log(@"[ROLAuto Upgrade] 🪽 Tháo Cánh cũ Slot 7 (Score %d) -> balo slot %d để đeo Cánh tốt hơn slot %u (Score %d)!",
+                                curWingScore, emptyBagW, s, candWingScore);
+                        s_quiverEquipPauseUntil = now + eqHumanPause;
+                        emitCorrelatedHumanInput(2, 0.0f, 0.0f);
+                        MuLoginClient_SendItemMove(login, 7, emptyBagW);
+                        return;
+                    }
+                    continue;
+                }
+                ROL_Log(@"[ROLAuto Upgrade] 🪽 TỰ ĐỘNG ĐEO CÁNH! Balo slot %u (Score %d > %d) -> Slot 7!",
+                        s, candWingScore, curWingScore);
+                s_failedMoveAttempts[s]++;
+                s_pendingUpgBagSlot = -1;
+                s_quiverEquipPauseUntil = now + eqHumanPause;
+                emitCorrelatedHumanInput(2, 0.0f, 0.0f);
+                MuLoginClient_SendItemMove(login, (int)s, 7);
+                return;
+            }
+            continue;
+        }
+
+        // 3B. TỰ ĐỘNG ĐEO / NÂNG CẤP NHẪN (SLOT 10, 11) & DÂY CHUYỀN (SLOT 9) CÓ +OPTION / EXC / ANCIENT
         if (cat == 13) {
             bool isPendant = (sub == 12 || sub == 13 || (sub >= 25 && sub <= 28) || sub == 39);
             bool isRing = (sub == 8 || sub == 9 || (sub >= 21 && sub <= 24) || sub == 38); // Loại trừ sub 10 (Transformation) & 20 (Wizard's Ring)
@@ -9686,6 +10170,7 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                 bool ancAcc = ((rawAcc[4] & 0x0F) != 0);
                 int candAccScore = (ancAcc ? 4000 : 0) + (excAcc ? (1500 + __builtin_popcount(excAcc) * 350) : 0) + opt3Acc * 120 + lvlAcc * 25 + 10;
                 if (opt3Acc == 0 && excAcc == 0 && !ancAcc) continue; // Chỉ tự đeo Ring/Pendant có +option trở lên
+                if (!canHeroCurrentlyEquipByteObj(login, cfg, byteObj, NULL, NULL)) continue;
 
                 auto scoreAccessoryAt = [&](int eqIdx) -> int {
                     if ((uint32_t)eqIdx >= numSlots) return 999999;
@@ -9715,12 +10200,15 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
 
                 if (targetAccSlot >= 9 && candAccScore > curAccScore) {
                     void *curEqAcc = ((void **)((uintptr_t)invSlots + 0x20))[targetAccSlot];
-                    if (curEqAcc && (uintptr_t)curEqAcc > 0x100000000 && getItemTypeFromByteObj(curEqAcc) >= 0) {
+                    bool hasOldAcc = (curEqAcc && (uintptr_t)curEqAcc > 0x100000000 && getItemTypeFromByteObj(curEqAcc) >= 0);
+                    if (!humanReadyToEquipFromSlot((int)s, !hasOldAcc)) continue;
+                    if (hasOldAcc) {
                         int emptyBagAcc = findFirstEmptyBagSlotForQuiver(login);
                         if (emptyBagAcc >= 12) {
                             ROL_Log(@"[ROLAuto Upgrade] 💍 Tháo %s cũ ở slot %d -> balo slot %d để đeo món mạnh hơn (Score %d > %d)!",
                                     isPendant ? "Dây chuyền" : "Nhẫn", targetAccSlot, emptyBagAcc, candAccScore, curAccScore);
-                            s_quiverEquipPauseUntil = now + 0.9;
+                            s_quiverEquipPauseUntil = now + eqHumanPause;
+                            emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                             MuLoginClient_SendItemMove(login, targetAccSlot, emptyBagAcc);
                             return;
                         }
@@ -9729,7 +10217,9 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                     ROL_Log(@"[ROLAuto Upgrade] 💍 TỰ ĐỘNG ĐEO %s! Balo slot %u (Score %d > %d) -> slot %d!",
                             isPendant ? "DÂY CHUYỀN" : "NHẪN", s, candAccScore, curAccScore, targetAccSlot);
                     s_failedMoveAttempts[s]++;
-                    s_quiverEquipPauseUntil = now + 0.9;
+                    s_pendingUpgBagSlot = -1;
+                    s_quiverEquipPauseUntil = now + eqHumanPause;
+                    emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                     MuLoginClient_SendItemMove(login, (int)s, targetAccSlot);
                     return;
                 }
@@ -9737,7 +10227,7 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
             continue;
         }
 
-        if (cat > 11) continue;
+        if (cat > 11 || cat == 4) continue; // Vũ khí cat=4 của Elf đã được xử lý chuyên biệt ở mục 1 bên trên
         
         // BẢO VỆ TUYỆT ĐỐI: BỎ QUA ĐẠN TÊN (QUIVERS) - ĐẠN TÊN KHÔNG PHẢI LÀ TRANG BỊ ĐEO SLOT 0!
         if (isQuiverItem(t, byteObj)) continue;
@@ -9745,7 +10235,8 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
         int slot = getEquipmentSlotForPart(-1, cat);
         if (slot < 0 || slot > 6) continue;
         
-        if (!isItemMatchingHeroClass(cat, sub, s_lastKnownHeroClass, nil)) continue;
+        NSString *itemDispNm = getItemNameByType(t);
+        if (!isItemMatchingHeroClass(cat, sub, s_lastKnownHeroClass, itemDispNm)) continue;
         
         uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
         int lvl = (raw[1] >> 3) & 0x0F;
@@ -9802,34 +10293,49 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
         }
 
         if (candScore > eqScore) {
+            int needGearS = 0, needGearA = 0;
+            if (!canHeroCurrentlyEquipByteObj(login, cfg, byteObj, &needGearS, &needGearA)) {
+                static NSTimeInterval s_lastGearWaitStatLog = 0;
+                if (now - s_lastGearWaitStatLog >= 30.0) {
+                    s_lastGearWaitStatLog = now;
+                    ROL_Log(@"[ROLAuto Upgrade] ⏳ Trang bị tốt hơn tại balo slot %u (%@, Score %d > %d) đang chờ đủ chỉ số (STR %d/%d, AGI %d/%d)...",
+                            s, itemDispNm ?: @"Gear", candScore, eqScore, curGearStr, needGearS, curGearAgi, needGearA);
+                }
+                continue;
+            }
+            if (!humanReadyToEquipFromSlot((int)s, !hasOldEq)) continue;
+
             // Nếu lắp vũ khí 2 tay vào Slot 0 mà Slot 1 đang cầm khiên/kiếm phụ -> tháo Slot 1 trước!
             if (slot == 0 && candIs2H && eqCat1 >= 0) {
                 int emptyBagOff = findFirstEmptyBagSlotForGear(login, 0);
                 if (emptyBagOff >= 12) {
                     ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo đồ tay trái Slot 1 -> balo slot %d trước khi cầm vũ khí 2 tay!", emptyBagOff);
-                    s_quiverEquipPauseUntil = now + 0.9;
+                    s_quiverEquipPauseUntil = now + eqHumanPause;
+                    emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                     MuLoginClient_SendItemMove(login, 1, emptyBagOff);
                     return;
                 }
                 continue;
             }
-            // Trong game ROL, ô trang bị đã có đồ cũ PHẢI tháo đồ cũ ra balo trống trước thì mới mặc đồ mới được!
+            // Trong game ROL, ô trang bị đã có đồ cũ PHẢI tháo đồ cũ ra balo trống trước thì mới mặc đồ mới được (KHÔNG tăng failedMoveAttempts ở bước tháo)!
             if (hasOldEq) {
                 int emptyBagEq = findFirstEmptyBagSlotForGear(login, 0);
                 if (emptyBagEq >= 12) {
                     ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo trang bị cũ ô %d (Score %d) -> balo slot %d để mặc đồ mới slot %u (Score %d)!",
                             slot, eqScore, emptyBagEq, s, candScore);
-                    s_failedMoveAttempts[s]++;
-                    s_quiverEquipPauseUntil = now + 0.9;
+                    s_quiverEquipPauseUntil = now + eqHumanPause;
+                    emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                     MuLoginClient_SendItemMove(login, slot, emptyBagEq);
                     return;
                 }
                 continue;
             }
-            ROL_Log(@"[ROLAuto Upgrade] 🛡️ TỰ ĐỘNG THAY TRANG BỊ! Đồ balo slot %u (Score %d) vượt trội đồ cũ (Score %d) tại slot %d -> Mặc lên người!",
-                    s, candScore, eqScore, slot);
+            ROL_Log(@"[ROLAuto Upgrade] 🛡️ TỰ ĐỘNG THAY TRANG BỊ! Đồ balo slot %u (%@, Score %d) vượt trội đồ cũ (Score %d) tại slot %d -> Mặc lên người!",
+                    s, itemDispNm ?: @"Gear", candScore, eqScore, slot);
             s_failedMoveAttempts[s]++;
-            s_quiverEquipPauseUntil = now + 0.9;
+            s_pendingUpgBagSlot = -1;
+            s_quiverEquipPauseUntil = now + eqHumanPause;
+            emitCorrelatedHumanInput(2, 0.0f, 0.0f);
             MuLoginClient_SendItemMove(login, (int)s, slot);
             if (slot <= 1) invalidateOwnedSkillScan();
             return;
@@ -9845,10 +10351,20 @@ static void getElfLv140AcquisitionNeeds(void *bootstrap, void *login, ROLSetting
     int orbSlot = -1;
     if (cfg && isHeroElfClass(cfg)) {
         bool hasPenSkill = (bootstrap && GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(bootstrap, 52) >= 0);
-        bool xbowEq = false, xbowBag = false;
-        getElfPendingCrossbowStatTargets(login, cfg, NULL, NULL, &xbowEq, &xbowBag);
-        needXbow = (!xbowEq && !xbowBag);
+        bool hasAnyXbowAboveTiger = false, hasBluewingOrBetter = false;
+        getElfBestOwnedWeaponInfo(login, &hasAnyXbowAboveTiger, &hasBluewingOrBetter, NULL);
+        int curGoldAcq = (login && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 0;
 
+        // 1. Nhu cầu mua Nỏ mạnh hơn Tiger Bow:
+        // - Từ Lv 80+: nếu vẫn đang dùng Tiger Bow trở xuống -> tìm mua bất kỳ Nỏ +Skill mạnh hơn Tiger Bow (Light 11 / Serpent 12 / Bluewing 13 / Aquagold 14 / Saint 16...)
+        // - Từ Lv 125+ (và túi >= 2.5M Zen): nếu mới có Light/Serpent Crossbow thì vẫn cho phép nâng tiếp lên Bluewing Crossbow +Skill (13) trở lên!
+        if (!hasAnyXbowAboveTiger) {
+            needXbow = true;
+        } else if (!hasBluewingOrBetter && cfg.heroLevel >= 125 && curGoldAcq >= 2500000) {
+            needXbow = true;
+        }
+
+        // 2. Nhu cầu mua Ngọc Penetration (12:17): bắt đầu gom sẵn từ Lv 115+ để vừa chạm Lv 130 tự học ngay lập tức!
         if (!hasPenSkill && login && (uintptr_t)login > 0x100000000 && g_offset_invSlots > 0) {
             void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
             if (invSlots && (uintptr_t)invSlots > 0x100000000) {
@@ -9864,7 +10380,9 @@ static void getElfLv140AcquisitionNeeds(void *bootstrap, void *login, ROLSetting
                     }
                 }
             }
-            needOrb = (orbSlot < 0);
+            if (cfg.heroLevel >= 115) {
+                needOrb = (orbSlot < 0);
+            }
         }
     }
     if (outNeedOrbPen) *outNeedOrbPen = needOrb;
@@ -9924,7 +10442,7 @@ static void checkAndAutoStashZen(void *self, void *login, ROLSettings *cfg, NSTi
     int gold = MuLoginClient_get_Gold(login);
     bool keepQ150Zen = (cfg.autoQuest150Enabled && cfg.heroLevel >= 140 && !isHeroClassEvolved(s_lastKnownHeroClass));
     bool elfNeedPShopZen = false;
-    if (isHeroElfClass(cfg) && cfg.heroLevel >= 130) {
+    if (isHeroElfClass(cfg) && cfg.heroLevel >= 80) {
         bool nOrb = false, nXbow = false;
         getElfLv140AcquisitionNeeds(self, login, cfg, &nOrb, &nXbow, NULL);
         elfNeedPShopZen = (nOrb || nXbow);
@@ -10073,31 +10591,105 @@ static inline bool isJewelItemType(int cat, int sub) {
 
 static int getRemainingHpCount(void *self);
 
-static inline bool isClassWantedLootItem(int cat, int sub, bool hasSkill, ROLSettings *cfg) {
+static bool isClassWantedLootItemEx(int cat, int sub, int lvl, uint8_t excFlags, bool hasLuck, int opt3, bool isAncient, bool hasSkill, NSString *dispName, ROLSettings *cfg, int selfBagSlot) {
     if (!cfg) return false;
+    // 1. NGỌC KỸ NĂNG (ORBS - CAT 12): CHỈ NHẶT / GIỮ ORB MÀ NHÂN VẬT CHƯA HỌC KỸ NĂNG ĐÓ (VÀ CHƯA TRÙNG TRONG TÚI)!
+    if (cat == 12) {
+        return isUnlearnedOrbWantedByHero(g_bootstrapInstance, NULL, cat, sub, dispName, cfg, selfBagSlot, NULL);
+    }
+
+    void *login = getLoginClient(g_bootstrapInstance);
+    if (!login) login = s_currentLoginClient ? s_currentLoginClient : g_loginClient;
+
+    // 2. VŨ KHÍ +SKILL MẠNH HƠN TRANG BỊ HIỆN CÓ CHO ELF & DK:
     if (isHeroElfClass(cfg)) {
-        // Elf: Bluewing Crossbow + Skill (cat=4, sub=13) & Orb of Penetration (cat=12, sub=17)
-        if (cat == 4 && sub == 13 && hasSkill) return true;
-        if (cat == 12 && sub == 17) return true;
+        // Elf: Mọi Nỏ mạnh hơn Tiger Bow có +Skill (Light 11, Serpent 12, Bluewing 13, Aquagold 14, Saint 16, Divine 18, Great Reign 19)
+        // hoặc Cung cao cấp +Skill (Silver 5, Chaos 6, Celestial 17, Viper 20+) nếu mạnh hơn vũ khí đang đeo & đang có trong túi!
+        bool isStrongElfWpn = (cat == 4 && !isQuiverItem((int16_t)(cat * 512 + sub), NULL) && hasSkill &&
+                               ((isCrossbowSub(sub) && sub >= 11) || sub == 5 || sub == 6 || sub >= 17));
+        if (!isStrongElfWpn) return false;
+        int candScore = calculateElfWeaponQualityScore(cat, sub, lvl, excFlags, hasLuck, opt3, isAncient, hasSkill);
+        int eqBest = 0;
+        int bestBagSlot = -1, bestBagScore = 0;
+        if (login && (uintptr_t)login > 0x100000000 && g_offset_invSlots > 0) {
+            void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
+            if (invSlots && (uintptr_t)invSlots > 0x100000000) {
+                uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
+                uint32_t maxU = getUnlockedInvSlotLimit(login, numSlots);
+                for (uint32_t s = 0; s < maxU; s++) {
+                    if (s >= 2 && s < 12) continue;
+                    void *o = ((void **)((uintptr_t)invSlots + 0x20))[s];
+                    if (!o || (uintptr_t)o < 0x100000000) continue;
+                    int16_t ot = getItemTypeFromByteObj(o);
+                    if (ot < 0 || (ot / 512) != 4 || isQuiverItem(ot, o)) continue;
+                    uint8_t *oraw = (uint8_t *)((uintptr_t)o + 0x20);
+                    int osc = calculateElfWeaponQualityScore(4, ot % 512, (oraw[1] >> 3) & 0x0F, oraw[3] & 0x3F,
+                                                             (oraw[1] & 0x04) != 0, oraw[1] & 0x03, (oraw[4] & 0x0F) != 0, (oraw[1] & 0x80) != 0);
+                    if (s <= 1) {
+                        if (osc > eqBest) eqBest = osc;
+                    } else if (osc > bestBagScore) {
+                        bestBagScore = osc;
+                        bestBagSlot = (int)s;
+                    }
+                }
+            }
+        }
+        if (selfBagSlot >= 12) {
+            return (candScore > eqBest && bestBagSlot == selfBagSlot);
+        }
+        return (candScore > eqBest && candScore > bestBagScore);
     } else if (isHeroDarkKnightClass(cfg)) {
-        // DK: Lighting Sword + Skill (cat=0, sub=14) & các Orb riêng của DK:
-        // Twisting Slash (7), Rageful Blow (12), Impale (13), Greater Fortitude / Swell Life (14), Death Stab (19)
-        if (cat == 0 && sub == 14 && hasSkill) return true;
-        if (cat == 12 && (sub == 7 || sub == 12 || sub == 13 || sub == 14 || sub == 19)) return true;
+        // DK: Kiếm 1 tay cao cấp +Skill (Double Blade 13, Lighting Sword 14, Sword of Destruction 16) khi mạnh hơn ít nhất 1 bên tay đang cầm!
+        if (cat == 0 && !isWeaponTwoHanded(0, sub) && sub >= 13 && hasSkill) {
+            int candScore = calculateClassItemQualityScore(0, sub, lvl, 0, 0, excFlags, hasLuck, opt3, isAncient, @"Dark Knight") + 35;
+            if (login && (uintptr_t)login > 0x100000000 && g_offset_invSlots > 0) {
+                void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
+                if (invSlots && (uintptr_t)invSlots > 0x100000000) {
+                    uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
+                    int handScores[2] = {0, 0};
+                    for (uint32_t hs = 0; hs < MIN(numSlots, 2u); hs++) {
+                        void *ho = ((void **)((uintptr_t)invSlots + 0x20))[hs];
+                        if (!ho || (uintptr_t)ho < 0x100000000) continue;
+                        int16_t ht = getItemTypeFromByteObj(ho);
+                        if (ht < 0) continue;
+                        uint8_t *hr = (uint8_t *)((uintptr_t)ho + 0x20);
+                        int hsc = calculateClassItemQualityScore(ht / 512, ht % 512, (hr[1] >> 3) & 0x0F, 0, 0, hr[3] & 0x3F,
+                                                                 (hr[1] & 0x04) != 0, hr[1] & 0x03, (hr[4] & 0x0F) != 0, @"Dark Knight");
+                        if ((ht / 512) <= 3 && ((hr[1] & 0x80) != 0)) hsc += 35;
+                        handScores[hs] = hsc;
+                    }
+                    int minHand = MIN(handScores[0], handScores[1]);
+                    if (candScore <= minHand) return false;
+                }
+            }
+            return true;
+        }
     }
     return false;
 }
 
-static bool isKeepableCleanJunkItem(int16_t t, void *byteObj, ROLSettings *cfg, bool forceClean) {
+static inline bool isClassWantedLootItem(int cat, int sub, bool hasSkill, ROLSettings *cfg) {
+    return isClassWantedLootItemEx(cat, sub, 0, 0, false, 0, false, hasSkill, nil, cfg, -1);
+}
+
+static bool isKeepableCleanJunkItem(int16_t t, void *byteObj, ROLSettings *cfg, bool forceClean, int bagSlot = -1) {
     int cat = t / 512;
     int sub = t % 512;
     bool invHasSkill = false;
+    int invLvl = 0, invOpt3 = 0;
+    bool invLuck = false, invAnc = false;
+    uint8_t invExc = 0;
     if (byteObj && (uintptr_t)byteObj > 0x100000000) {
         uint8_t *rawPre = (uint8_t *)((uintptr_t)byteObj + 0x20);
         invHasSkill = ((rawPre[1] & 0x80) != 0);
+        invLvl = (rawPre[1] >> 3) & 0x0F;
+        invLuck = ((rawPre[1] & 0x04) != 0);
+        invOpt3 = (rawPre[1] & 0x03) + (((rawPre[3] & 0x40) != 0) ? 4 : 0);
+        invExc = rawPre[3] & 0x3F;
+        invAnc = ((rawPre[4] & 0x0F) != 0);
     }
-    if (isClassWantedLootItem(cat, sub, invHasSkill, cfg)) {
-        return true; // Luôn giữ đồ nhiệm vụ/skill đặc thù theo hệ (Bluewing+Skill, Orb Pen, Lighting+Skill, Orb DK)
+    if (isClassWantedLootItemEx(cat, sub, invLvl, invExc, invLuck, invOpt3, invAnc, invHasSkill, nil, cfg, bagSlot)) {
+        return true; // Chỉ giữ Orb CHƯA HỌC (tối đa 1 viên/skill) & Vũ khí +Skill nâng cấp mạnh hơn đồ đang đeo!
     }
     if (cat == 14) {
         // Giữ Ngọc (Bless/Soul/Life/Creation/Harmony/Guardian), Box of Kundun
@@ -10337,7 +10929,7 @@ static int checkAndAutoCleanJunk(void *login, ROLSettings *cfg, bool forceClean 
             }
         }
 
-        if (isKeepableCleanJunkItem(t, byteObj, cfg, forceClean)) continue;
+        if (isKeepableCleanJunkItem(t, byteObj, cfg, forceClean, (int)s)) continue;
 
         uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
         int lvl = (raw[1] >> 3) & 0x0F;
@@ -10573,12 +11165,16 @@ static bool shouldLootItem(void *item) {
     }
 
     // ==============================================================================
-    // 0.B VẬT PHẨM ĐẶC THÙ THEO CLASS (ELF: Bluewing Crossbow + Skill, Orb Penetration;
-    //                                     DK: Lighting Sword + Skill, các loại Orb của DK)
+    // 0.B NGỌC KỸ NĂNG CHƯA HỌC & VŨ KHÍ +SKILL MẠNH HƠN THEO HỆ NHÂN VẬT
+    // - Orb (cat == 12): CHỈ nhặt khi đúng hệ nhân vật VÀ nhân vật CHƯA HỌC kỹ năng đó (và chưa có sẵn trong túi)!
+    // - Vũ khí +Skill (Elf Nỏ >= Light Crossbow, DK Kiếm 1H >= Double/Lighting): CHỈ nhặt khi mạnh hơn đồ hiện có!
     // ==============================================================================
     uint8_t lvlByteDrop = *(uint8_t *)((uintptr_t)item + 0x12);
+    int dropLvlVal = (MuItem_GetLevel ? MuItem_GetLevel(item) : ((lvlByteDrop >> 3) & 0x0F));
     bool dropHasSkill = (MuItem_GetHasSkillOption ? MuItem_GetHasSkillOption(item) : ((lvlByteDrop & 0x80) != 0));
-    if (isClassWantedLootItem(cat, sub, dropHasSkill, cfg)) {
+    bool dropHasLuck = (MuItem_GetHasLuckOption ? MuItem_GetHasLuckOption(item) : ((lvlByteDrop & 0x04) != 0));
+    int dropOpt3 = (MuItem_GetOption3 ? MuItem_GetOption3(item) : (lvlByteDrop & 0x03));
+    if (isClassWantedLootItemEx(cat, sub, dropLvlVal, excFlags, dropHasLuck, dropOpt3, isAncient, dropHasSkill, dispName, cfg, -1)) {
         return true;
     }
     
@@ -11032,9 +11628,12 @@ static int getItemLootTier(void *item, bool isMoney, NSString **outTierLabel) {
         if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"🌟 Đồ 380 (%@)", dispName ?: @"380"];
         return 3;
     }
+    int tierLvlVal = (MuItem_GetLevel ? MuItem_GetLevel(item) : ((lvlByte >> 3) & 0x0F));
     bool tierHasSkill = (MuItem_GetHasSkillOption ? MuItem_GetHasSkillOption(item) : ((lvlByte & 0x80) != 0));
-    if (isClassWantedLootItem(cat, sub, tierHasSkill, [ROLSettings shared])) {
-        if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"⚔️ Đồ/Orb Hệ (%@)", dispName ?: @"ClassItem"];
+    bool tierHasLuck = (MuItem_GetHasLuckOption ? MuItem_GetHasLuckOption(item) : ((lvlByte & 0x04) != 0));
+    int tierOpt3 = (MuItem_GetOption3 ? MuItem_GetOption3(item) : (lvlByte & 0x03));
+    if (isClassWantedLootItemEx(cat, sub, tierLvlVal, excFlags, tierHasLuck, tierOpt3, isAncient, tierHasSkill, dispName, [ROLSettings shared], -1)) {
+        if (outTierLabel) *outTierLabel = [NSString stringWithFormat:@"⚔️ Đồ/Orb Chưa Học (%@)", dispName ?: @"ClassItem"];
         return 3;
     }
     if (cat == 12) {
@@ -18949,9 +19548,10 @@ static inline void getBagItemGridSize(int16_t t, void *obj, int *outW, int *outH
         *outW = 1; *outH = 1; return; // Hộp tên (Arrow/Bolt), Bình máu/mana, Ngọc, Sách nhỏ = 1x1
     }
     if (cat == 12) {
-        if (sub <= 6) { *outW = 4; *outH = 2; return; }     // Cánh (Wings)
-        if (sub <= 14) { *outW = 1; *outH = 2; return; }    // Ngọc/Sách phép nhỏ
-        *outW = 1; *outH = 1; return;                       // Chaos/Life/Creation (15+)
+        if (sub <= 6) { *outW = 4; *outH = 2; return; }     // Cánh C1/C2 (Wings 4x2)
+        if ((sub >= 36 && sub <= 43) || (sub >= 49 && sub <= 53)) { *outW = 4; *outH = 3; return; } // Cánh C3 (4x3)
+        if (sub <= 14) { *outW = 1; *outH = 2; return; }    // Ngọc/Sách phép nhỏ / Lông vũ
+        *outW = 1; *outH = 1; return;                       // Chaos/Orb 1x1
     }
     if (cat == 13) {
         *outW = 1;
@@ -19214,6 +19814,121 @@ static bool isItemStashableToVault(int16_t t, void *byteObj, int heroLevel, bool
     return false;
 }
 
+// Kiểm tra vật phẩm trong Balo có đang là Trang bị nâng cấp tốt hơn đồ đang mặc (hoặc Orb chưa học) mà nhân vật giữ lại để mặc/học hay không
+// -> Tránh tự động cất nhầm đồ nâng cấp / Nỏ chờ cộng STR / Cánh / Nhẫn Exc vào Thùng đồ trước khi nhân vật kịp mặc!
+static bool isBagItemPendingHeroUpgradeOrOrb(void *bootstrap, void *login, ROLSettings *cfg, int16_t t, void *byteObj, int bagSlot) {
+    if (t < 0 || !byteObj || (uintptr_t)byteObj < 0x100000000) return false;
+    if (!cfg) cfg = [ROLSettings shared];
+    if (!bootstrap) bootstrap = g_bootstrapInstance;
+    if (!login && bootstrap) login = getLoginClient(bootstrap);
+    if (!login || (uintptr_t)login < 0x100000000 || g_offset_invSlots == 0) return false;
+
+    int cat = t / 512;
+    int sub = t % 512;
+    if (cat == 12 && isUnlearnedOrbWantedByHero(bootstrap, login, 12, sub, nil, cfg, bagSlot, NULL)) {
+        return true; // Giữ Orb chưa học trong túi để tự học!
+    }
+    if (!cfg.autoUpgradeGear) return false;
+
+    int reqStr = 0, reqAgi = 0, reqEne = 0, reqLvl = 0;
+    getByteObjItemRequirements(byteObj, &reqStr, &reqAgi, &reqEne, &reqLvl, NULL);
+    int curStr = (g_offset_login_str > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_str) : 0;
+    int curAgi = (g_offset_login_agi > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_agi) : 0;
+    int curEne = (g_offset_login_ene > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_ene) : 0;
+    int curLvl = (int)cfg.heroLevel;
+    if (reqEne > 0 && curEne > 0 && reqEne > curEne) return false;
+    if (reqLvl > 0 && curLvl > 0 && reqLvl > curLvl + 15) return false;
+
+    void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
+    if (!invSlots || (uintptr_t)invSlots < 0x100000000) return false;
+    uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
+    uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
+    int lvl = (raw[1] >> 3) & 0x0F;
+    bool luck = ((raw[1] & 0x04) != 0);
+    int opt3 = (raw[1] & 0x03) + (((raw[3] & 0x40) != 0) ? 4 : 0);
+    uint8_t exc = raw[3] & 0x3F;
+    bool anc = ((raw[4] & 0x0F) != 0);
+    bool sk = ((raw[1] & 0x80) != 0);
+
+    // 1. Cánh / Áo choàng đúng hệ
+    int wingBase = 0;
+    if ((cat == 12 || (cat == 13 && sub == 30)) && numSlots > 7 &&
+        isWingItemMatchingHeroClass(cat, sub, s_lastKnownHeroClass, isHeroClassEvolved(s_lastKnownHeroClass), &wingBase)) {
+        int candW = wingBase + lvl * 28 + opt3 * 35 + (luck ? 50 : 0) + __builtin_popcount(exc) * 220;
+        int curW = 0;
+        void *wObj = ((void **)((uintptr_t)invSlots + 0x20))[7];
+        if (wObj && (uintptr_t)wObj > 0x100000000 && getItemTypeFromByteObj(wObj) >= 0) {
+            int16_t wt = getItemTypeFromByteObj(wObj);
+            int eqWB = 500;
+            isWingItemMatchingHeroClass(wt / 512, wt % 512, s_lastKnownHeroClass, isHeroClassEvolved(s_lastKnownHeroClass), &eqWB);
+            uint8_t *wr = (uint8_t *)((uintptr_t)wObj + 0x20);
+            curW = eqWB + ((wr[1] >> 3) & 0x0F) * 28 + ((wr[1] & 0x03) + (((wr[3] & 0x40) != 0) ? 4 : 0)) * 35 + (((wr[1] & 0x04) != 0) ? 50 : 0) + __builtin_popcount(wr[3] & 0x3F) * 220;
+        }
+        return (candW > curW);
+    }
+
+    // 2. Nhẫn & Dây chuyền Exc / Ancient / +Opt
+    if (cat == 13) {
+        bool isPendant = (sub == 12 || sub == 13 || (sub >= 25 && sub <= 28) || sub == 39);
+        bool isRing = (sub == 8 || sub == 9 || (sub >= 21 && sub <= 24) || sub == 38);
+        if (!isPendant && !isRing) return false;
+        if (opt3 == 0 && exc == 0 && !anc) return false;
+        int candAcc = (anc ? 4000 : 0) + (exc ? (1500 + __builtin_popcount(exc) * 350) : 0) + opt3 * 120 + lvl * 25 + 10;
+        auto accAt = [&](int idx) -> int {
+            if ((uint32_t)idx >= numSlots) return 999999;
+            void *o = ((void **)((uintptr_t)invSlots + 0x20))[idx];
+            if (!o || (uintptr_t)o < 0x100000000 || getItemTypeFromByteObj(o) < 0) return 0;
+            uint8_t *er = (uint8_t *)((uintptr_t)o + 0x20);
+            int eo = (er[1] & 0x03) + (((er[3] & 0x40) != 0) ? 4 : 0);
+            return (((er[4] & 0x0F) != 0) ? 4000 : 0) + ((er[3] & 0x3F) ? (1500 + __builtin_popcount(er[3] & 0x3F) * 350) : 0) + eo * 120 + ((er[1] >> 3) & 0x0F) * 25 + 10;
+        };
+        int curAcc = isPendant ? accAt(9) : MIN(accAt(10), accAt(11));
+        return (candAcc > curAcc);
+    }
+
+    // 3. Vũ khí Elf (Cung / Nỏ chờ đủ STR / AGI)
+    if (cat == 4 && !isQuiverItem(t, byteObj) && isHeroElfClass(cfg)) {
+        if (reqStr > 0 && curStr > 0 && reqStr > curStr + 95) return false;
+        if (reqAgi > 0 && curAgi > 0 && reqAgi > curAgi + 65) return false;
+        int candSc = calculateElfWeaponQualityScore(4, sub, lvl, exc, luck, raw[1] & 0x03, anc, sk);
+        int eqBest = 0;
+        for (uint32_t es = 0; es <= 1 && es < numSlots; es++) {
+            void *eo = ((void **)((uintptr_t)invSlots + 0x20))[es];
+            if (!eo || (uintptr_t)eo < 0x100000000) continue;
+            int16_t et = getItemTypeFromByteObj(eo);
+            if (et < 0 || (et / 512) != 4 || isQuiverItem(et, eo)) continue;
+            uint8_t *er = (uint8_t *)((uintptr_t)eo + 0x20);
+            int esc = calculateElfWeaponQualityScore(4, et % 512, (er[1] >> 3) & 0x0F, er[3] & 0x3F, (er[1] & 0x04) != 0, er[1] & 0x03, (er[4] & 0x0F) != 0, (er[1] & 0x80) != 0);
+            if (esc > eqBest) eqBest = esc;
+        }
+        return (candSc > eqBest);
+    }
+
+    // 4. Vũ khí / Giáp đúng hệ (cat <= 11)
+    if (cat <= 11 && !isQuiverItem(t, byteObj)) {
+        if (reqStr > 0 && curStr > 0 && reqStr > curStr + 45) return false;
+        if (reqAgi > 0 && curAgi > 0 && reqAgi > curAgi + 45) return false;
+        if (!isItemMatchingHeroClass(cat, sub, s_lastKnownHeroClass, getItemNameByType(t))) return false;
+        int slot = getEquipmentSlotForPart(-1, cat);
+        if (slot < 0 || slot > 6 || (uint32_t)slot >= numSlots) return false;
+        int candSc = calculateClassItemQualityScore(cat, sub, lvl, 0, 0, exc, luck, opt3, anc, s_lastKnownHeroClass) + ((cat <= 3 && sk) ? 35 : 0);
+        auto slotSc = [&](int sl) -> int {
+            void *eo = ((void **)((uintptr_t)invSlots + 0x20))[sl];
+            if (!eo || (uintptr_t)eo < 0x100000000 || getItemTypeFromByteObj(eo) < 0) return 0;
+            int16_t et = getItemTypeFromByteObj(eo);
+            uint8_t *er = (uint8_t *)((uintptr_t)eo + 0x20);
+            int eo3 = (er[1] & 0x03) + (((er[3] & 0x40) != 0) ? 4 : 0);
+            return calculateClassItemQualityScore(et / 512, et % 512, (er[1] >> 3) & 0x0F, 0, 0, er[3] & 0x3F, (er[1] & 0x04) != 0, eo3, (er[4] & 0x0F) != 0, s_lastKnownHeroClass) + (((et / 512) <= 3 && (er[1] & 0x80) != 0) ? 35 : 0);
+        };
+        int eqSc = slotSc(slot);
+        if (slot == 0 && cat <= 3 && isHeroDarkKnightClass(cfg) && !isWeaponTwoHanded(cat, sub)) {
+            eqSc = MIN(eqSc, slotSc(1));
+        }
+        return (candSc > eqSc);
+    }
+    return false;
+}
+
 static void countBagGridFreeInfo(void *login, int heroLevel, int *outFreeCells, bool *outFits2x3, int *outExcCount, int *outJewelCount) {
     if (outFreeCells) *outFreeCells = 0;
     if (outFits2x3) *outFits2x3 = false;
@@ -19246,7 +19961,7 @@ static void countBagGridFreeInfo(void *login, int heroLevel, int *outFreeCells, 
             uint8_t *raw = (uint8_t *)((uintptr_t)obj + 0x20);
             uint8_t exc = raw[3] & 0x3F;
             bool anc = ((raw[4] & 0x0F) != 0);
-            if (!isPersonalUnvaultableItem(t)) {
+            if (!isPersonalUnvaultableItem(t) && !isBagItemPendingHeroUpgradeOrOrb(g_bootstrapInstance, login, [ROLSettings shared], t, obj, (int)s)) {
                 int cT = t / 512, sT = t % 512;
                 if (exc != 0 || anc) excCnt++;
                 else if (isJewelItemType(cT, sT) || isValuableTradeItem(cT, sT, exc, anc)) jewelCnt++;
@@ -31658,18 +32373,22 @@ static void hook_GameBootstrap_Update(void *self) {
             static double s_nextStatClickGap = 0.45;
             static int s_statClickStreak = 0;
             if (unspent > 0 && unspent < 50000) {
+                ROLHumanPersona statPersona = getHumanPersona(cfg);
                 if (s_unspentFirstSeen == 0) {
                     s_unspentFirstSeen = now;
-                    s_unspentInitialPause = rolHumanRand(1.2, 3.2); // Chờ 1.2-3.2s sau khi lên cấp như người thật mở bảng chỉ số
+                    // Chờ tự nhiên như người chơi mở bảng C cộng điểm (đang giao tranh chờ lâu hơn lúc đứng rảnh)
+                    bool busyFightingStat = isHeroActivelyTakingDamage();
+                    s_unspentInitialPause = rolHumanAsymRand(busyFightingStat ? 1.8 : 1.0, busyFightingStat ? 4.2 : 2.6, statPersona.seed ^ 0x57A7u) * statPersona.tempoScale;
                     s_statClickStreak = 0;
                 }
                 if ((now - s_unspentFirstSeen >= s_unspentInitialPause) && (now - s_lastStatAddSendTime >= s_nextStatClickGap)) {
                     s_lastStatAddSendTime = now;
                     s_statClickStreak++;
-                    // Nhịp bấm từng điểm tự nhiên 0.32-0.78s (cứ 4-6 click lại nghỉ nhẹ 0.85-1.35s)
-                    s_nextStatClickGap = rolHumanRand(0.32, 0.78);
-                    if (s_statClickStreak >= 4 && (arc4random_uniform(100) < 35)) {
-                        s_nextStatClickGap += rolHumanRand(0.45, 0.85);
+                    // Nhịp bấm từng điểm tự nhiên theo persona (cứ 4-7 click lại nghỉ 0.85-1.75s như ngón tay người thật)
+                    s_nextStatClickGap = rolHumanAsymRand(0.28, 0.74, statPersona.seed ^ (uint32_t)(unspent * 131 + s_statClickStreak)) * statPersona.tempoScale;
+                    int streakBreakAt = 4 + (int)((statPersona.seed >> 5) % 4u);
+                    if (s_statClickStreak >= streakBreakAt && (arc4random_uniform(100) < 42)) {
+                        s_nextStatClickGap += rolHumanAsymRand(0.65, 1.65, statPersona.seed ^ 0xBEEFu);
                         s_statClickStreak = 0;
                     }
                     int sType = (int)cfg.selectedStatType;
@@ -31680,40 +32399,46 @@ static void hook_GameBootstrap_Update(void *self) {
                         if ([hClass containsString:@"elf"] || [hClass containsString:@"tiên nữ"] || [hClass containsString:@"muse"]) {
                             int needXbowStr = 0, needXbowAgi = 0;
                             getElfPendingCrossbowStatTargets(loginPtr, cfg, &needXbowStr, &needXbowAgi, NULL, NULL);
-                            // Nếu trong túi có Bluewing Crossbow + Skill (hoặc Nỏ cấp cao + Skill) đang chờ đeo:
-                            // Ưu tiên cộng đủ Strength (và Agility nếu thiếu) để đeo Nỏ ngay lập tức, xong mới dồn 100% AGI!
+                            // 1. Ưu tiên tuyệt đối: Trong túi ĐÃ CÓ Nỏ / Cung / Giáp Exc mạnh hơn đang chờ đủ STR hoặc AGI -> cộng đủ ngay lập tức để đeo!
                             if (needXbowStr > 0 && curStr < needXbowStr) {
                                 sType = 0;
                             } else if (needXbowAgi > 0 && curAgi < needXbowAgi) {
                                 sType = 1;
-                            } else if (curStr < 34) sType = 0;
+                            }
+                            // 2. Lộ trình tích lũy đủ Strength chủ động theo bậc AGI cho Elf (không bị kẹt ở STR=58):
+                            //    Sẵn sàng đeo ngay các Nỏ mạnh hơn Tiger Bow (Light 78 STR -> Serpent 98 STR -> Bluewing 116..130 STR) & Giáp Exc ngay khi mua/nhặt được!
+                            else if (curStr < 34) sType = 0;
                             else if (curAgi < 42) sType = 1;
                             else if (curStr < 48) sType = 0;
                             else if (curAgi < 80) sType = 1;
                             else if (curStr < 58) sType = 0;
+                            else if (curAgi < 210) sType = 1;
+                            else if (curStr < 78) sType = 0;  // Đủ STR đeo Light Crossbow & giáp Silk/Wind Exc
+                            else if (curAgi < 310) sType = 1;
+                            else if (curStr < 98) sType = 0;  // Đủ STR đeo Serpent Crossbow & giáp Spirit/Guardian Exc
+                            else if (curAgi < 410) sType = 1;
+                            else if (curStr < 116) sType = 0; // Đủ STR đeo ngay Bluewing Crossbow +0..+3 +Skill
+                            else if (curAgi < 520) sType = 1;
+                            else if (curStr < 130) sType = 0; // Đủ STR đeo ngay Bluewing Crossbow +4..+7 / Aquagold Crossbow
                             else sType = 1;
                         } else if ([hClass containsString:@"wizard"] || [hClass containsString:@"soul"] || [hClass containsString:@"phù thủy"]) {
-                            // DW: STR 80, AGI 80, còn lại dồn ENE
                             if (curStr < 80) sType = 0;
                             else if (curAgi < 80) sType = 1;
                             else sType = 3;
-                        } else if ([hClass containsString:@"knight"] || [hClass containsString:@"chiến binh"]) {
+                        } else if ([hClass containsString:@"knight"] || [hClass containsString:@"chiến binh"] || [hClass containsString:@"blade"]) {
                             if (cfg.isFarmer) {
                                 loadDkShopWeaponCacheIfNeeded(cfg);
                                 bool dualSerpent = false, dualFinal = false;
                                 getDkHeroWeaponBuildState(self, loginPtr, NULL, NULL, &dualSerpent, &dualFinal);
                                 if (!dualSerpent) {
-                                    // Trước khi đủ 2 thanh Serpent Sword (STR 130): dồn toàn bộ vào Strength (0)
                                     sType = 0;
                                 } else if (!dualFinal) {
-                                    // Đã có 2 thanh Serpent Sword: tăng đủ AGI để cầm 2 thanh kiếm cuối shop thợ rèn (Blade 74 AGI), xong tự tăng Strength!
                                     int targetFinalAgi = (s_dkTopShop1HReqAgi > 0) ? s_dkTopShop1HReqAgi : 74;
                                     int targetFinalStr = (s_dkTopShop1HReqStr > 0) ? s_dkTopShop1HReqStr : 106;
                                     if (curAgi < targetFinalAgi) sType = 1;
                                     else if (curStr < targetFinalStr) sType = 0;
                                     else sType = 0;
                                 } else {
-                                    // Đã cầm đủ 2 thanh kiếm cuối shop thợ rèn -> tiếp tục tăng Strength tự động!
                                     sType = 0;
                                 }
                             } else {
@@ -31722,6 +32447,7 @@ static void hook_GameBootstrap_Update(void *self) {
                         }
                     }
                     if (sType < 0 || sType > 4) sType = 1;
+                    emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                     MuLoginClient_SendAddStatPoint(loginPtr, sType);
                     ROL_Log(@"[ROLAuto Stats] 📤 Tự động cộng 1 điểm vào stat %d (Điểm tiềm năng còn lại: %d)...", sType, unspent);
                 }
@@ -32628,35 +33354,83 @@ static void hook_GameBootstrap_Update(void *self) {
         checkAndAutoStashZen(self, loginClient, cfg, now);
         checkAndAutoWithdrawZenIfDepleted(loginClient, cfg, now);
 
-        // TỰ ĐỘNG SỬ DỤNG NGỌC PENETRATION (cat=12, sub=17) NGAY KHI CÓ TRONG TÚI CHO TIÊN NỮ (ELF):
-        if (!isDead && cfg.isBotRunning && isHeroElfClass(cfg) && MuLoginClient_SendItemUse &&
+        // TỰ ĐỘNG HỌC MỌI NGỌC KỸ NĂNG CHƯA HỌC TRONG TÚI (ELF PENETRATION / MULTI-SHOT / BUFF, DK TWISTING / IMPALE / SWELL / DEATH STAB / RAGEFUL):
+        if (!isDead && cfg.isBotRunning && MuLoginClient_SendItemUse &&
             g_botState != ROLBotStateDoingPostQuestTrade &&
             !(MuLoginClient_get_TradeOpen && MuLoginClient_get_TradeOpen(loginClient)) &&
             !(MuLoginClient_get_ShopOpen && MuLoginClient_get_ShopOpen(loginClient)) &&
-            !(MuLoginClient_get_PShopBuyOpen && MuLoginClient_get_PShopBuyOpen(loginClient))) {
-            static NSTimeInterval s_orbPenFirstSeenAt = 0;
-            static NSTimeInterval s_lastOrbPenUseSentAt = 0;
-            int orbBagSlot = -1;
-            bool needOrbDummy = false, needXbowDummy = false;
-            getElfLv140AcquisitionNeeds(self, loginClient, cfg, &needOrbDummy, &needXbowDummy, &orbBagSlot);
-            if (orbBagSlot >= 12) {
-                void *invS = (g_offset_invSlots > 0) ? *(void **)((uintptr_t)loginClient + g_offset_invSlots) : NULL;
-                void *orbObj = (invS && (uintptr_t)invS > 0x100000000) ? ((void **)((uintptr_t)invS + 0x20))[orbBagSlot] : NULL;
-                if (orbObj && canHeroCurrentlyEquipByteObj(loginClient, cfg, orbObj, NULL, NULL)) {
-                    if (s_orbPenFirstSeenAt == 0) s_orbPenFirstSeenAt = now;
-                    if ((now - s_orbPenFirstSeenAt >= 1.5) && (now - s_lastOrbPenUseSentAt >= 3.5)) {
-                        s_lastOrbPenUseSentAt = now;
-                        ROL_Log(@"[ROLAuto OrbPen] ✨ Tiên Nữ Lv%ld phát hiện Ngọc Penetration tại balo ô %d -> Tự động học chiêu Penetration (52)!",
-                                (long)cfg.heroLevel, orbBagSlot);
-                        MuLoginClient_SendItemUse(loginClient, orbBagSlot, 0xFF, 0);
+            !(MuLoginClient_get_PShopBuyOpen && MuLoginClient_get_PShopBuyOpen(loginClient)) &&
+            !(MuLoginClient_get_VaultOpen && MuLoginClient_get_VaultOpen(loginClient))) {
+            static int s_pendingOrbSlot = -1;
+            static NSTimeInterval s_orbReadyToUseAt = 0;
+            static NSTimeInterval s_lastOrbUseSentAt = 0;
+            static uint8_t s_orbSlotUseFails[128] = {0};
+            static int s_orbFailResetLevel = -1;
+            static int s_orbFailResetEne = -1;
+            static bool s_orbFailResetEvolved = false;
+
+            int curOrbEne = (g_offset_login_ene > 0) ? *(int32_t *)((uintptr_t)loginClient + g_offset_login_ene) : *(int32_t *)((uintptr_t)loginClient + 0x4e0);
+            bool curEvolved = isHeroClassEvolved(s_lastKnownHeroClass);
+            if ((int)cfg.heroLevel != s_orbFailResetLevel || curOrbEne != s_orbFailResetEne || curEvolved != s_orbFailResetEvolved) {
+                s_orbFailResetLevel = (int)cfg.heroLevel;
+                s_orbFailResetEne = curOrbEne;
+                s_orbFailResetEvolved = curEvolved;
+                memset(s_orbSlotUseFails, 0, sizeof(s_orbSlotUseFails));
+            }
+
+            void *invOrbArr = (g_offset_invSlots > 0) ? *(void **)((uintptr_t)loginClient + g_offset_invSlots) : NULL;
+            if (invOrbArr && (uintptr_t)invOrbArr > 0x100000000) {
+                uint32_t nOrbSlots = *(uint32_t *)((uintptr_t)invOrbArr + 0x18);
+                uint32_t maxOrbU = getUnlockedInvSlotLimit(loginClient, nOrbSlots);
+                int candidateOrbSlot = -1;
+                int candidateSkillId = -1;
+                NSString *candidateOrbName = nil;
+
+                for (uint32_t os = 12; os < maxOrbU && os < 128; os++) {
+                    if (s_orbSlotUseFails[os] >= 2) continue;
+                    void *orbObj = ((void **)((uintptr_t)invOrbArr + 0x20))[os];
+                    if (!orbObj || (uintptr_t)orbObj < 0x100000000) continue;
+                    int16_t ot = getItemTypeFromByteObj(orbObj);
+                    if (ot < 0 || (ot / 512) != 12) continue;
+                    int oSub = ot % 512;
+                    NSString *oName = getItemNameByType(ot);
+                    int skId = -1, reqLvl = 0, reqEne = 0;
+                    bool reqC2 = false;
+                    if (!resolveHeroClassOrbInfo(12, oSub, oName, cfg, curOrbEne, &skId, &reqLvl, &reqEne, &reqC2)) continue;
+                    if (!isUnlearnedOrbWantedByHero(self, loginClient, 12, oSub, oName, cfg, (int)os, NULL)) continue;
+                    if (reqC2 && !curEvolved) continue;
+                    if (reqLvl > 0 && cfg.heroLevel > 0 && cfg.heroLevel < reqLvl) continue;
+                    if (reqEne > 0 && curOrbEne > 0 && curOrbEne < reqEne) continue;
+                    if (!canHeroCurrentlyEquipByteObj(loginClient, cfg, orbObj, NULL, NULL)) continue;
+                    candidateOrbSlot = (int)os;
+                    candidateSkillId = skId;
+                    candidateOrbName = oName ?: [NSString stringWithFormat:@"Orb (12:%d)", oSub];
+                    break;
+                }
+
+                if (candidateOrbSlot >= 12) {
+                    ROLHumanPersona orbPersona = getHumanPersona(cfg);
+                    if (s_pendingOrbSlot != candidateOrbSlot) {
+                        s_pendingOrbSlot = candidateOrbSlot;
+                        // Chờ 1.8 - 4.4s tự nhiên như người chơi mở túi đồ đọc thông tin viên Ngọc trước khi bấm học
+                        s_orbReadyToUseAt = now + rolHumanAsymRand(1.8, 4.4, orbPersona.seed ^ 0x0B12u) * orbPersona.tempoScale;
+                    } else if (now >= s_orbReadyToUseAt && (now - s_lastOrbUseSentAt >= 3.8)) {
+                        s_lastOrbUseSentAt = now;
+                        s_orbSlotUseFails[candidateOrbSlot]++;
+                        s_quiverEquipPauseUntil = MAX(s_quiverEquipPauseUntil, now + rolHumanRand(0.75, 1.25));
+                        emitCorrelatedHumanInput(2, 0.0f, 0.0f);
+                        ROL_Log(@"[ROLAuto OrbLearn] ✨ Nhân vật '%@' Lv%ld phát hiện '%@' chưa học tại ô %d -> Tự động học Skill %d!",
+                                cfg.characterName ?: @"Hero", (long)cfg.heroLevel, candidateOrbName, candidateOrbSlot, candidateSkillId);
+                        MuLoginClient_SendItemUse(loginClient, candidateOrbSlot, 0xFF, 0);
                         invalidateOwnedSkillScan();
                         s_lastSelectedCombatSkillId = -1;
                         ensureBootstrapAttackSkillSelected(self, cfg);
-                        recordRolFarmEvent(@"✨ Tự động học Ngọc Penetration (Skill 52)!");
+                        recordRolFarmEvent([NSString stringWithFormat:@"✨ Tự học %@ (Skill %d)", candidateOrbName, candidateSkillId]);
+                        s_pendingOrbSlot = -1;
                     }
+                } else {
+                    s_pendingOrbSlot = -1;
                 }
-            } else {
-                s_orbPenFirstSeenAt = 0;
             }
         }
     }
@@ -33061,14 +33835,14 @@ static void hook_GameBootstrap_Update(void *self) {
     }
 
     // ==============================================================================
-    // CHỦ ĐỘNG VỀ LORENCIA DẠO SHOP NGƯỜI CHƠI (PSHOP) CHO TIÊN NỮ CẤP >= 140:
-    // Tìm mua Ngọc Penetration (12,17) & Bluewing Crossbow + Skill (4,13+Skill) giá < 10,000,000 Zen khi túi đủ Zen!
+    // CHỦ ĐỘNG VỀ LORENCIA DẠO SHOP NGƯỜI CHƠI (PSHOP) CHO TIÊN NỮ CẤP >= 80 KHI ĐỦ ZEN:
+    // Tìm mua Nỏ +Skill mạnh hơn Tiger Bow (Light 11, Serpent 12, Bluewing 13, Aquagold 14, Saint 16...) & Ngọc Penetration (12,17) giá < 10M Zen!
     // ==============================================================================
     static NSTimeInterval s_nextLorenciaPShopVisitAt = 0;
     static NSTimeInterval s_lastLorenciaPShopVisitEndedAt = 0;
     static int s_lastLorenciaPShopGoldSnapshot = 0;
     if (!isDead && cfg.isBotRunning && g_botState == ROLBotStateFarming &&
-        isHeroElfClass(cfg) && cfg.heroLevel >= 140 && cfg.heroLevel < 240 &&
+        isHeroElfClass(cfg) && cfg.heroLevel >= 80 && cfg.heroLevel < 240 &&
         !isSuperVipAccount(cfg) && !isStationaryHighLevelFarmer(cfg) && cfg.elfFollowTargetName.length == 0 &&
         MuLoginClient_TryGetPShopTitle && MuLoginClient_SendPShopItemList && MuLoginClient_SendPShopBuy &&
         now >= s_quiverEquipPauseUntil && (s_lastWarpTime <= 0 || now - s_lastWarpTime >= 15.0) &&
@@ -33080,45 +33854,48 @@ static void hook_GameBootstrap_Update(void *self) {
             getElfLv140AcquisitionNeeds(self, loginClient, cfg, &needOrbP, &needBluewingP, NULL);
             if (needOrbP || needBluewingP) {
                 int curGoldP = (loginClient && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(loginClient) : 0;
-                // Tự động bật nhặt Zen cho Elf >= 140 khi còn thiếu Ngọc Penetration / Bluewing+Skill và túi < 10M Zen
                 if (curGoldP < 10000000 && !cfg.lootZen && !cfg.highLevelGrassAuto) {
                     cfg.lootZen = YES;
                     [cfg save];
-                    ROL_Log(@"[ROLAuto PShop] 💰 Elf Lv%ld cần tích Zen mua Penetration/Bluewing+Skill (hiện có %d Zen) -> Tự bật nhặt Zen!",
+                    ROL_Log(@"[ROLAuto PShop] 💰 Elf Lv%ld cần tích Zen mua Nỏ mạnh hơn Tiger Bow / Penetration (hiện có %d Zen) -> Tự bật nhặt Zen!",
                             (long)cfg.heroLevel, curGoldP);
                 }
-                if (curGoldP >= 1000000) {
+                if (curGoldP >= 800000) {
+                    ROLHumanPersona pshopPersona = getHumanPersona(cfg);
                     if (s_nextLorenciaPShopVisitAt <= 0) {
-                        s_nextLorenciaPShopVisitAt = now + rolHumanRand(20.0, 55.0);
+                        s_nextLorenciaPShopVisitAt = now + rolHumanAsymRand(18.0, 52.0, pshopPersona.seed ^ 0x7711u);
                     }
                     bool goldJumpedEnough = (s_lastLorenciaPShopGoldSnapshot > 0 &&
-                                             curGoldP >= s_lastLorenciaPShopGoldSnapshot + 3000000 &&
-                                             (now - s_lastLorenciaPShopVisitEndedAt >= 600.0));
+                                             curGoldP >= s_lastLorenciaPShopGoldSnapshot + 2500000 &&
+                                             (now - s_lastLorenciaPShopVisitEndedAt >= 480.0));
                     if (now >= s_nextLorenciaPShopVisitAt || goldJumpedEnough) {
                         static NSTimeInterval s_lastPShopBagCleanTripAt = 0;
-                        bool hasBagRoomForBluewing = (!needBluewingP) || (loginClient && findEmpty2x3BagSlot(loginClient, 0) >= 12);
-                        if (!hasBagRoomForBluewing && !needOrbP) {
+                        bool hasBagRoomForXbow = (!needBluewingP) || (loginClient && findFirstEmpty2x4BagSlot(loginClient, 0) >= 12);
+                        if (!hasBagRoomForXbow && !needOrbP) {
                             int curArrowsP = getRemainingArrowCount(self);
-                            if (curArrowsP > 22 && (now - s_lastPShopBagCleanTripAt >= 300.0)) {
+                            if (curArrowsP > 20 && (now - s_lastPShopBagCleanTripAt >= 300.0)) {
                                 s_lastPShopBagCleanTripAt = now;
                                 s_nextLorenciaPShopVisitAt = now + rolHumanRand(120.0, 220.0);
-                                ROL_Log(@"[ROLAuto PShop] 🧹 Túi đang có %d bó tên chiếm chỗ 2x3 -> Về Lala tỉa bớt tên trước khi dạo chợ Lorencia!", curArrowsP);
-                                beginGoingToSupplyNpc(self, cfg, now, @"🧹 Dọn ô 2x3 trước khi dạo chợ Lorencia...");
+                                ROL_Log(@"[ROLAuto PShop] 🧹 Túi đang có %d bó tên chiếm chỗ 2x4 -> Về Lala tỉa bớt tên trước khi dạo chợ Lorencia mua Nỏ!", curArrowsP);
+                                beginGoingToSupplyNpc(self, cfg, now, @"🧹 Dọn ô 2x4 trước khi dạo chợ Lorencia mua Nỏ...");
                                 goto run_main_fsm;
                             } else {
-                                // Túi đang chứa Ngọc/vật phẩm quý không bán được -> Hoãn dạo chợ 25 phút để tiếp tục farm bình thường, KHÔNG lặp về Noria!
-                                s_nextLorenciaPShopVisitAt = now + rolHumanRand(1380.0, 1800.0);
+                                s_nextLorenciaPShopVisitAt = now + rolHumanRand(1200.0, 1680.0);
                             }
                         } else {
-                            s_nextLorenciaPShopVisitAt = now + rolHumanRand(1380.0, 1980.0); // 23-33 phút mới dạo lại nếu chợ chưa ai bán
+                            bool alreadyHasSomeXbow = false;
+                            getElfBestOwnedWeaponInfo(loginClient, &alreadyHasSomeXbow, NULL, NULL);
+                            double nextGapLo = alreadyHasSomeXbow ? 1380.0 : 960.0;
+                            double nextGapHi = alreadyHasSomeXbow ? 1980.0 : 1440.0;
+                            s_nextLorenciaPShopVisitAt = now + rolHumanAsymRand(nextGapLo, nextGapHi, pshopPersona.seed ^ 0x3399u);
                             ensureHelperStopped(self);
                             g_corridorStepIdx = -1;
                             g_botState = ROLBotStateBrowsingLorenciaPShops;
-                            g_statusText = @"🛍️ Về chợ Lorencia xem Shop tìm Penetration / Bluewing+Skill...";
+                            g_statusText = @"🛍️ Về chợ Lorencia tìm mua Nỏ mạnh hơn Tiger Bow / Penetration...";
                             ROL_Log(@"[ROLAuto PShop] 🛍️ Elf '%@' (Lv%ld, Zen=%d) về Lorencia dạo Personal Shop tìm %@%@ (< 10M Zen)!",
                                     cfg.characterName ?: @"Elf", (long)cfg.heroLevel, curGoldP,
                                     needOrbP ? @"[Orb Penetration] " : @"",
-                                    needBluewingP ? @"[Bluewing Crossbow+Skill]" : @"");
+                                    needBluewingP ? @"[Nỏ +Skill > Tiger Bow]" : @"");
                             goto run_main_fsm;
                         }
                     }
@@ -35760,7 +36537,7 @@ run_main_fsm:
                     // Mua Tên/Nỏ thường (+0) chỉ ~70 Zen/bó (5 bó chỉ ~350 Zen) để dồn toàn bộ Zen mua Silk +2 & Cung mới!
                     // Chỉ mua Tên/Nỏ +3 khi đã đủ 5/5 giáp (hoặc Lv >= 35) và có dư >= 35,000 Zen.
                     bool savingZenForGear = (cfg.heroLevel > 0 && cfg.heroLevel < 35 && (ammoArmorPcs < 5 || curGold < 35000));
-                    int plainZenMin = (ammoType == 1 && cfg.heroLevel >= 100) ? 5000 : 15000;
+                    int plainZenMin = (ammoType == 1 && cfg.heroLevel >= 55) ? 5000 : 15000;
                     bool usePlain = (curGold < plainZenMin || lowLevelAmmo || savingZenForGear || (ammoType == 0 ? s_resolvedArrowSlot < 0 : s_resolvedBoltSlot < 0));
                     int arrowSlot = -1;
                     if (ammoType == 0) {
@@ -36285,8 +37062,10 @@ run_main_fsm:
                                 }
                             }
                         } else {
-                            int normSub = (eqCat == 4 && eqSub >= 8) ? (eqSub - 8) : eqSub;
-                            int sc = calculateItemQualityScore(eqCat, normSub, eqLvl, 0, 0, eqExc, eqLuck, eqOpt3, eqAnc);
+                            bool eqSkElf = ((raw[1] & 0x80) != 0);
+                            int sc = (eqCat == 4)
+                                ? calculateElfWeaponQualityScore(eqCat, eqSub, eqLvl, eqExc, eqLuck, eqOpt3, eqAnc, eqSkElf)
+                                : calculateClassItemQualityScore(eqCat, eqSub, eqLvl, 0, 0, eqExc, eqLuck, eqOpt3, eqAnc, @"Fairy Elf");
                             if (eqCat >= 7 && eqCat <= 11 && eqSub == 11 && eqLvl >= 2) sc += 60;
                             int grp = -1;
                             if (eqCat == 4) grp = 0;
@@ -36298,8 +37077,8 @@ run_main_fsm:
                             if (grp >= 0) {
                                 if (sc > curScores[grp]) curScores[grp] = sc;
                                 if (eqExc != 0 || eqAnc) curLockedRare[grp] = true;
-                                if (eqCat == 4 && (((eqSub <= 6 && eqSub >= 4) || eqSub >= 11) || eqExc != 0 || eqAnc)) {
-                                    curLockedRare[0] = true;
+                                if (eqCat == 4 && (eqSub >= 13 || eqExc != 0 || eqAnc)) {
+                                    curLockedRare[0] = true; // Chỉ khóa cứng khi đã cầm Bluewing+ hoặc vũ khí Exc/Thần (nếu Shop có Nỏ +Skill mạnh hơn Tiger Bow thì vẫn mua!)
                                 }
                                 if (eqCat >= 7 && eqCat <= 11 && (eqSub > 11 || (eqSub == 11 && eqLvl >= 2))) {
                                     curLockedRare[grp] = true;
@@ -36417,10 +37196,10 @@ run_main_fsm:
                             }
                         }
                     } else {
-                        // ELF Noria mode (giữ nguyên chuẩn cũ)
+                        // ELF Noria mode: mua Cung tới Tiger Bow VÀ mua luôn Nỏ +Skill mạnh hơn Tiger Bow (sub >= 11) nếu Shop có bán!
                         if (cat != 4 && (cat < 7 || cat > 11)) continue;
                         if (cat >= 7 && cat <= 11) sawAnyArmorInShop = true;
-                        if (cat == 4 && (sub < 0 || sub > 4)) continue;
+                        if (cat == 4 && !((sub >= 0 && sub <= 6) || isCrossbowSub(sub))) continue;
                         if (cat >= 7 && cat <= 11 && sub > 11) continue;
                         if (!isItemMatchingHeroClass(cat, sub, @"Elf", dispName)) continue;
 
@@ -36430,8 +37209,16 @@ run_main_fsm:
                         if (reqLvl > 0 && cfg.heroLevel > 0 && reqLvl > cfg.heroLevel) continue;
 
                         if (cat >= 7 && cat <= 11 && sub == 11 && lvl > 2) continue;
-                        int normSub = (cat == 4 && sub >= 8) ? (sub - 8) : sub;
-                        int sc = calculateItemQualityScore(cat, normSub, lvl, 0, 0, 0, luck, opt3, false);
+                        bool shopHasSkElf = (MuItem_GetHasSkillOption ? MuItem_GetHasSkillOption(muItem) : ((lvlByte & 0x80) != 0));
+                        bool hasPenShop = (GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(self, 52) >= 0);
+                        bool curEqHasSk = false;
+                        getElfBestOwnedWeaponInfo(login, NULL, NULL, &curEqHasSk);
+                        // Nếu đang cầm Cung có +Skill (Triple Shot 24) và chưa học Penetration (52): không bao giờ đổi sang vũ khí không có +Skill!
+                        if (cat == 4 && curEqHasSk && !shopHasSkElf && !hasPenShop) continue;
+
+                        int sc = (cat == 4)
+                            ? calculateElfWeaponQualityScore(cat, sub, lvl, 0, luck, opt3, false, shopHasSkElf)
+                            : calculateClassItemQualityScore(cat, sub, lvl, 0, 0, 0, luck, opt3, false, @"Fairy Elf");
                         if (cat >= 7 && cat <= 11 && sub == 11 && lvl >= 2) sc += 60;
 
                         int grp = -1;
@@ -37121,16 +37908,7 @@ run_main_fsm:
                     void *obj = ((void **)((uintptr_t)invSlots + 0x20))[s];
                     if (!obj || (uintptr_t)obj < 0x100000000) continue;
                     int16_t t = getItemTypeFromByteObj(obj);
-                    if (isHeroElfClass(cfg)) {
-                        int stCat = (t >= 0) ? (t / 512) : -1;
-                        int stSub = (t >= 0) ? (t % 512) : -1;
-                        uint8_t *stRaw = (uint8_t *)((uintptr_t)obj + 0x20);
-                        bool stSk = ((stRaw[1] & 0x80) != 0);
-                        bool eqXbowSk = false;
-                        getElfPendingCrossbowStatTargets(login, cfg, NULL, NULL, &eqXbowSk, NULL);
-                        if (stCat == 4 && isCrossbowSub(stSub) && stSub >= 13 && stSk && !eqXbowSk) continue; // Giữ Bluewing+Skill trong túi chờ đủ STR đeo!
-                        if (stCat == 12 && stSub == 17 && !(GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(self, 52) >= 0)) continue; // Giữ Orb Penetration trong túi để tự học!
-                    }
+                    if (isBagItemPendingHeroUpgradeOrOrb(self, login, cfg, t, obj, (int)s)) continue; // Giữ lại trang bị nâng cấp chờ mặc & Orb chưa học trong túi!
                     if (!isItemStashableToVault(t, obj, (int)cfg.heroLevel, s_vaultIncludeJewelsOnTrip)) continue;
                     int w = 1, h = 1;
                     getBagItemGridSize(t, obj, &w, &h);
@@ -37160,7 +37938,7 @@ run_main_fsm:
                 // Tiện cất luôn Zen dư (> 5M, hoặc > 12M nếu Elf đang tích Zen mua Penetration/Bluewing+Skill) nếu bật autoStashZen
                 int curGold = MuLoginClient_get_Gold ? MuLoginClient_get_Gold(login) : 0;
                 bool elfKeepForPShopV = false;
-                if (isHeroElfClass(cfg) && cfg.heroLevel >= 130) {
+                if (isHeroElfClass(cfg) && cfg.heroLevel >= 80) {
                     bool nO = false, nX = false;
                     getElfLv140AcquisitionNeeds(self, login, cfg, &nO, &nX, NULL);
                     elfKeepForPShopV = (nO || nX);
@@ -37391,10 +38169,12 @@ run_main_fsm:
                     break;
                 }
 
-                TileCoord wp = kLorenciaMarketLoop[s_pshopLoopIdx % 9];
+                TileCoord wp = kLorenciaMarketLoop[(s_pshopLoopIdx % 9 + 9) % 9];
                 float dWp = hypotf((float)(cfg.currentCoord.x - wp.x), (float)(cfg.currentCoord.y - wp.y));
                 if (dWp <= 2.8f) {
-                    s_pshopLoopIdx = (s_pshopLoopIdx + 1) % 9;
+                    ROLHumanPersona mktPersona = getHumanPersona(cfg);
+                    int loopStep = ((mktPersona.seed & 1u) != 0) ? 1 : 8; // Chiều đi vòng chợ khác nhau tự nhiên theo từng nhân vật
+                    s_pshopLoopIdx = (s_pshopLoopIdx + loopStep) % 9;
                     s_pshopVisitedWaypoints++;
                     if (s_pshopVisitedWaypoints >= 9) {
                         finishPShopVisitAndReturn(@"đã dạo hết vòng chợ Lorencia");
@@ -37445,8 +38225,9 @@ run_main_fsm:
                 int sellerIdx = MuLoginClient_get_PShopSellerIndex ? MuLoginClient_get_PShopSellerIndex(login) : -1;
                 int curVer = MuLoginClient_get_PShopVersion ? MuLoginClient_get_PShopVersion(login) : -1;
                 if (buyOpen && sellerIdx == s_pshopTargetSellerKey && (curVer != s_pshopPrevVer || (now - s_pshopStageTimer >= 0.85))) {
+                    ROLHumanPersona browsePersona = getHumanPersona(cfg);
                     s_pshopSubStage = 3;
-                    s_pshopStageTimer = now + rolHumanRand(0.45, 0.88); // Nhịp nhìn danh sách hàng tự nhiên như người thật
+                    s_pshopStageTimer = now + rolHumanAsymRand(0.52, 1.24, browsePersona.seed ^ (uint32_t)s_pshopTargetSellerKey) * browsePersona.tempoScale;
                     break;
                 }
                 if (s_pshopListReqCount == 1 && (now - s_pshopStageTimer >= 1.9)) {
@@ -37467,6 +38248,21 @@ run_main_fsm:
                 NSString *boughtItemDesc = nil;
                 int boughtPrice = 0;
 
+                bool hasPenNow = (GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(self, 52) >= 0);
+                int curHeroStrP = (g_offset_login_str > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_str) : 0;
+                int bestOwnedWpnScore = getElfBestOwnedWeaponInfo(login, NULL, NULL, NULL);
+                int tigerBowBaseline = calculateElfWeaponQualityScore(4, 4, 3, 0, false, 0, false, true);
+                int minTargetXbowScore = MAX(bestOwnedWpnScore, tigerBowBaseline);
+
+                int bestOrbLin = -1, bestOrbPrice = 0;
+                NSString *bestOrbDesc = nil;
+                int bestXbowLin = -1, bestXbowPrice = 0, bestXbowScore = minTargetXbowScore;
+                NSString *bestXbowDesc = nil;
+
+                bool has2x4Room = (findFirstEmpty2x4BagSlot(login, 0) >= 12);
+                bool has2x3Room = (has2x4Room || findEmpty2x3BagSlot(login, 0) >= 12);
+                bool has1x1Room = (findFirstEmptyBagSlotForQuiver(login) >= 12);
+
                 if (theirsArr && (uintptr_t)theirsArr > 0x100000000) {
                     uint32_t arrLen = *(uint32_t *)((uintptr_t)theirsArr + 0x18);
                     for (uint32_t lin = 0; lin < MIN(arrLen, 32u); lin++) {
@@ -37478,33 +38274,59 @@ run_main_fsm:
                         int sub = t % 512;
                         uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
                         int lvl = (raw[1] >> 3) & 0x0F;
+                        bool luck = ((raw[1] & 0x04) != 0);
+                        int opt3 = (raw[1] & 0x03);
+                        uint8_t exc = raw[3] & 0x3F;
+                        bool anc = ((raw[4] & 0x0F) != 0);
                         bool hasSk = ((raw[1] & 0x80) != 0);
                         int price = MuLoginClient_PShopTheirPriceOf ? MuLoginClient_PShopTheirPriceOf(login, (int)lin) : 0;
 
-                        // Điều kiện bắt buộc: 0 < giá < 10,000,000 Zen VÀ Zen trong túi >= giá + 30,000 Zen dự phòng biến map/mua tên!
-                        if (price <= 0 || price >= 10000000 || curGold < price + 30000) continue;
+                        // Điều kiện bắt buộc: 0 < giá < 10,000,000 Zen VÀ Zen trong túi >= giá + 50,000 Zen dự phòng biến map & mua Bolt +3!
+                        if (price <= 0 || price >= 10000000 || curGold < price + 50000) continue;
 
-                        if (needOrbNow && cat == 12 && sub == 17) {
-                            if (findFirstEmptyBagSlotForQuiver(login) >= 12) {
-                                boughtSlotLin = (int)lin;
-                                boughtPrice = price;
-                                boughtItemDesc = @"Ngọc Penetration (12:17)";
-                                break;
+                        if (needOrbNow && cat == 12 && has1x1Room &&
+                            isUnlearnedOrbWantedByHero(self, login, 12, sub, nil, cfg, -1, NULL)) {
+                            if (bestOrbLin < 0 || price < bestOrbPrice) {
+                                bestOrbLin = (int)lin;
+                                bestOrbPrice = price;
+                                NSString *oNm = getItemNameByType(t);
+                                bestOrbDesc = oNm ?: [NSString stringWithFormat:@"Orb Kỹ Năng (12:%d)", sub];
                             }
-                        } else if (needBluewingNow && cat == 4 && sub == 13 && hasSk) {
-                            if (findEmpty2x3BagSlot(login, 0) >= 12) {
-                                boughtSlotLin = (int)lin;
-                                boughtPrice = price;
-                                boughtItemDesc = [NSString stringWithFormat:@"Bluewing Crossbow +%d +Skill", lvl];
-                                break;
+                        } else if (needBluewingNow && cat == 4 && isCrossbowSub(sub) && sub >= 11 && !isQuiverItem(t, byteObj) &&
+                                   (hasSk || hasPenNow)) {
+                            bool fitsThisXbow = (sub >= 14) ? has2x4Room : has2x3Room;
+                            if (!fitsThisXbow) continue;
+                            int rS = 0, rA = 0, rE = 0, rL = 0;
+                            getByteObjItemRequirements(byteObj, &rS, &rA, &rE, &rL, NULL);
+                            if (rL > 0 && cfg.heroLevel > 0 && rL > cfg.heroLevel + 12) continue;
+                            if (rS > 0 && curHeroStrP > 0 && rS > curHeroStrP + 95) continue;
+
+                            int candSc = calculateElfWeaponQualityScore(4, sub, lvl, exc, luck, opt3, anc, hasSk);
+                            if (candSc > bestXbowScore || (candSc == bestXbowScore && bestXbowLin >= 0 && price < bestXbowPrice)) {
+                                bestXbowScore = candSc;
+                                bestXbowLin = (int)lin;
+                                bestXbowPrice = price;
+                                NSString *xNm = getItemNameByType(t) ?: [NSString stringWithFormat:@"Crossbow(4:%d)", sub];
+                                bestXbowDesc = [NSString stringWithFormat:@"%@ +%d%@%@", xNm, lvl, hasSk ? @" +Skill" : @"", exc ? @" (Exc)" : @""];
                             }
                         }
                     }
                 }
 
+                if (bestOrbLin >= 0) {
+                    boughtSlotLin = bestOrbLin;
+                    boughtPrice = bestOrbPrice;
+                    boughtItemDesc = bestOrbDesc;
+                } else if (bestXbowLin >= 0) {
+                    boughtSlotLin = bestXbowLin;
+                    boughtPrice = bestXbowPrice;
+                    boughtItemDesc = bestXbowDesc;
+                }
+
                 if (boughtSlotLin >= 0) {
                     ROL_Log(@"[ROLAuto PShop] 💎 CHỐT ĐƠN TẠI SẠP '%@': Mua %@ (ô %d) với giá %d Zen (túi có %d Zen)!",
                             s_pshopTargetSellerName ?: @"Player", boughtItemDesc, boughtSlotLin, boughtPrice, curGold);
+                    emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                     @try { MuLoginClient_SendPShopBuy(login, boughtSlotLin); } @catch (id ex) {}
                     recordRolFarmEvent([NSString stringWithFormat:@"🛍️ Mua PShop: %@ (%d Zen)", boughtItemDesc, boughtPrice]);
                     // Đợi 1.35s để Server cập nhật túi đồ & xem sạp này còn món thứ 2 cần mua không!
