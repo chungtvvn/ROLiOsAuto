@@ -6970,6 +6970,24 @@ static void (*orig_MuLoginClient_OnTradeResult)(void *client, uint64_t a1, void 
 static NSDictionary *getInventoryLootSummary(void *self);
 static bool s_cachedInParty = false;
 
+// Kiểm tra Nhẫn / Dây chuyền có dòng tự động hồi phục +3% (max opt tự nhiên trở lên: opt3 >= 3)
+static inline bool isMaxOptRingOrPendant(int cat, int sub, const uint8_t *raw) {
+    if (cat != 13 || !raw) return false;
+    if (sub == 10 || sub == 20) return false; // Không tính Ring nhiệm vụ / Wizard's Ring khóa giao dịch
+    bool isPendant = (sub == 12 || sub == 13 || (sub >= 25 && sub <= 28) || sub == 39);
+    bool isRing = (sub == 8 || sub == 9 || (sub >= 21 && sub <= 24) || sub == 38);
+    if (!isPendant && !isRing) return false;
+    int opt3 = (int)(raw[1] & 0x03) + (((raw[3] & 0x40) != 0) ? 4 : 0);
+    return (opt3 >= 3);
+}
+
+// Mức Zen giữ lại trên nhân vật gửi (~2,000,000 Zen, làm tròn tự nhiên theo từng nhân vật) để mua Arrow / Bolt & Warp
+static inline int getFarmerTradeReserveZen(ROLSettings *cfg) {
+    ROLHumanPersona p = getHumanPersona(cfg);
+    static const int kReserveBuckets[4] = { 1950000, 2000000, 2000000, 2050000 };
+    return kReserveBuckets[p.seed & 3u];
+}
+
 // Auto Trade State Management
 static bool g_autoTradeActive = false;
 static int g_autoTradeRole = 0; // 0 = None, 1 = Donor (Chuyển Zen/Đồ), 2 = Receiver (Nhận Zen/Đồ)
@@ -7218,8 +7236,8 @@ static void hook_MuLoginClient_OnTradeResult(void *client, uint64_t a1, void *a2
         long long deltaGold = (s_tradeReceiverBeforeGold >= 0 && afterGold > s_tradeReceiverBeforeGold) ? (afterGold - s_tradeReceiverBeforeGold) : 0;
         NSDictionary *afterInv = getInventoryLootSummary(g_bootstrapInstance);
         NSMutableArray<NSString *> *recItems = [NSMutableArray array];
-        NSArray *keys = @[@"bless", @"soul", @"chaos", @"life", @"creation", @"harmony", @"guardian", @"feather", @"crest", @"excellent_items", @"ancient_items"];
-        NSArray *labels = @[@"Jewel of Bless", @"Jewel of Soul", @"Jewel of Chaos", @"Jewel of Life", @"Jewel of Creation", @"Jewel of Harmony", @"Jewel of Guardian", @"Loch's Feather", @"Crest of Monarch", @"Đồ Hoàn Hảo (Exc)", @"Đồ Thần (Ancient)"];
+        NSArray *keys = @[@"bless", @"soul", @"chaos", @"life", @"creation", @"harmony", @"guardian", @"feather", @"crest", @"excellent_items", @"ancient_items", @"max_opt_accessories"];
+        NSArray *labels = @[@"Jewel of Bless", @"Jewel of Soul", @"Jewel of Chaos", @"Jewel of Life", @"Jewel of Creation", @"Jewel of Harmony", @"Jewel of Guardian", @"Loch's Feather", @"Crest of Monarch", @"Đồ Hoàn Hảo (Exc)", @"Đồ Thần (Ancient)", @"Ring/Pendant +3% Opt"];
         for (NSUInteger k = 0; k < keys.count; k++) {
             int diff = [afterInv[keys[k]] intValue] - [s_tradeReceiverBeforeInv[keys[k]] intValue];
             for (int c = 0; c < diff && recItems.count < 32; c++) {
@@ -7235,7 +7253,12 @@ static void hook_MuLoginClient_OnTradeResult(void *client, uint64_t a1, void *a2
     }
     if (g_autoTradeRole == 2) {
         g_tradeCompletedAsReceiver++;
-        g_tradeLastCompletedAsReceiverAt = [NSDate timeIntervalSinceReferenceDate];
+        NSTimeInterval nowRecvDone = [NSDate timeIntervalSinceReferenceDate];
+        g_tradeLastCompletedAsReceiverAt = nowRecvDone;
+        // Giữ nhân vật nhận đứng đợi tiếp ~1 phút (62s) sau mỗi lượt nhận phòng trường hợp người gửi còn nhiều đợt đồ/ngọc/zen!
+        if (g_manualBankStandbyUntil < nowRecvDone + 62.0) {
+            g_manualBankStandbyUntil = nowRecvDone + 62.0;
+        }
     } else if (g_autoTradeRole == 1 && g_botState != ROLBotStateDoingPostQuestTrade && g_bootstrapInstance) {
         ROLSettings *tCfg = [ROLSettings shared];
         if (tCfg && tCfg.isBotRunning && g_botState == ROLBotStateFarming && tCfg.combatMode == 0 && tCfg.enableMuHelper) {
@@ -9328,6 +9351,7 @@ static NSTimeInterval s_quiverEquipPauseUntil = 0;
 static void checkAndAutoEquipQuiver(void *self, void *login, ROLSettings *cfg, NSTimeInterval now) {
     if (!login || !MuLoginClient_SendItemMove) return;
     if (g_offset_invSlots == 0) return;
+    if (now < s_quiverEquipPauseUntil) return; // Tạm khóa lắp tên trong lúc ELF đang tháo cả Vũ Khí & Tên để đổi Cung <-> Nỏ!
 
     static NSTimeInterval s_lastQuiverCheck = 0;
     if (now - s_lastQuiverCheck < 1.6) return;
@@ -9377,6 +9401,14 @@ static void checkAndAutoEquipQuiver(void *self, void *login, ROLSettings *cfg, N
         if (isCrossbowSub(bsub)) {
             wantedSub = 7; // Bolt (sub 7/16) cho Nỏ
             targetAmmoSlot = 1; // Slot 1
+        }
+        // Tự động đồng bộ cấu hình mua Arrow (0) hoặc Bolt (1) khớp 100% với Cung/Nỏ đang cầm trên tay!
+        if (cfg && cfg.heroLevel > 0 && cfg.heroLevel < 220) {
+            int expectedArrowCfg = (wantedSub == 7) ? 1 : 0;
+            if (cfg.arrowType != expectedArrowCfg) {
+                cfg.arrowType = expectedArrowCfg;
+                [cfg save];
+            }
         }
     } else if (self) {
         int ammoType = detectHeroAmmoType(self, 0);
@@ -9886,7 +9918,7 @@ static void getElfPendingCrossbowStatTargets(void *login, ROLSettings *cfg, int 
 
 static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, NSTimeInterval now) {
     if (!login || !cfg || !cfg.autoUpgradeGear || !MuLoginClient_SendItemMove) return;
-    if (g_botState == ROLBotStateBuyingGear || g_botState == ROLBotStateBuyingSupplies) return;
+    if (g_botState == ROLBotStateBuyingGear || g_botState == ROLBotStateBuyingSupplies || g_botState == ROLBotStateDoingPostQuestTrade) return;
     if (g_offset_invSlots == 0) return;
     
     static NSTimeInterval s_lastUpgradeCheck = 0;
@@ -10003,43 +10035,47 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
         // Cung chuẩn ở Slot 1 (tay trái), Tên chuẩn ở Slot 0 (tay phải)
         // Nỏ chuẩn ở Slot 0 (tay phải), Đạn nỏ chuẩn ở Slot 1 (tay trái)
         
-        // Trường hợp 1: Nỏ đang cầm ở Slot 1 (Nỏ phải sang Slot 0 - tay phải)
+        // Trường hợp 1: Nỏ đang cầm ở Slot 1 (Nỏ phải sang Slot 0 - tay phải) -> Tháo sạch cả Nỏ lẫn Tên/Bolt ở 2 tay ra trước
         if (isBow1 && isCrossbowSub(t1 % 512)) {
-            if (slot0Obj && (uintptr_t)slot0Obj > 0x100000000 && getItemTypeFromByteObj(slot0Obj) >= 0 && !isQuiverItem(getItemTypeFromByteObj(slot0Obj), slot0Obj)) {
-                int emptyQuiverBag = findFirstEmptyBagSlotForQuiver(login);
-                if (emptyQuiverBag >= 12) {
-                    ROL_Log(@"[ROLAuto Upgrade] 🏹 Tháo vật phẩm ở Slot 0 -> balo slot %d để dọn chỗ cho Nỏ!", emptyQuiverBag);
-                    s_quiverEquipPauseUntil = now + 1.2;
-                    MuLoginClient_SendItemMove(login, 0, emptyQuiverBag);
-                    return;
-                }
-            }
-            int emptyBowBag = findFirstEmptyBagSlotForGear(login, 0);
+            int emptyBowBag = findFirstEmpty2x4BagSlot(login, 0);
+            if (emptyBowBag < 12) emptyBowBag = findFirstEmptyBagSlotForGear(login, 0);
             if (emptyBowBag >= 12) {
-                ROL_Log(@"[ROLAuto Upgrade] 🏹 Nỏ đang ở Slot 1 -> Tháo Nỏ về Balo slot %d để chuyển sang Slot 0 (tay phải)!", emptyBowBag);
-                s_quiverEquipPauseUntil = now + 1.2;
+                ROL_Log(@"[ROLAuto Upgrade] 🏹 Nỏ đang ở Slot 1 -> Tháo Nỏ về Balo slot %d trước khi đổi tay!", emptyBowBag);
+                s_quiverEquipPauseUntil = now + 4.0;
                 MuLoginClient_SendItemMove(login, 1, emptyBowBag);
                 return;
             }
-        }
-        
-        // Trường hợp 2: Cung đang cầm ở Slot 0 (Cung phải sang Slot 1 - tay trái)
-        if (isBow0 && !isCrossbowSub(t0 % 512)) {
-            if (slot1Obj && (uintptr_t)slot1Obj > 0x100000000 && getItemTypeFromByteObj(slot1Obj) >= 0 && !isQuiverItem(getItemTypeFromByteObj(slot1Obj), slot1Obj)) {
-                int emptyQuiverBag = findFirstEmptyBagSlotForQuiver(login);
-                if (emptyQuiverBag >= 12) {
-                    ROL_Log(@"[ROLAuto Upgrade] 🏹 Tháo vật phẩm ở Slot 1 -> balo slot %d để dọn chỗ cho Cung!", emptyQuiverBag);
-                    s_quiverEquipPauseUntil = now + 1.2;
-                    MuLoginClient_SendItemMove(login, 1, emptyQuiverBag);
+            if (slot0Obj && (uintptr_t)slot0Obj > 0x100000000 && getItemTypeFromByteObj(slot0Obj) >= 0) {
+                int16_t ct0 = getItemTypeFromByteObj(slot0Obj);
+                int emptySlot0Bag = isQuiverItem(ct0, slot0Obj) ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmptyBagSlotForGear(login, 0);
+                if (emptySlot0Bag >= 12) {
+                    ROL_Log(@"[ROLAuto Upgrade] 🏹 Tháo vật phẩm/tên ở Slot 0 -> balo slot %d để dọn trống 2 tay!", emptySlot0Bag);
+                    s_quiverEquipPauseUntil = now + 4.0;
+                    MuLoginClient_SendItemMove(login, 0, emptySlot0Bag);
                     return;
                 }
             }
-            int emptyBowBag = findFirstEmptyBagSlotForGear(login, 0);
+        }
+        
+        // Trường hợp 2: Cung đang cầm ở Slot 0 (Cung phải sang Slot 1 - tay trái) -> Tháo sạch cả Cung lẫn Tên/Bolt ở 2 tay ra trước
+        if (isBow0 && !isCrossbowSub(t0 % 512)) {
+            int emptyBowBag = findFirstEmpty2x4BagSlot(login, 0);
+            if (emptyBowBag < 12) emptyBowBag = findFirstEmptyBagSlotForGear(login, 0);
             if (emptyBowBag >= 12) {
-                ROL_Log(@"[ROLAuto Upgrade] 🏹 Cung đang ở Slot 0 -> Tháo Cung về Balo slot %d để chuyển sang Slot 1 (tay trái)!", emptyBowBag);
-                s_quiverEquipPauseUntil = now + 1.2;
+                ROL_Log(@"[ROLAuto Upgrade] 🏹 Cung đang ở Slot 0 -> Tháo Cung về Balo slot %d trước khi đổi tay!", emptyBowBag);
+                s_quiverEquipPauseUntil = now + 4.0;
                 MuLoginClient_SendItemMove(login, 0, emptyBowBag);
                 return;
+            }
+            if (slot1Obj && (uintptr_t)slot1Obj > 0x100000000 && getItemTypeFromByteObj(slot1Obj) >= 0) {
+                int16_t ct1 = getItemTypeFromByteObj(slot1Obj);
+                int emptySlot1Bag = isQuiverItem(ct1, slot1Obj) ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmptyBagSlotForGear(login, 0);
+                if (emptySlot1Bag >= 12) {
+                    ROL_Log(@"[ROLAuto Upgrade] 🏹 Tháo vật phẩm/bolt ở Slot 1 -> balo slot %d để dọn trống 2 tay!", emptySlot1Bag);
+                    s_quiverEquipPauseUntil = now + 4.0;
+                    MuLoginClient_SendItemMove(login, 1, emptySlot1Bag);
+                    return;
+                }
             }
         }
 
@@ -10133,16 +10169,70 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
             }
         }
         
-        // Nếu chưa có Cung/Nỏ hoặc có Cung/Nỏ tốt hơn trong Balo đã đủ chỉ số -> Tháo sạch cả vũ khí cũ lẫn tên lệch loại ở 2 tay trước, rồi lắp vào targetWSlot!
+        // Nếu chưa có Cung/Nỏ hoặc có Cung/Nỏ tốt hơn trong Balo đã đủ chỉ số:
+        // QUY TẮC BẮT BUỘC KHI ĐỔI GIỮA NỎ <-> CUNG:
+        // Phải tạm khóa auto-quiver và THÁO CẢ VŨ KHÍ CŨ LẪN ARROW/BOLT Ở CẢ 2 TAY (Slot 0 & Slot 1 trống hoàn toàn) rồi mới đeo vũ khí mới được!
         if (bestBowBagSlot >= 12 && humanReadyToEquipFromSlot(bestBowBagSlot, !hasBowEquipped)) {
             void *bestBowObj = ((void **)((uintptr_t)invSlots + 0x20))[bestBowBagSlot];
             int16_t bFullType = bestBowObj ? getItemTypeFromByteObj(bestBowObj) : -1;
             int bSub = (bFullType >= 0 ? (bFullType % 512) : 0);
+            bool newIsCrossbow = isCrossbowSub(bSub);
             int targetWSlot = getElfWeaponEquipSlot(bSub);
             int otherHandSlot = (targetWSlot == 0) ? 1 : 0;
-            int newAmmoType = isCrossbowSub(bSub) ? 1 : 0;
+            int newAmmoType = newIsCrossbow ? 1 : 0;
+
+            bool curHasCrossbow = (isBow0 && isCrossbowSub(t0 % 512)) || (isBow1 && isCrossbowSub(t1 % 512));
+            bool curHasBow = (isBow0 && !isCrossbowSub(t0 % 512)) || (isBow1 && !isCrossbowSub(t1 % 512));
+            bool switchingWeaponFamily = (newIsCrossbow && curHasBow) || (!newIsCrossbow && curHasCrossbow) ||
+                                         (newIsCrossbow && isQuiver0) || (!newIsCrossbow && isQuiver1);
 
             static NSTimeInterval s_lastUpgradeCleanTripAt = 0;
+
+            // Khi đổi hệ Nỏ <-> Cung: Bước 1 tháo VŨ KHÍ CŨ trước, Bước 2 tháo ARROW/BOLT cũ sao cho CẢ 2 TAY (Slot 0 & Slot 1) TRỐNG SẠCH!
+            if (switchingWeaponFamily) {
+                s_quiverEquipPauseUntil = now + 4.8; // Ngăn checkAndAutoEquipQuiver lắp lại Bolt/Arrow cũ vào tay giữa chừng!
+
+                int curWpnHand = isBow0 ? 0 : (isBow1 ? 1 : -1);
+                if (curWpnHand >= 0) {
+                    int emptyWpnBag = findFirstEmpty2x4BagSlot(login, 0);
+                    if (emptyWpnBag < 12) emptyWpnBag = findFirstEmptyBagSlotForGear(login, 0);
+                    if (emptyWpnBag >= 12) {
+                        ROL_Log(@"[ROLAuto Upgrade] 🔄 [Đổi %s -> %s] Bước 1/3: Tháo %s cũ ở tay slot %d -> balo slot %d!",
+                                curHasCrossbow ? "Nỏ" : "Cung", newIsCrossbow ? "Nỏ" : "Cung",
+                                curHasCrossbow ? "Nỏ" : "Cung", curWpnHand, emptyWpnBag);
+                        emitCorrelatedHumanInput(2, 0.0f, 0.0f);
+                        MuLoginClient_SendItemMove(login, curWpnHand, emptyWpnBag);
+                        return;
+                    } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming && (now - s_lastUpgradeCleanTripAt >= 180.0)) {
+                        s_lastUpgradeCleanTripAt = now;
+                        ROL_Log(@"[ROLAuto Upgrade] 🧹 Balo thiếu ô 2x4 tháo %s cũ -> Về Lala bán rác/đạn thừa trước khi đổi sang %s!",
+                                curHasCrossbow ? "Nỏ" : "Cung", newIsCrossbow ? "Nỏ" : "Cung");
+                        beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi để đổi Cung/Nỏ...");
+                        return;
+                    }
+                }
+
+                for (int hSlot = 0; hSlot <= 1; hSlot++) {
+                    void *hObj = ((void **)((uintptr_t)invSlots + 0x20))[hSlot];
+                    if (!hObj || (uintptr_t)hObj <= 0x100000000) continue;
+                    int16_t ht = getItemTypeFromByteObj(hObj);
+                    if (ht < 0) continue;
+                    int emptyAmmoBag = isQuiverItem(ht, hObj) ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmptyBagSlotForGear(login, 0);
+                    if (emptyAmmoBag >= 12) {
+                        ROL_Log(@"[ROLAuto Upgrade] 🔄 [Đổi sang %s] Bước 2/3: Tháo %s ở tay slot %d -> balo slot %d để trống sạch 2 tay!",
+                                newIsCrossbow ? "Nỏ" : "Cung", isQuiverItem(ht, hObj) ? "Arrow/Bolt" : "vật phẩm", hSlot, emptyAmmoBag);
+                        emitCorrelatedHumanInput(2, 0.0f, 0.0f);
+                        MuLoginClient_SendItemMove(login, hSlot, emptyAmmoBag);
+                        return;
+                    } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming && (now - s_lastUpgradeCleanTripAt >= 180.0)) {
+                        s_lastUpgradeCleanTripAt = now;
+                        beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi tháo Arrow/Bolt cũ...");
+                        return;
+                    }
+                }
+            }
+
+            // Cùng hệ vũ khí (Cung -> Cung mạnh hơn hoặc Nỏ -> Nỏ mạnh hơn): tháo vũ khí cũ ở targetWSlot và kiểm tra tay đối diện
             void *curTargetObj = ((void **)((uintptr_t)invSlots + 0x20))[targetWSlot];
             if (curTargetObj && (uintptr_t)curTargetObj > 0x100000000 && getItemTypeFromByteObj(curTargetObj) >= 0) {
                 int16_t ct = getItemTypeFromByteObj(curTargetObj);
@@ -10150,56 +10240,56 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                 if (emptyOldBag < 12 && !isQuiverItem(ct, curTargetObj)) emptyOldBag = findFirstEmptyBagSlotForGear(login, 0);
                 if (emptyOldBag >= 12) {
                     ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo vật phẩm ở slot đích %d -> balo slot %d trước khi lắp %s mới (balo %d)!",
-                            targetWSlot, emptyOldBag, isCrossbowSub(bSub) ? "Nỏ" : "Cung", bestBowBagSlot);
-                    s_quiverEquipPauseUntil = now + eqHumanPause;
+                            targetWSlot, emptyOldBag, newIsCrossbow ? "Nỏ" : "Cung", bestBowBagSlot);
+                    s_quiverEquipPauseUntil = now + MAX(2.8, eqHumanPause + 1.4);
                     emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                     MuLoginClient_SendItemMove(login, targetWSlot, emptyOldBag);
                     return;
                 } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming && (now - s_lastUpgradeCleanTripAt >= 180.0)) {
                     s_lastUpgradeCleanTripAt = now;
-                    ROL_Log(@"[ROLAuto Upgrade] 🧹 Balo kín chỗ tháo vũ khí cũ -> Về Lala dọn rác & thay %s mới!", isCrossbowSub(bSub) ? "Nỏ" : "Cung");
-                    beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi để thay Nỏ mới...");
+                    ROL_Log(@"[ROLAuto Upgrade] 🧹 Balo kín chỗ tháo vũ khí cũ -> Về Lala dọn rác & thay %s mới!", newIsCrossbow ? "Nỏ" : "Cung");
+                    beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi để thay vũ khí mới...");
                     return;
                 }
             }
 
-            // QUAN TRỌNG: Khi đổi từ Cung (Slot 1) sang Nỏ (Slot 0) hoặc ngược lại, BẮT BUỘC tháo vũ khí 2 tay cũ (và đạn lệch loại) ở tay đối diện trước!
             void *otherObj = ((void **)((uintptr_t)invSlots + 0x20))[otherHandSlot];
             if (otherObj && (uintptr_t)otherObj > 0x100000000) {
                 int16_t ot = getItemTypeFromByteObj(otherObj);
                 bool otherIsWeapon = (ot >= 0 && !isQuiverItem(ot, otherObj));
                 bool otherIsMismatchAmmo = (ot >= 0 && isQuiverItem(ot, otherObj) &&
-                                            ((newAmmoType == 1 && (ot % 512) == 15) || (newAmmoType == 0 && (ot % 512) != 15)));
+                                            ((newAmmoType == 1 && !isBoltItem(ot, otherObj)) || (newAmmoType == 0 && !isArrowItem(ot, otherObj))));
                 if (otherIsWeapon || otherIsMismatchAmmo) {
                     int emptyOtherBag = otherIsMismatchAmmo ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmpty2x4BagSlot(login, 0);
                     if (emptyOtherBag < 12 && otherIsWeapon) emptyOtherBag = findFirstEmptyBagSlotForGear(login, 0);
                     if (emptyOtherBag >= 12) {
                         ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo %s cũ ở tay đối diện (slot %d -> balo %d) để lắp %s mới vào slot %d!",
-                                otherIsWeapon ? "vũ khí 2H" : "tên cũ", otherHandSlot, emptyOtherBag,
-                                isCrossbowSub(bSub) ? "Nỏ" : "Cung", targetWSlot);
-                        s_quiverEquipPauseUntil = now + eqHumanPause;
+                                otherIsWeapon ? "vũ khí 2H" : "Arrow/Bolt lệch loại", otherHandSlot, emptyOtherBag,
+                                newIsCrossbow ? "Nỏ" : "Cung", targetWSlot);
+                        s_quiverEquipPauseUntil = now + MAX(2.8, eqHumanPause + 1.4);
                         emitCorrelatedHumanInput(2, 0.0f, 0.0f);
                         MuLoginClient_SendItemMove(login, otherHandSlot, emptyOtherBag);
                         return;
                     } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming && (now - s_lastUpgradeCleanTripAt >= 180.0)) {
                         s_lastUpgradeCleanTripAt = now;
-                        ROL_Log(@"[ROLAuto Upgrade] 🧹 Balo thiếu ô 2x4 tháo Cung cũ -> Về Lala bán rác/tên thừa để thay Nỏ mới!");
-                        beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi tháo Cung cũ thay Nỏ...");
+                        ROL_Log(@"[ROLAuto Upgrade] 🧹 Balo thiếu chỗ tháo %s cũ -> Về Lala bán rác/đạn thừa để thay %s mới!",
+                                otherIsWeapon ? "vũ khí" : "tên/bolt", newIsCrossbow ? "Nỏ" : "Cung");
+                        beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi thay Cung/Nỏ...");
                         return;
                     }
                 }
             }
 
             ROL_Log(@"[ROLAuto Upgrade] 🏹 TIÊN NỮ TRANG BỊ VŨ KHÍ! Lắp %s balo slot %d (Score %d > cũ %d) vào slot %d!",
-                    isCrossbowSub(bSub) ? "Nỏ" : "Cung", bestBowBagSlot, bestBowScore, curBowScore, targetWSlot);
+                    newIsCrossbow ? "Nỏ" : "Cung", bestBowBagSlot, bestBowScore, curBowScore, targetWSlot);
             s_failedMoveAttempts[bestBowBagSlot]++;
             s_pendingUpgBagSlot = -1;
-            s_quiverEquipPauseUntil = now + eqHumanPause;
+            s_quiverEquipPauseUntil = now + 0.55; // Vũ khí mới vào tay xong cho phép lắp ngay Arrow/Bolt đúng loại sau 0.55s!
             emitCorrelatedHumanInput(2, 0.0f, 0.0f);
             MuLoginClient_SendItemMove(login, bestBowBagSlot, targetWSlot);
             invalidateOwnedSkillScan();
 
-            // Nhân vật cấp thấp (< Lv 220 chưa có Infinity Arrow): tự đồng bộ loại đạn & đặt cờ mua đủ bó sau khi thay cung/nỏ
+            // Tự đồng bộ loại đạn (0 = Arrow cho Cung, 1 = Bolt cho Nỏ) & đặt cờ mua đủ bó sau khi thay vũ khí
             if (cfg.heroLevel > 0 && cfg.heroLevel < 220) {
                 bool changedCfg = false;
                 if (cfg.arrowType != newAmmoType) { cfg.arrowType = newAmmoType; changedCfg = true; }
@@ -11066,9 +11156,9 @@ static int checkAndAutoCleanJunk(void *login, ROLSettings *cfg, bool forceClean 
             return soldCount;
         }
 
-        // Kiểm tra Bó tên (Quiver): Chỉ giữ tối đa 2 bó trong balo
+        // Kiểm tra Bó tên (Quiver): bán đạn lệch loại (đang cầm Cung bán Bolt, đang cầm Nỏ bán Arrow) & giữ số bó hợp lý
         if (isQuiverItem(t, byteObj)) {
-            int ammoType = detectHeroAmmoType(g_bootstrapInstance, 0);
+            int ammoType = detectHeroAmmoType(g_bootstrapInstance, (int)cfg.arrowType);
             int sub = t % 512;
             bool isMismatchAmmo = (ammoType == 0 && sub != 15) || (ammoType == 1 && sub != 7 && sub != 16);
             if (isMismatchAmmo) {
@@ -11157,8 +11247,14 @@ static bool heroHasInventoryItem(int wantedCat, int wantedSub) {
     return false;
 }
 
-static inline bool isValuableTradeItem(int cat, int sub, uint8_t excFlags, bool isAncient) {
+static inline bool isValuableTradeItem(int cat, int sub, uint8_t excFlags, bool isAncient, int opt3 = 0) {
     if (excFlags != 0 || isAncient) return true;
+    // Pendant hoặc Ring +3% opt (max) trong người -> gửi luôn cho nhân vật nhận khi gom đồ!
+    if (cat == 13 && opt3 >= 3 && sub != 10 && sub != 20) {
+        bool isPendant = (sub == 12 || sub == 13 || (sub >= 25 && sub <= 28) || sub == 39);
+        bool isRing = (sub == 8 || sub == 9 || (sub >= 21 && sub <= 24) || sub == 38);
+        if (isPendant || isRing) return true;
+    }
     // Jewels in Cat 14:
     // Bless (13), Soul (14), Life (16), Creation (22), Guardian (31), Gemstone (41), Harmony (42), Refining (43, 44)
     if (cat == 14 && (sub == 13 || sub == 14 || sub == 16 || sub == 22 || sub == 31 || sub == 41 || sub == 42 || sub == 43 || sub == 44)) return true;
@@ -11174,6 +11270,34 @@ static inline bool isValuableTradeItem(int cat, int sub, uint8_t excFlags, bool 
     return false;
 }
 
+static inline bool isValuableTradeByteObj(int16_t t, const void *byteObj) {
+    if (t < 0 || !byteObj || (uintptr_t)byteObj < 0x100000000) return false;
+    const uint8_t *raw = (const uint8_t *)((uintptr_t)byteObj + 0x20);
+    uint8_t exc = raw[3] & 0x3F;
+    bool anc = ((raw[4] & 0x0F) != 0);
+    int opt3 = (int)(raw[1] & 0x03) + (((raw[3] & 0x40) != 0) ? 4 : 0);
+    return isValuableTradeItem(t / 512, t % 512, exc, anc, opt3);
+}
+
+static bool hasEquippedMaxOptRingOrPendant(void *login) {
+    if (!login || (uintptr_t)login < 0x100000000 || g_offset_invSlots == 0) return false;
+    void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
+    if (!invSlots || (uintptr_t)invSlots < 0x100000000) return false;
+    uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
+    for (uint32_t s = 9; s <= 11 && s < numSlots; s++) {
+        void *eqObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
+        if (!eqObj || (uintptr_t)eqObj < 0x100000000) continue;
+        int16_t et = getItemTypeFromByteObj(eqObj);
+        if (et < 0) continue;
+        const uint8_t *eraw = (const uint8_t *)((uintptr_t)eqObj + 0x20);
+        // Nếu đang đeo Pendant/Ring +3% opt thường (không phải đồ Exc/Thần trang bị chính) thì tháo gửi luôn khi gom đồ!
+        if ((eraw[3] & 0x3F) == 0 && (eraw[4] & 0x0F) == 0 && isMaxOptRingOrPendant(et / 512, et % 512, eraw)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool isBagItemPendingHeroUpgradeOrOrb(void *bootstrap, void *login, ROLSettings *cfg, int16_t t, void *byteObj, int bagSlot);
 
 static bool hasFarmerTradeItems(void *login, bool includeZen) {
@@ -11182,13 +11306,15 @@ static bool hasFarmerTradeItems(void *login, bool includeZen) {
     if (!login) login = g_loginClient;
     if (!login) return false;
     
-    // Check Zen: if Zen >= 200,000, worth trading
+    ROLSettings *cfgChk = [ROLSettings shared];
+    int keepZen = getFarmerTradeReserveZen(cfgChk);
+    // Check Zen: gửi toàn bộ Zen vượt mức dự trữ ~2,000,000 Zen
     if (includeZen) {
         int gold = (MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 0;
-        if (gold >= 200000) return true;
+        if (gold > keepZen + 150000) return true;
     }
+    if (hasEquippedMaxOptRingOrPendant(login)) return true;
     
-    ROLSettings *cfgChk = [ROLSettings shared];
     if (g_offset_invSlots > 0) {
         void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
         if (invSlots && (uintptr_t)invSlots > 0x100000000) {
@@ -11199,16 +11325,15 @@ static bool hasFarmerTradeItems(void *login, bool includeZen) {
                 if (!byteObj || (uintptr_t)byteObj < 0x100000000) continue;
                 int16_t t = getItemTypeFromByteObj(byteObj);
                 if (t < 0) continue;
-                if (isBagItemPendingHeroUpgradeOrOrb(g_bootstrapInstance, login, cfgChk, t, byteObj, (int)s)) continue;
-                uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
-                uint8_t exc = raw[3] & 0x3F;
-                bool anc = ((raw[4] & 0x0F) != 0);
-                if (isValuableTradeItem(t / 512, t % 512, exc, anc)) return true;
+                const uint8_t *raw = (const uint8_t *)((uintptr_t)byteObj + 0x20);
+                if (!isMaxOptRingOrPendant(t / 512, t % 512, raw) &&
+                    isBagItemPendingHeroUpgradeOrOrb(g_bootstrapInstance, login, cfgChk, t, byteObj, (int)s)) continue;
+                if (isValuableTradeByteObj(t, byteObj)) return true;
             }
         }
     }
-    // Kiểm tra thêm đồ Exc / Ngọc / Zen đã cất sẵn trong Thùng Đồ (Vault)
-    if (includeZen && MuLoginClient_get_VaultGold && MuLoginClient_get_VaultGold(login) >= 200000) return true;
+    // Kiểm tra thêm đồ Exc / Ngọc / Ring+Pendant +3% / Zen đã cất sẵn trong Thùng Đồ (Vault)
+    if (includeZen && MuLoginClient_get_VaultGold && MuLoginClient_get_VaultGold(login) >= 100000) return true;
     if (g_offset_vaultSlots > 0) {
         void *vSlots = *(void **)((uintptr_t)login + g_offset_vaultSlots);
         if (vSlots && (uintptr_t)vSlots > 0x100000000) {
@@ -11219,10 +11344,7 @@ static bool hasFarmerTradeItems(void *login, bool includeZen) {
                 if (!vObj || (uintptr_t)vObj < 0x100000000) continue;
                 int16_t vt = getItemTypeFromByteObj(vObj);
                 if (vt < 0) continue;
-                uint8_t *vraw = (uint8_t *)((uintptr_t)vObj + 0x20);
-                uint8_t vexc = vraw[3] & 0x3F;
-                bool vanc = ((vraw[4] & 0x0F) != 0);
-                if (isValuableTradeItem(vt / 512, vt % 512, vexc, vanc)) return true;
+                if (isValuableTradeByteObj(vt, vObj)) return true;
             }
         }
     }
@@ -11244,11 +11366,10 @@ static bool hasBagValuableItems(void *login) {
         if (!byteObj || (uintptr_t)byteObj < 0x100000000) continue;
         int16_t t = getItemTypeFromByteObj(byteObj);
         if (t < 0) continue;
-        if (isBagItemPendingHeroUpgradeOrOrb(g_bootstrapInstance, login, cfgChk, t, byteObj, (int)s)) continue;
-        uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
-        uint8_t exc = raw[3] & 0x3F;
-        bool anc = ((raw[4] & 0x0F) != 0);
-        if (isValuableTradeItem(t / 512, t % 512, exc, anc)) return true;
+        const uint8_t *raw = (const uint8_t *)((uintptr_t)byteObj + 0x20);
+        if (!isMaxOptRingOrPendant(t / 512, t % 512, raw) &&
+            isBagItemPendingHeroUpgradeOrOrb(g_bootstrapInstance, login, cfgChk, t, byteObj, (int)s)) continue;
+        if (isValuableTradeByteObj(t, byteObj)) return true;
     }
     return false;
 }
@@ -11651,6 +11772,10 @@ static bool shouldLootItem(void *item) {
         int itemOpt = (MuItem_GetOption3 ? MuItem_GetOption3(item) : ((lvlByte & 0x03) + (((option1 & 0x40) != 0) ? 4 : 0)));
         bool nameHasOpt = (lowerName.length > 0 && ([lowerName containsString:@"opt"] || [lowerName containsString:@"option"] ||
                                                     [lowerName containsString:@"rec"] || [lowerName containsString:@"tính năng"]));
+        // Ring / Pendant +3% opt (max) luôn nhặt để gom về nhân vật nhận!
+        if (itemOpt >= 3 && (cfg.lootJewels || cfg.lootExcellent || cfg.lootLevel3LuckOpt)) {
+            return true;
+        }
         if ((itemOpt > 0 || nameHasOpt) && cfg.lootLevel3LuckOpt) {
             return true;
         }
@@ -17532,7 +17657,14 @@ static void *telemetry_server_worker(void *arg) {
                         g_manualBankStandbyUntil = nowKeep + 90.0;
                     }
                 } else {
-                    g_manualBankStandbyUntil = 0;
+                    // Khi tất cả máy gửi vừa báo xong (active_senders == 0), vẫn giữ nhân vật nhận đứng đợi ~1 phút (62s)
+                    // phòng trường hợp có quá nhiều đồ gửi hoặc còn đợt trade kế tiếp!
+                    NSTimeInterval minKeepUntil = (g_tradeLastCompletedAsReceiverAt > 0)
+                        ? (g_tradeLastCompletedAsReceiverAt + 62.0)
+                        : (nowKeep + 62.0);
+                    if (g_manualBankStandbyUntil > minKeepUntil) {
+                        g_manualBankStandbyUntil = minKeepUntil;
+                    }
                 }
                 if ([params[@"sender"] isKindOfClass:[NSString class]] && [params[@"sender"] length] > 0) {
                     NSMutableSet<NSString *> *sNames = [NSMutableSet set];
@@ -20251,7 +20383,7 @@ static bool isItemStashableToVault(int16_t t, void *byteObj, int heroLevel, bool
     // Khi nhân vật NHẬN (Bank) vừa gom đồ xong (includeJewels == true): cất SẠCH 100% Ngọc + Lông Vũ + Crest + Kundun + Đồ Ex/Thần vào Thùng đồ!
     // Còn Farmer thường khi đang farm bãi (includeJewels == false): giữ Ngọc trong Balo để khỏi chạy về Rương lắt nhắt từng viên.
     if (includeJewels) {
-        if (isJewelItemType(cat, sub) || isValuableTradeItem(cat, sub, exc, anc)) return true;
+        if (isJewelItemType(cat, sub) || isValuableTradeByteObj(t, byteObj)) return true;
     } else if (isJewelItemType(cat, sub)) {
         return false;
     }
@@ -20273,6 +20405,11 @@ static bool isBagItemPendingHeroUpgradeOrOrb(void *bootstrap, void *login, ROLSe
 
     int cat = t / 512;
     int sub = t % 512;
+    const uint8_t *rawEarly = (const uint8_t *)((uintptr_t)byteObj + 0x20);
+    // Khi đang trong phiên gom đồ (ROLBotStateDoingPostQuestTrade): Ring/Pendant +3% opt luôn dùng để gửi về nhân vật nhận / cất Rương!
+    if (g_botState == ROLBotStateDoingPostQuestTrade && isMaxOptRingOrPendant(cat, sub, rawEarly)) {
+        return false;
+    }
     if (cat == 12 && isUnlearnedOrbWantedByHero(bootstrap, login, 12, sub, nil, cfg, bagSlot, NULL)) {
         return true; // Giữ Orb chưa học trong túi để tự học!
     }
@@ -20454,8 +20591,7 @@ static bool hasVaultTradeableItems(void *login) {
         if (!vObj || (uintptr_t)vObj < 0x100000000) continue;
         int16_t vt = getItemTypeFromByteObj(vObj);
         if (vt < 0) continue;
-        uint8_t *vraw = (uint8_t *)((uintptr_t)vObj + 0x20);
-        if (isValuableTradeItem(vt / 512, vt % 512, vraw[3] & 0x3F, ((vraw[4] & 0x0F) != 0))) return true;
+        if (isValuableTradeByteObj(vt, vObj)) return true;
     }
     return false;
 }
@@ -21030,7 +21166,7 @@ static NSString *getRandomCasualChatMessage() {
 
 static NSDictionary *updateInventoryLootSummary(void *self) {
     int bless = 0, soul = 0, chaos = 0, life = 0, creation = 0, harmony = 0, guardian = 0;
-    int feather = 0, crest = 0, excCount = 0, ancientCount = 0, emptySlots = 0, totalSlots = 0;
+    int feather = 0, crest = 0, excCount = 0, ancientCount = 0, maxOptAccCount = 0, emptySlots = 0, totalSlots = 0;
     int hpPots = 0, mpPots = 0;
     
     @try {
@@ -21083,12 +21219,15 @@ static NSDictionary *updateInventoryLootSummary(void *self) {
                             hpPots += (raw[2] > 0 ? (int)raw[2] : 1);
                         }
                         
-                        // Equipment Exc / Ancient
+                        // Equipment Exc / Ancient / Ring & Pendant +3% Opt
                         if (cat <= 11 || (cat == 13 && (sub == 8 || sub == 9 || sub == 10 || sub == 12 || sub == 13 || (sub >= 20 && sub <= 28) || sub == 38 || sub == 39))) {
                             bool isExc = ((raw[3] & 0x3F) != 0) || ((raw[4] & 0x3F) != 0);
                             bool isAnc = ((raw[4] & 0x0F) != 0);
                             if (isExc) excCount++;
                             if (isAnc) ancientCount++;
+                            if (!isExc && !isAnc && isMaxOptRingOrPendant(cat, sub, raw)) {
+                                maxOptAccCount++;
+                            }
                         }
                     }
                 }
@@ -21111,6 +21250,7 @@ static NSDictionary *updateInventoryLootSummary(void *self) {
         @"crest": @(crest),
         @"excellent_items": @(excCount),
         @"ancient_items": @(ancientCount),
+        @"max_opt_accessories": @(maxOptAccCount),
         @"empty_slots": @(emptySlots),
         @"total_slots": @(totalSlots),
         @"hp_potions": @(hpPots),
@@ -31980,7 +32120,7 @@ static void rolPersistVaultValuablesFlag(ROLSettings *cfg, void *login) {
 }
 
 static bool hasFarmerPreciousItemsToTrade(void *login, ROLSettings *cfg) {
-    if (hasFarmerTradeItems(login, false)) return true;
+    if (hasFarmerTradeItems(login, true)) return true;
     NSString *ck = rolNormalizeCharKey(cfg ? cfg.characterName : nil);
     if (ck) {
         NSString *k = [@"ROL_VaultHasValuables_" stringByAppendingString:ck];
@@ -32083,6 +32223,24 @@ static void rolRestorePostTradeState(void *bootstrap, void *player, ROLSettings 
     void *loginR = bootstrap ? getLoginClient(bootstrap) : NULL;
     int curMapR = bootstrap ? getCurrentMapIndex(bootstrap) : -1;
     int curGoldR = (loginR && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(loginR) : 0;
+
+    // Sau khi gom đồ/Zen (giữ ~2 triệu Zen), tự đồng bộ mua Arrow hoặc Bolt khớp với vũ khí đang đeo của ELF
+    if (bootstrap && isHeroElfClass(cfg) && cfg.heroLevel > 0 && cfg.heroLevel < 220 && isHeroUsingBow(bootstrap)) {
+        int activeAmmo = detectHeroAmmoType(bootstrap, (int)cfg.arrowType);
+        bool changedAmmoCfg = false;
+        if (cfg.arrowType != activeAmmo) { cfg.arrowType = activeAmmo; changedAmmoCfg = true; }
+        if (!cfg.buyArrows) { cfg.buyArrows = YES; changedAmmoCfg = true; }
+        if (cfg.arrowQuantity <= 0) { cfg.arrowQuantity = 5; changedAmmoCfg = true; }
+        if (changedAmmoCfg) [cfg save];
+        if (targetBotRun && curMapR == 3 && curGoldR >= 5000 &&
+            getRemainingArrowCount(bootstrap) < getEffectiveArrowTargetQty(cfg)) {
+            s_lastSupplyRestockTime = 0;
+            beginGoingToSupplyNpc(bootstrap, cfg, now,
+                                  [NSString stringWithFormat:@"🏹 Mua bổ sung %@ bằng Zen dự trữ trước khi ra bãi...",
+                                   (activeAmmo == 0 ? @"Arrows" : @"Bolts")]);
+            return;
+        }
+    }
 
     if (targetBotRun) {
         int tgtMapR = getMapIndexFromName(cfg.targetMapName);
@@ -39711,6 +39869,7 @@ run_main_fsm:
             static int s_pqRecvLastBagSlot = -1;
             static int16_t s_pqRecvLastBagType = -1;
             static int s_pqRecvFailStreak = 0;
+            static NSTimeInterval s_pqReceiverStandSince = 0;
 
             auto resetPqTradeState = ^{
                 s_pqTradeStart = 0;
@@ -39737,6 +39896,7 @@ run_main_fsm:
                 s_pqRecvLastBagSlot = -1;
                 s_pqRecvLastBagType = -1;
                 s_pqRecvFailStreak = 0;
+                s_pqReceiverStandSince = 0;
                 memset(s_pqTradeOcc, 0, sizeof(s_pqTradeOcc));
                 memset(s_pqBagSkipTrade, 0, sizeof(s_pqBagSkipTrade));
                 memset(s_pqVaultSkipPull, 0, sizeof(s_pqVaultSkipPull));
@@ -39788,6 +39948,7 @@ run_main_fsm:
                 s_pqRecvLastBagSlot = -1;
                 s_pqRecvLastBagType = -1;
                 s_pqRecvFailStreak = 0;
+                s_pqReceiverStandSince = 0;
                 s_pqVaultLastMovedSlot = -1;
                 s_tradeDonorPlacedItems = [[NSMutableArray alloc] init];
                 s_tradeDonorPlacedZen = 0;
@@ -39895,14 +40056,13 @@ run_main_fsm:
                     break;
                 }
 
-                // Kiểm tra trước xem trong Thùng đồ (Vault) còn đồ Ex/Ngọc (hoặc Zen khi full daily mode) chưa gom không -> rút ra trước!
-                // Lưu ý: Sau khi đổi server sang Server nhận, client chưa mở Thùng đồ nên vaultSlots chưa được server gửi về -> luôn ghé Thợ Rương kiểm tra 1 lần khi chạy chế độ chuyển đồ thủ công!
+                // Kiểm tra trước xem trong Thùng đồ (Vault) còn đồ Ex/Ngọc/Ring+Pendant +3% hoặc Zen chưa gom không -> rút ra trước!
                 if (!isSelfReceiver && !s_pqVaultChecked) {
                     uint32_t vGold = (login && MuLoginClient_get_VaultGold) ? MuLoginClient_get_VaultGold(login) : 0;
                     bool hasVItems = hasVaultTradeableItems(login);
-                    bool needVaultZen = (!g_tradeValuablesOnlyMode && vGold >= 100000);
+                    bool needVaultZen = (vGold >= 100000);
                     if (hasVItems || needVaultZen || (g_tradeValuablesOnlyMode && s_pqTradeRounds == 0)) {
-                        ROL_Log(@"[ROLTrade150] 🏦 Ghé Thợ Rương Noria kiểm tra & rút Đồ Quý/Ngọc (cachedItems=%d, cachedZen=%u) trước khi Trade!",
+                        ROL_Log(@"[ROLTrade150] 🏦 Ghé Thợ Rương Noria kiểm tra & rút Đồ Quý/Ngọc/Zen (cachedItems=%d, cachedZen=%u) trước khi Trade!",
                                 (int)hasVItems, vGold);
                         s_pqVaultPullSubStage = 0;
                         s_pqVaultOpenSentAt = 0;
@@ -39914,6 +40074,33 @@ run_main_fsm:
                         break;
                     }
                     s_pqVaultChecked = true;
+                }
+
+                // Nếu trên người người gửi đang đeo Pendant hoặc Ring +3% opt (max, không phải đồ Exc/Thần chính) -> tháo ra Balo để gửi luôn cho nhân vật nhận!
+                if (!isSelfReceiver && login && g_offset_invSlots > 0 && MuLoginClient_SendItemMove && (now - s_pqLastAction >= 0.45)) {
+                    void *invAcc = *(void **)((uintptr_t)login + g_offset_invSlots);
+                    uint32_t numAcc = (invAcc && (uintptr_t)invAcc > 0x100000000) ? *(uint32_t *)((uintptr_t)invAcc + 0x18) : 0;
+                    uint32_t maxAcc = getUnlockedInvSlotLimit(login, numAcc);
+                    bool unequippedAcc = false;
+                    for (uint32_t accSl = 9; accSl <= 11 && accSl < numAcc; accSl++) {
+                        void *accObj = ((void **)((uintptr_t)invAcc + 0x20))[accSl];
+                        if (!accObj || (uintptr_t)accObj < 0x100000000) continue;
+                        int16_t accT = getItemTypeFromByteObj(accObj);
+                        if (accT < 0) continue;
+                        const uint8_t *accRaw = (const uint8_t *)((uintptr_t)accObj + 0x20);
+                        if ((accRaw[3] & 0x3F) == 0 && (accRaw[4] & 0x0F) == 0 && isMaxOptRingOrPendant(accT / 512, accT % 512, accRaw)) {
+                            int empty1x1 = findEmptyGridSlotInArray(invAcc, maxAcc, 12, 8, 8, 1, 1, NULL, 0);
+                            if (empty1x1 >= 12) {
+                                s_pqLastAction = now;
+                                ROL_Log(@"[ROLTrade150] 💍 Tháo Ring/Pendant +3%% opt đang đeo ở slot %u -> Balo ô %d để gửi cho '%@'!",
+                                        accSl, empty1x1, partnerName);
+                                MuLoginClient_SendItemMove(login, (int)accSl, empty1x1);
+                                unequippedAcc = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (unequippedAcc) break;
                 }
 
                 // Nếu là Nhân vật NHẬN (Bank) mà Balo đang chật (<= 22 ô trống hoặc hết chỗ 2x3) và có sẵn Ngọc/Đồ quý -> ghé Thợ Rương Noria (172, 96) cất gọn ngay trước khi đứng nhận!
@@ -39932,9 +40119,13 @@ run_main_fsm:
                     }
                 }
 
-                // Sau khi đã kiểm tra cả Balo lẫn Thùng đồ mà không còn món Đồ Quý/Ngọc nào trong Balo -> không mở Trade rỗng!
-                if (!isSelfReceiver && g_tradeValuablesOnlyMode && s_pqVaultChecked && !hasBagValuableItems(login)) {
-                    ROL_Log(@"[ROLTrade150] ℹ️ Không còn Đồ Quý/Ngọc trong Balo sau khi kiểm tra Thùng đồ -> Hoàn tất gom đồ & quay lại farm!");
+                // Sau khi đã kiểm tra cả Balo lẫn Thùng đồ mà không còn Đồ Quý/Ngọc/Ring+Pendant +3% VÀ Zen không vượt ~2M dự trữ -> không mở Trade rỗng!
+                int curGoldPreTrade = (login && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 0;
+                int keepZenPreTrade = getFarmerTradeReserveZen(cfg);
+                if (!isSelfReceiver && s_pqVaultChecked && !hasBagValuableItems(login) && !hasEquippedMaxOptRingOrPendant(login) &&
+                    curGoldPreTrade <= keepZenPreTrade + 100000) {
+                    ROL_Log(@"[ROLTrade150] ℹ️ Đã hết Đồ Quý/Ngọc & Zen còn %d (<= mức giữ lại %d) -> Hoàn tất gom đồ & quay lại farm!",
+                            curGoldPreTrade, keepZenPreTrade);
                     s_pqStage = 5;
                     break;
                 }
@@ -39951,6 +40142,9 @@ run_main_fsm:
                 releaseVirtualJoystick(self);
                 if (player && PlayerController_Halt) PlayerController_Halt(player);
                 if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
+                if (isSelfReceiver && s_pqReceiverStandSince <= 0) {
+                    s_pqReceiverStandSince = now;
+                }
                 s_pqStage = 3;
                 s_pqLastAction = now;
             }
@@ -39990,11 +40184,14 @@ run_main_fsm:
                         s_pqVaultPullSubStage = 3;
                         // Đợi 0.85s để server gửi đủ toàn bộ gói tin item trong Thùng đồ rồi mới quét rút
                         s_pqVaultMoveSentAt = now + 0.60;
-                        // Trong chế độ Daily Full thì rút toàn bộ Zen; còn chế độ Chuyển Đồ Quý + Ngọc thì giữ nguyên Zen trong Kho!
+                        // Rút toàn bộ Zen đang cất trong Thùng đồ ra túi (giữ dưới trần 1.9 tỷ Zen) để gửi dồn sang nhân vật nhận, chỉ giữ lại ~2 triệu Zen trên người!
                         uint32_t vGold = (login && MuLoginClient_get_VaultGold) ? MuLoginClient_get_VaultGold(login) : 0;
-                        if (!g_tradeValuablesOnlyMode && vGold >= 10000 && MuLoginClient_SendVaultMoney) {
-                            ROL_Log(@"[ROLTrade150] 💰 Rút toàn bộ %u Zen từ Thùng đồ ra túi để dồn Trade!", vGold);
-                            MuLoginClient_SendVaultMoney(login, 1, vGold);
+                        int curInvGold = (login && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 0;
+                        uint32_t maxBagRoom = (curInvGold < 1900000000) ? (uint32_t)(1900000000 - curInvGold) : 0;
+                        uint32_t pullZen = (vGold < maxBagRoom) ? vGold : maxBagRoom;
+                        if (pullZen >= 50000 && MuLoginClient_SendVaultMoney) {
+                            ROL_Log(@"[ROLTrade150] 💰 Rút %u Zen từ Thùng đồ ra túi để gửi cho nhân vật nhận!", pullZen);
+                            MuLoginClient_SendVaultMoney(login, 1, pullZen);
                         }
                     } else if (now - s_pqVaultOpenSentAt >= 2.0) {
                         if (now - s_pqVaultOpenSentAt >= 7.5) {
@@ -40040,8 +40237,7 @@ run_main_fsm:
                             if (!vObj || (uintptr_t)vObj < 0x100000000) continue;
                             int16_t vt = getItemTypeFromByteObj(vObj);
                             if (vt < 0) continue;
-                            uint8_t *vraw = (uint8_t *)((uintptr_t)vObj + 0x20);
-                            if (!isValuableTradeItem(vt / 512, vt % 512, vraw[3] & 0x3F, ((vraw[4] & 0x0F) != 0))) continue;
+                            if (!isValuableTradeByteObj(vt, vObj)) continue;
                             int w = 1, h = 1;
                             getBagItemGridSize(vt, vObj, &w, &h);
                             bool isMultiCell = (w * h > 1);
@@ -40135,14 +40331,20 @@ run_main_fsm:
                     bool clusterSaysStillSending = (hasFreshClusterSignal && g_tradeActiveClusterSenders > 0);
                     bool clusterSaysAllDone = (hasFreshClusterSignal && g_tradeActiveClusterSenders == 0);
 
-                    // Nếu giữa chừng nhận nhiều máy mà Balo nhân vật nhận sắp đầy (<= 18 ô trống hoặc hết ô 2x3) -> đi bộ 14 bước sang Thợ Rương Noria cất gọn (0 lần Warp!) rồi quay lại nhận tiếp!
+                    const NSTimeInterval kReceiverPostTradeWaitSec = 60.0; // Đứng đợi ~1 phút phòng trường hợp có quá nhiều đồ gửi nhiều đợt!
+                    NSTimeInterval waitAnchor = (g_tradeLastCompletedAsReceiverAt > 0)
+                        ? g_tradeLastCompletedAsReceiverAt
+                        : (s_pqReceiverStandSince > 0 ? s_pqReceiverStandSince : s_pqTradeStart);
+                    bool withinOneMinuteWait = (waitAnchor > 0 && (now - waitAnchor < kReceiverPostTradeWaitSec));
+
+                    // Nếu giữa chừng nhận nhiều máy/nhiều đợt mà Balo nhân vật nhận sắp đầy (<= 18 ô trống hoặc hết ô 2x3) -> đi bộ 14 bước sang Thợ Rương Noria cất gọn (0 lần Warp!) rồi quay lại nhận tiếp!
                     if (!(s_vaultFullCooldownUntil > now)) {
                         int freeCellsMid = 64, excMid = 0, jwlMid = 0;
                         bool fits2x3Mid = true;
                         countBagGridFreeInfo(login, (int)cfg.heroLevel, &freeCellsMid, &fits2x3Mid, &excMid, &jwlMid);
-                        if ((freeCellsMid <= 18 || !fits2x3Mid) && (excMid + jwlMid) > 0 && (clusterSaysStillSending || hasActiveDonorInNoria)) {
-                            ROL_Log(@"[ROLTrade150] 🏦 Balo Bank còn %d ô trống giữa ca nhận -> Sang Thợ Rương Noria cất tạm %d món rồi quay lại (175,110) nhận tiếp!",
-                                    freeCellsMid, excMid + jwlMid);
+                        if ((freeCellsMid <= 18 || !fits2x3Mid) && (clusterSaysStillSending || hasActiveDonorInNoria || withinOneMinuteWait)) {
+                            ROL_Log(@"[ROLTrade150] 🏦 Balo Bank còn %d ô trống giữa ca nhận -> Sang Thợ Rương Noria cất tạm đồ/ngọc rồi quay lại (175,110) đợi tiếp!",
+                                    freeCellsMid);
                             s_pqRecvStashSubStage = 0;
                             s_pqReturnToReceiveAfterStash = true;
                             s_pqStage = 8;
@@ -40151,18 +40353,15 @@ run_main_fsm:
                         }
                     }
 
-                    // CHỐNG WARP ĐI WARP LẠI:
-                    // - Khi Cluster báo vẫn còn máy đang gửi (clusterSaysStillSending) HOẶC vẫn còn máy gửi đứng ở Noria/Thợ Rương (hasActiveDonorInNoria) -> ĐỨNG NGUYÊN TẠI NORIA ĐỢI NHẬN HẾT!
-                    // - Khi Cluster xác nhận active_senders == 0 (tất cả máy gửi đã quét sạch Balo + Rương xong 100%) -> đợi 3.5s chốt rồi sang Stage 8 cất sạch Ngọc + Đồ vào Thùng đồ!
-                    bool settledWhenNoClusterSignal = (!hasFreshClusterSignal && !hasActiveDonorInNoria &&
-                                                       g_tradeCompletedAsReceiver > 0 && g_tradeLastCompletedAsReceiverAt > 0 &&
-                                                       ((g_tradeExpectedSenders > 0 && g_tradeCompletedAsReceiver >= g_tradeExpectedSenders && (now - g_tradeLastCompletedAsReceiverAt >= 18.0)) ||
-                                                        ((g_manualBankStandbyUntil > 0 || g_preTradeTempConfigOverride) && (now - g_tradeLastCompletedAsReceiverAt >= 25.0))));
-                    bool settledByClusterConfirm = (clusterSaysAllDone && !hasActiveDonorInNoria &&
-                                                    (g_tradeCompletedAsReceiver == 0 || (now - g_tradeLastCompletedAsReceiverAt >= 3.5)));
+                    // ĐỨNG ĐỢI TRADE ~1 PHÚT (60s) KHI CÓ NHIỀU ĐỒ GỬI:
+                    // - Khi Cluster báo vẫn còn máy đang gửi (clusterSaysStillSending) HOẶC vẫn còn máy gửi quanh Noria (hasActiveDonorInNoria) -> ĐỨNG ĐỢI!
+                    // - Sau lượt giao dịch cuối cùng (hoặc khi vừa ra đứng trực), tiếp tục đứng đợi đủ ~60s mới sang Stage 8 cất sạch vào Thùng đồ!
+                    bool settledWhenNoClusterSignal = (!hasFreshClusterSignal && !hasActiveDonorInNoria && !withinOneMinuteWait &&
+                                                       g_tradeCompletedAsReceiver > 0 && g_tradeLastCompletedAsReceiverAt > 0);
+                    bool settledByClusterConfirm = (clusterSaysAllDone && !hasActiveDonorInNoria && !withinOneMinuteWait);
 
                     if (settledByClusterConfirm || settledWhenNoClusterSignal) {
-                        ROL_Log(@"[ROLTrade150] ✅ Đã nhận trọn vẹn 1 chuyến (%d lượt giao dịch) -> Chuyển sang Stage 8 cất toàn bộ Ngọc + Đồ Quý vào Thùng đồ!",
+                        ROL_Log(@"[ROLTrade150] ✅ Đã nhận trọn vẹn (%d lượt giao dịch) và hết 1 phút chờ thêm -> Chuyển sang Stage 8 cất toàn bộ Ngọc + Đồ Quý + Zen vào Thùng đồ!",
                                 g_tradeCompletedAsReceiver);
                         s_pqRecvStashSubStage = 0;
                         s_pqReturnToReceiveAfterStash = false;
@@ -40178,15 +40377,18 @@ run_main_fsm:
                     int schedMinB = (int)(cfg.dailyTradeHour * 60 + cfg.dailyTradeMinute);
                     int diffMinB = nowMinB - schedMinB;
                     if (diffMinB < -720) diffMinB += 1440;
-                    if (clusterSaysStillSending || hasActiveDonorInNoria || g_manualBankStandbyUntil > now ||
+                    if (clusterSaysStillSending || hasActiveDonorInNoria || withinOneMinuteWait || g_manualBankStandbyUntil > now ||
                         (!g_preTradeTempConfigOverride && cfg.dailyTradeEnabled && diffMinB >= -2 && diffMinB <= 36)) {
+                        int remWaitSec = MAX(0, (int)ceil(kReceiverPostTradeWaitSec - (now - waitAnchor)));
                         if (clusterSaysStillSending) {
                             g_statusText = [NSString stringWithFormat:@"🏦 Đã nhận %d lượt, đang đợi %d máy chuyển nốt tại Noria...",
                                             g_tradeCompletedAsReceiver, g_tradeActiveClusterSenders];
                         } else if (g_tradeCompletedAsReceiver > 0) {
-                            g_statusText = [NSString stringWithFormat:@"🏦 Đã nhận %d lượt, kiểm tra đợt cuối trước khi cất Rương...", g_tradeCompletedAsReceiver];
+                            g_statusText = [NSString stringWithFormat:@"🏦 Đã nhận %d lượt, đứng đợi thêm %ds phòng còn nhiều đồ gửi...",
+                                            g_tradeCompletedAsReceiver, remWaitSec];
                         } else {
-                            g_statusText = @"🏦 Nhân Vật Nhận (Bank) đang trực Noria (175, 110) nhận trọn 1 lần...";
+                            g_statusText = [NSString stringWithFormat:@"🏦 Nhân Vật Nhận đang đứng đợi Trade tại Noria (175, 110) [%ds]...",
+                                            remWaitSec > 0 ? remWaitSec : 60];
                         }
                         break;
                     }
@@ -40300,7 +40502,7 @@ run_main_fsm:
                                 uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
                                 uint8_t exc = raw[3] & 0x3F;
                                 bool anc = ((raw[4] & 0x0F) != 0);
-                                if (!isValuableTradeItem(t / 512, t % 512, exc, anc) || !MuLoginClient_SendItemMoveEx) continue;
+                                if (!isValuableTradeByteObj(t, byteObj) || !MuLoginClient_SendItemMoveEx) continue;
 
                                 int iw = 1, ih = 1;
                                 getBagItemGridSize(t, byteObj, &iw, &ih);
@@ -40337,6 +40539,7 @@ run_main_fsm:
                                 if (!itemNm || itemNm.length == 0) itemNm = [NSString stringWithFormat:@"Item(%d,%d)", t / 512, t % 512];
                                 if (exc != 0) itemNm = [NSString stringWithFormat:@"✨ %@", itemNm];
                                 else if (anc) itemNm = [NSString stringWithFormat:@"⭐ %@", itemNm];
+                                else if (isMaxOptRingOrPendant(t / 512, t % 512, raw)) itemNm = [NSString stringWithFormat:@"💍 %@ (+3%% Opt)", itemNm];
                                 if (!s_tradeDonorPlacedItems) s_tradeDonorPlacedItems = [[NSMutableArray alloc] init];
                                 [s_tradeDonorPlacedItems addObject:itemNm];
                                 ROL_Log(@"[ROLTrade150] 💎 Đặt đồ Ex/Ngọc balo ô %u (%@, %dx%d) -> Trade ô %d (flag=%d)", s, itemNm, iw, ih, chosenTradeSlot, s_tradeDstFlag);
@@ -40352,14 +40555,17 @@ run_main_fsm:
                         }
                     }
 
-                    // Bước 2: Đặt toàn bộ Zen dư (chừa 50,000 Zen) khi ở chế độ Daily Full; bỏ qua Zen nếu đang Chuyển Đồ Quý + Ngọc!
+                    // Bước 2: Gửi toàn bộ Zen trong người cho nhân vật nhận, chỉ giữ lại ~2,000,000 Zen để mua Arrows / Bolts tùy vũ khí đang đeo!
                     if (s_pqItemsDone && !s_pqGoldPlaced && (now - s_pqLastItemMoveTime >= 0.4)) {
                         s_pqGoldPlaced = true;
                         int myGold = (login && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 0;
-                        int transferZen = g_tradeValuablesOnlyMode ? 0 : (myGold - 50000);
+                        int keepZen = getFarmerTradeReserveZen(cfg);
+                        int rawExcess = (myGold > keepZen + 20000) ? (myGold - keepZen) : 0;
+                        int transferZen = (rawExcess > 99000000) ? 99000000 : rawExcess;
                         if (transferZen > 0 && MuLoginClient_SendTradeGold) {
                             s_tradeDonorPlacedZen = transferZen;
-                            ROL_Log(@"[ROLTrade150] 💰 Đặt %d Zen vào khung giao dịch cho '%@'!", transferZen, partnerName);
+                            ROL_Log(@"[ROLTrade150] 💰 Đặt %d Zen vào khung giao dịch cho '%@' (giữ lại %d Zen mua Arrow/Bolt)!",
+                                    transferZen, partnerName, keepZen);
                             MuLoginClient_SendTradeGold(login, transferZen);
                         }
                         s_pqLastItemMoveTime = now;
@@ -40409,16 +40615,18 @@ run_main_fsm:
                                     if (!vObjR || (uintptr_t)vObjR < 0x100000000) continue;
                                     int16_t vtR = getItemTypeFromByteObj(vObjR);
                                     if (vtR < 0) continue;
-                                    uint8_t *vr = (uint8_t *)((uintptr_t)vObjR + 0x20);
-                                    if (isValuableTradeItem(vtR / 512, vtR % 512, vr[3] & 0x3F, ((vr[4] & 0x0F) != 0))) {
+                                    if (isValuableTradeByteObj(vtR, vObjR)) {
                                         stillHasVaultMovable = true;
                                         break;
                                     }
                                 }
                             }
                         }
-                        bool stillHasItems = hasBagValuableItems(login) || stillHasVaultMovable ||
-                            (!g_tradeValuablesOnlyMode && MuLoginClient_get_Gold && MuLoginClient_get_Gold(login) >= 200000);
+                        int keepZenAfter = getFarmerTradeReserveZen(cfg);
+                        bool stillHasExcessZen = (MuLoginClient_get_Gold && MuLoginClient_get_Gold(login) > keepZenAfter + 150000) ||
+                                                 (MuLoginClient_get_VaultGold && MuLoginClient_get_VaultGold(login) >= 100000);
+                        bool stillHasItems = hasBagValuableItems(login) || hasEquippedMaxOptRingOrPendant(login) ||
+                                             stillHasVaultMovable || stillHasExcessZen;
                         if (!isSelfReceiver && s_pqTradeRounds < 16 && stillHasItems) {
                             ROL_Log(@"[ROLTrade150] 🔁 Vẫn còn Đồ Quý/Ngọc chưa gom hết -> Tiếp tục gom dứt điểm đợt %d ngay trong chuyến này!", s_pqTradeRounds + 1);
                             s_pqVaultChecked = !stillHasVaultMovable;
@@ -40487,7 +40695,8 @@ run_main_fsm:
                     }
                 }
                 int curGoldBank = (login && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 0;
-                bool hasZenToStash = (cfg.autoStashZen && curGoldBank > 5000000);
+                uint32_t curVaultGoldBank = (login && MuLoginClient_get_VaultGold) ? MuLoginClient_get_VaultGold(login) : 0;
+                bool hasZenToStash = (curGoldBank > 5000000 && curVaultGoldBank < 1950000000u);
 
                 if (s_pqRecvStashSubStage == 0 && !hasAnyToStash && !hasZenToStash) {
                     ROL_Log(@"[ROLTrade150] ℹ️ Balo nhân vật nhận không còn Ngọc/Đồ Quý cần cất -> Chuyển sang bước kế tiếp!");
@@ -40654,10 +40863,15 @@ run_main_fsm:
                         break;
                     }
 
-                    if (cfg.autoStashZen && curGoldBank > 5000000 && MuLoginClient_SendVaultMoney) {
-                        uint32_t depZ = (uint32_t)(curGoldBank - 1000000);
-                        ROL_Log(@"[ROLTrade150] 💰 [Nhân Vật Nhận] Cất thêm %u Zen dư vào Thùng đồ!", depZ);
-                        MuLoginClient_SendVaultMoney(login, 0, depZ);
+                    if (curGoldBank > 5000000 && MuLoginClient_SendVaultMoney) {
+                        uint32_t vGoldNow = MuLoginClient_get_VaultGold ? MuLoginClient_get_VaultGold(login) : 0;
+                        uint32_t vRoom = (vGoldNow < 1950000000u) ? (1950000000u - vGoldNow) : 0;
+                        uint32_t wantDep = (uint32_t)(curGoldBank - 2000000);
+                        uint32_t depZ = (wantDep < vRoom) ? wantDep : vRoom;
+                        if (depZ >= 100000) {
+                            ROL_Log(@"[ROLTrade150] 💰 [Nhân Vật Nhận] Cất %u Zen nhận được vào Thùng đồ!", depZ);
+                            MuLoginClient_SendVaultMoney(login, 0, depZ);
+                        }
                     }
                     if (s_pqRecvStashedCount > 0) {
                         ROL_Log(@"[ROLTrade150] 🎉 Nhân vật nhận đã cất SẠCH %d Ngọc & Đồ Quý vào Thùng đồ!", s_pqRecvStashedCount);

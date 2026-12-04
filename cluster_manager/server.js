@@ -2692,9 +2692,11 @@ app.post('/api/cluster/transfer_valuables', async (req, res) => {
     const inv = dev.data.inventory || {};
     const bagCount = (inv.bless || 0) + (inv.soul || 0) + (inv.chaos || 0) + (inv.life || 0) +
                      (inv.creation || 0) + (inv.harmony || 0) + (inv.guardian || 0) +
-                     (inv.feather || 0) + (inv.crest || 0) + (inv.excellent_items || 0) + (inv.ancient_items || 0);
-    if (qt.has_valuables_to_trade === false && bagCount === 0) {
-      skipped.push({ ip, charName, level: lvl, reason: 'Balo & Thùng đồ đều trống (0 Ngọc/Đồ quý)' });
+                     (inv.feather || 0) + (inv.crest || 0) + (inv.excellent_items || 0) +
+                     (inv.ancient_items || 0) + (inv.max_opt_accessories || 0);
+    const excessZen = Math.max(0, (dev.data.gold || 0) - 2150000) + (dev.data.vault_gold || 0);
+    if (qt.has_valuables_to_trade === false && bagCount === 0 && excessZen < 100000) {
+      skipped.push({ ip, charName, level: lvl, reason: 'Balo & Thùng đồ đều trống (0 Ngọc/Đồ quý & Zen <= 2M)' });
       continue;
     }
     eligibleSenders.push({ ip, dev, charName });
@@ -2752,7 +2754,9 @@ app.post('/api/cluster/transfer_valuables', async (req, res) => {
       ok: !!r.ok,
       jewels: (inv.bless || 0) + (inv.soul || 0) + (inv.chaos || 0) + (inv.life || 0) + (inv.creation || 0) + (inv.harmony || 0) + (inv.guardian || 0),
       excellent: inv.excellent_items || 0,
-      ancient: inv.ancient_items || 0
+      ancient: inv.ancient_items || 0,
+      maxOptAccessories: inv.max_opt_accessories || 0,
+      excessZen: Math.max(0, (dev.data.gold || 0) - 2000000) + (dev.data.vault_gold || 0)
     });
   }
 
