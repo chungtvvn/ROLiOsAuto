@@ -32453,12 +32453,18 @@ static bool isMapBelowDevias34Floor(NSString *mapName, NSInteger presetIdx, Tile
     if (presetIdx == 0 || presetIdx == 1 || presetIdx == 14 || presetIdx == 15) {
         return true; // Noria, Lorencia, Devias 1, Devias 2
     }
+    if (presetIdx == 2 || presetIdx == 3 || presetIdx == 16) {
+        return (spot.x <= 0 || spot.y <= 0 || isInsideTownSafezone(2, spot));
+    }
     if (!mapName || mapName.length == 0) return true;
     NSString *low = [[mapName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
     if ([low isEqualToString:@"lorencia"] || [low isEqualToString:@"noria"] ||
         [low isEqualToString:@"devias"] || [low isEqualToString:@"devias 1"] || [low isEqualToString:@"devias 2"] ||
         [low isEqualToString:@"market"] || [low isEqualToString:@"elbeland"] || [low isEqualToString:@"elbeland 1"]) {
         return true;
+    }
+    if ([low isEqualToString:@"devias 3"] || [low isEqualToString:@"devias 4"]) {
+        return (spot.x <= 0 || spot.y <= 0 || isInsideTownSafezone(2, spot));
     }
     int mIdx = getMapIndexFromName(mapName);
     if (mIdx == 0 || mIdx == 3) return true; // Lorencia / Noria
