@@ -6339,6 +6339,8 @@ static int getGateForMoveIndex(int moveIndex) {
 }
 
 static volatile bool s_isBotExecutingWarp = false;
+static volatile NSTimeInterval s_lastBotWarpIssuedAt = 0;
+static volatile int s_lastBotWarpMoveIdx = -1;
 static volatile NSTimeInterval s_manualWarpOverrideUntil = 0;
 static volatile int s_manualWarpTargetMoveIdx = -1;
 static volatile NSTimeInterval s_manualMapHoldUntil = 0;
@@ -6464,6 +6466,8 @@ static void executeWarp(void *bootstrap, int moveIndex) {
     
     // Gọi phương thức chính thức của Game Engine (đánh dấu bot đang chủ động warp để phân biệt với warp thủ công của người chơi)
     s_isBotExecutingWarp = true;
+    s_lastBotWarpIssuedAt = nowWarp;
+    s_lastBotWarpMoveIdx = moveIndex;
     @try {
         if (GameBootstrap_SendWarpRequest) {
             GameBootstrap_SendWarpRequest(bootstrap, moveIndex);
@@ -7041,13 +7045,18 @@ static BOOL g_preTradeWasBotRunning = NO;
 static BOOL g_preTradeWasEnableMuHelper = YES;
 static NSInteger g_preTradeServerIdx = -1;
 static NSInteger g_preTradeCombatMode = 2;
+static NSInteger g_preTradeSelectedPreset = -1;
 static NSString *g_preTradeTargetMapName = nil;
 static TileCoord g_preTradeTargetSpot = {0, 0};
+static NSMutableArray *g_preTradeWaypoints = nil;
+static NSString *g_preTradeActiveRouteId = nil;
+static BOOL g_preTradeUsePingPong = NO;
 static int g_preTradeMapIdx = -1;
 static TileCoord g_preTradeCoord = {0, 0};
 static BOOL g_preTradeWasReceiver = NO;
 static NSString *g_preTradePartnerName = nil;
 static NSInteger g_preTradePartnerServerIdx = 0;
+static volatile BOOL s_postAnyTradeCheckMinMap = NO;
 static int g_tradeExpectedSenders = 0;
 static volatile int g_tradeCompletedAsReceiver = 0;
 static volatile NSTimeInterval g_tradeLastCompletedAsReceiverAt = 0;
@@ -7303,6 +7312,9 @@ static void hook_MuLoginClient_OnTradeResult(void *client, uint64_t a1, void *a2
         if (tCfg && tCfg.isBotRunning && g_botState == ROLBotStateFarming && tCfg.combatMode == 0 && tCfg.enableMuHelper) {
             ensureHelperRunning(g_bootstrapInstance);
         }
+    }
+    if (g_botState != ROLBotStateDoingPostQuestTrade) {
+        s_postAnyTradeCheckMinMap = YES;
     }
     s_tradeReceiverBeforeInv = nil;
     s_tradeReceiverBeforeGold = -1;
@@ -29188,7 +29200,23 @@ static void handleAutoRecordOnWarp(int mapNumber, int tileX, int tileY) {
 static void rolApplyManualWarpDestinationIfNeeded(void *self, int mapNumber, int tileX, int tileY) {
     NSTimeInterval nowW = [NSDate timeIntervalSinceReferenceDate];
     if (s_isBotExecutingWarp) return;
-    if (nowW > s_manualWarpOverrideUntil && !isUserManuallyInteracting()) return;
+    if (s_lastBotWarpIssuedAt > 0 && (nowW - s_lastBotWarpIssuedAt) < 8.0) return;
+    if (g_botState == ROLBotStateDoingPostQuestTrade || g_botState == ROLBotStateDoingQuest150 ||
+        g_botState == ROLBotStateBrowsingLorenciaPShops || g_botState == ROLBotStateGoingToNPC ||
+        g_botState == ROLBotStateBuyingSupplies || g_botState == ROLBotStateGoingToGearShop ||
+        g_botState == ROLBotStateBuyingGear || g_botState == ROLBotStateGoingToVault ||
+        g_botState == ROLBotStateStashingVault) {
+        return;
+    }
+    if (nowW > s_manualWarpOverrideUntil) return;
+
+    ROLSettings *chkCfg = [ROLSettings shared];
+    TileCoord chkTile = { tileX, tileY };
+    if (chkCfg && chkCfg.heroLevel >= 150 && (mapNumber == 0 || mapNumber == 3) && isInsideTownSafezone(mapNumber, chkTile)) {
+        // Nhân vật >= Lv150 tự biến về trong thành Lorencia/Noria (mua đồ, rương, trade) -> KHÔNG khóa thành bãi farm!
+        s_manualWarpOverrideUntil = 0;
+        return;
+    }
 
     static int s_lastAppliedM = -99;
     static int s_lastAppliedX = -1, s_lastAppliedY = -1;
@@ -32421,29 +32449,189 @@ static bool hasFarmerPreciousItemsToTrade(void *login, ROLSettings *cfg) {
     return false;
 }
 
+static bool isMapBelowDevias34Floor(NSString *mapName, NSInteger presetIdx, TileCoord spot) {
+    if (presetIdx == 0 || presetIdx == 1 || presetIdx == 14 || presetIdx == 15) {
+        return true; // Noria, Lorencia, Devias 1, Devias 2
+    }
+    if (!mapName || mapName.length == 0) return true;
+    NSString *low = [[mapName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    if ([low isEqualToString:@"lorencia"] || [low isEqualToString:@"noria"] ||
+        [low isEqualToString:@"devias"] || [low isEqualToString:@"devias 1"] || [low isEqualToString:@"devias 2"] ||
+        [low isEqualToString:@"market"] || [low isEqualToString:@"elbeland"] || [low isEqualToString:@"elbeland 1"]) {
+        return true;
+    }
+    int mIdx = getMapIndexFromName(mapName);
+    if (mIdx == 0 || mIdx == 3) return true; // Lorencia / Noria
+    if (mIdx == 2 && (spot.x <= 0 || spot.y <= 128)) {
+        return true; // Devias 1 / Devias 2 / trong thành Devias
+    }
+    if (spot.x > 0 && spot.y > 0 && isInsideTownSafezone(mIdx, spot)) {
+        return true;
+    }
+    return false;
+}
+
+static void enforcePostTradeMinimumDevias34(ROLSettings *cfg, const char *callerTag) {
+    if (!cfg) return;
+    // Nếu đang tạm lưu bãi gốc để cày 2000 Zen biến map, ưu tiên khôi phục bãi gốc thực sự trước khi xét sàn Devias 3+4!
+    if (s_farmingZenForWarp && s_zenSavedMapName.length > 0 &&
+        !isMapBelowDevias34Floor(s_zenSavedMapName, s_zenSavedPreset, s_zenSavedSpot)) {
+        cfg.targetMapName = [s_zenSavedMapName copy];
+        cfg.targetSpot = s_zenSavedSpot;
+        cfg.recentMarkedMap = cfg.targetMapName;
+        cfg.recentMarkedSpot = cfg.targetSpot;
+        cfg.combatMode = s_zenSavedCombatMode;
+        cfg.selectedLevelPreset = s_zenSavedPreset;
+        if (s_zenSavedWaypoints.count > 0) {
+            cfg.customPatrolWaypoints = [s_zenSavedWaypoints mutableCopy];
+        }
+        s_farmingZenForWarp = false;
+    }
+
+    bool belowMinFloor = isMapBelowDevias34Floor(cfg.targetMapName, cfg.selectedLevelPreset, cfg.targetSpot);
+    if (belowMinFloor) {
+        NSString *oldMap = cfg.targetMapName ?: @"?";
+        NSInteger oldPreset = cfg.selectedLevelPreset;
+        s_manualMapHoldUntil = 0;
+        s_manualMapHoldMapIdx = -1;
+        s_farmingZenForWarp = false;
+        cfg.activeSavedRouteId = @"";
+        int minPreset = isHeroDarkKnightClass(cfg) ? 2 : 3; // DK -> Devias 3, Elf/Khác -> Devias 4
+        populateLevelPatrolPreset(cfg, minPreset);
+        [cfg save];
+        ROL_Log(@"[ROLTrade150] 🛡️ (%s) Chặn lùi map thấp [%@] (preset=%ld) sau Trade -> Nâng về tối thiểu [%@] (preset=%d)!",
+                callerTag ?: "PostTrade", oldMap, (long)oldPreset, cfg.targetMapName, minPreset);
+    } else if (cfg.combatMode == 2 && cfg.customPatrolWaypoints.count == 0 &&
+               cfg.selectedLevelPreset >= 0 && cfg.selectedLevelPreset < g_levelPatrolPresetCount) {
+        populateLevelPatrolPreset(cfg, (int)cfg.selectedLevelPreset);
+        [cfg save];
+    }
+}
+
+static NSString *getPreTradeSnapshotDiskPath(void) {
+    return [getContainerDocumentsPath() stringByAppendingPathComponent:@"rol_pre_trade_snapshot.json"];
+}
+
+static void rolPersistPreTradeSnapshotToDisk(ROLSettings *cfg) {
+    NSString *ck = rolNormalizeCharKey(cfg ? cfg.characterName : nil);
+    if (!ck || !g_preTradeSnapshotValid) return;
+    NSMutableArray *wpArr = [NSMutableArray array];
+    for (NSValue *v in (g_preTradeWaypoints ?: @[])) {
+        TileCoord c = {0, 0};
+        [v getValue:&c];
+        if (c.x > 0 && c.y > 0) [wpArr addObject:@{ @"x": @(c.x), @"y": @(c.y) }];
+    }
+    NSDictionary *snap = @{
+        @"charKey": ck,
+        @"running": @(g_preTradeWasBotRunning),
+        @"helper": @(g_preTradeWasEnableMuHelper),
+        @"serverIdx": @(g_preTradeServerIdx),
+        @"combatMode": @(g_preTradeCombatMode),
+        @"selectedPreset": @(g_preTradeSelectedPreset),
+        @"targetMapName": g_preTradeTargetMapName ?: @"",
+        @"spotX": @(g_preTradeTargetSpot.x),
+        @"spotY": @(g_preTradeTargetSpot.y),
+        @"waypoints": wpArr,
+        @"activeRouteId": g_preTradeActiveRouteId ?: @"",
+        @"pingPong": @(g_preTradeUsePingPong),
+        @"tempOverride": @(g_preTradeTempConfigOverride),
+        @"wasReceiver": @(g_preTradeWasReceiver),
+        @"partnerName": g_preTradePartnerName ?: @"",
+        @"partnerServerIdx": @(g_preTradePartnerServerIdx),
+        @"ts": @([[NSDate date] timeIntervalSince1970])
+    };
+    NSData *d = [NSJSONSerialization dataWithJSONObject:snap options:0 error:nil];
+    if (d) {
+        [d writeToFile:getPreTradeSnapshotDiskPath() atomically:YES];
+    }
+}
+
+static bool rolLoadPreTradeSnapshotFromDiskIfNeeded(ROLSettings *cfg) {
+    if (g_preTradeSnapshotValid) return true;
+    NSString *ck = rolNormalizeCharKey(cfg ? cfg.characterName : nil);
+    if (!ck) return false;
+    NSData *d = [NSData dataWithContentsOfFile:getPreTradeSnapshotDiskPath()];
+    if (!d) return false;
+    NSDictionary *snap = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+    if (![snap isKindOfClass:[NSDictionary class]]) return false;
+    if (![ck isEqualToString:snap[@"charKey"]]) return false;
+    double ts = [snap[@"ts"] doubleValue];
+    if ([[NSDate date] timeIntervalSince1970] - ts > 14400.0) return false; // Hết hạn sau 4h
+
+    g_preTradeSnapshotValid = YES;
+    g_preTradeTempConfigOverride = [snap[@"tempOverride"] boolValue];
+    g_preTradeWasBotRunning = [snap[@"running"] boolValue];
+    g_preTradeWasEnableMuHelper = [snap[@"helper"] boolValue];
+    g_preTradeServerIdx = [snap[@"serverIdx"] integerValue];
+    g_preTradeCombatMode = [snap[@"combatMode"] integerValue];
+    g_preTradeSelectedPreset = [snap[@"selectedPreset"] integerValue];
+    g_preTradeTargetMapName = [snap[@"targetMapName"] isKindOfClass:[NSString class]] ? [snap[@"targetMapName"] copy] : nil;
+    g_preTradeTargetSpot = (TileCoord){ [snap[@"spotX"] intValue], [snap[@"spotY"] intValue] };
+    g_preTradeActiveRouteId = [snap[@"activeRouteId"] isKindOfClass:[NSString class]] ? [snap[@"activeRouteId"] copy] : @"";
+    g_preTradeUsePingPong = [snap[@"pingPong"] boolValue];
+    g_preTradeWasReceiver = [snap[@"wasReceiver"] boolValue];
+    g_preTradePartnerName = [snap[@"partnerName"] isKindOfClass:[NSString class]] ? [snap[@"partnerName"] copy] : @"";
+    g_preTradePartnerServerIdx = [snap[@"partnerServerIdx"] integerValue];
+    g_preTradeWaypoints = [NSMutableArray array];
+    if ([snap[@"waypoints"] isKindOfClass:[NSArray class]]) {
+        for (NSDictionary *ptD in snap[@"waypoints"]) {
+            if ([ptD isKindOfClass:[NSDictionary class]]) {
+                TileCoord c = { [ptD[@"x"] intValue], [ptD[@"y"] intValue] };
+                if (c.x > 0 && c.y > 0) {
+                    [g_preTradeWaypoints addObject:[NSValue valueWithBytes:&c objCType:@encode(TileCoord)]];
+                }
+            }
+        }
+    }
+    return true;
+}
+
 static void rolCapturePreTradeSnapshot(void *bootstrap, ROLSettings *cfg, BOOL tempConfigOverride, BOOL forceOverwrite) {
     if (!cfg) return;
+    // Nếu đang cày tạm 2000 Zen biến map, lấy đích farm thực sự thay vì bãi cổng thành Noria/Lorencia!
+    NSString *candMap = (s_farmingZenForWarp && s_zenSavedMapName.length > 0) ? s_zenSavedMapName : cfg.targetMapName;
+    TileCoord candSpot = (s_farmingZenForWarp && s_zenSavedMapName.length > 0) ? s_zenSavedSpot : cfg.targetSpot;
+    NSInteger candMode = (s_farmingZenForWarp && s_zenSavedMapName.length > 0) ? s_zenSavedCombatMode : cfg.combatMode;
+    NSInteger candPreset = (s_farmingZenForWarp && s_zenSavedMapName.length > 0) ? s_zenSavedPreset : cfg.selectedLevelPreset;
+    NSMutableArray *candWps = (s_farmingZenForWarp && s_zenSavedWaypoints.count > 0) ? s_zenSavedWaypoints : cfg.customPatrolWaypoints;
+
     if (g_preTradeSnapshotValid && !forceOverwrite) {
         if (tempConfigOverride) g_preTradeTempConfigOverride = YES;
+        rolPersistPreTradeSnapshotToDisk(cfg);
         return;
     }
+    // Không ghi đè một snapshot đang giữ map cao (>= Devias 3+4) bằng một map cấp thấp (Noria/Lorencia)!
+    if (g_preTradeSnapshotValid && forceOverwrite &&
+        !isMapBelowDevias34Floor(g_preTradeTargetMapName, g_preTradeSelectedPreset, g_preTradeTargetSpot) &&
+        isMapBelowDevias34Floor(candMap, candPreset, candSpot)) {
+        if (tempConfigOverride) g_preTradeTempConfigOverride = YES;
+        rolPersistPreTradeSnapshotToDisk(cfg);
+        return;
+    }
+
     g_preTradeSnapshotValid = YES;
     g_preTradeTempConfigOverride = tempConfigOverride;
     g_preTradeWasBotRunning = cfg.isBotRunning;
     g_preTradeWasEnableMuHelper = cfg.enableMuHelper;
     g_preTradeServerIdx = cfg.selectedServerIdx;
-    g_preTradeCombatMode = cfg.combatMode;
-    g_preTradeTargetMapName = cfg.targetMapName ? [cfg.targetMapName copy] : nil;
-    g_preTradeTargetSpot = cfg.targetSpot;
+    g_preTradeCombatMode = candMode;
+    g_preTradeSelectedPreset = candPreset;
+    g_preTradeTargetMapName = candMap ? [candMap copy] : nil;
+    g_preTradeTargetSpot = candSpot;
+    g_preTradeWaypoints = candWps ? [candWps mutableCopy] : [NSMutableArray array];
+    g_preTradeActiveRouteId = cfg.activeSavedRouteId ? [cfg.activeSavedRouteId copy] : @"";
+    g_preTradeUsePingPong = cfg.usePingPongPatrol;
     g_preTradeMapIdx = bootstrap ? getCurrentMapIndex(bootstrap) : getMapIndexFromName(cfg.currentMapName);
     g_preTradeCoord = cfg.currentCoord;
     g_preTradeWasReceiver = cfg.dailyTradeIsReceiver;
     g_preTradePartnerName = cfg.tradePartnerName ? [cfg.tradePartnerName copy] : @"";
     g_preTradePartnerServerIdx = cfg.tradePartnerServerIdx;
-    ROL_Log(@"[ROLTrade150] 💾 Lưu trạng thái gốc trước Trade: running=%d helper=%d srv=%ld map=%@ (%d,%d) mode=%ld tempCfg=%d",
+    rolPersistPreTradeSnapshotToDisk(cfg);
+    ROL_Log(@"[ROLTrade150] 💾 Lưu trạng thái gốc trước Trade: running=%d helper=%d srv=%ld map=%@ (%d,%d) preset=%ld wps=%lu mode=%ld tempCfg=%d",
             (int)g_preTradeWasBotRunning, (int)g_preTradeWasEnableMuHelper,
             (long)(g_preTradeServerIdx + 1), g_preTradeTargetMapName ?: @"?",
-            g_preTradeTargetSpot.x, g_preTradeTargetSpot.y, (long)g_preTradeCombatMode, (int)tempConfigOverride);
+            g_preTradeTargetSpot.x, g_preTradeTargetSpot.y, (long)g_preTradeSelectedPreset,
+            (unsigned long)g_preTradeWaypoints.count, (long)g_preTradeCombatMode, (int)tempConfigOverride);
 }
 
 static void rolClearPreTradeSnapshot(void) {
@@ -32453,13 +32641,18 @@ static void rolClearPreTradeSnapshot(void) {
     g_preTradeWasEnableMuHelper = YES;
     g_preTradeServerIdx = -1;
     g_preTradeCombatMode = 2;
+    g_preTradeSelectedPreset = -1;
     g_preTradeTargetMapName = nil;
     g_preTradeTargetSpot = (TileCoord){0, 0};
+    g_preTradeWaypoints = nil;
+    g_preTradeActiveRouteId = nil;
+    g_preTradeUsePingPong = NO;
     g_preTradeMapIdx = -1;
     g_preTradeCoord = (TileCoord){0, 0};
     g_preTradeWasReceiver = NO;
     g_preTradePartnerName = nil;
     g_preTradePartnerServerIdx = 0;
+    unlink([getPreTradeSnapshotDiskPath() UTF8String]);
 }
 
 static void rolRestorePostTradeState(void *bootstrap, void *player, ROLSettings *cfg, NSTimeInterval now, const char *reason) {
@@ -32475,11 +32668,15 @@ static void rolRestorePostTradeState(void *bootstrap, void *player, ROLSettings 
     g_tradeCompletedAsReceiver = 0;
     g_tradeLastCompletedAsReceiverAt = 0;
     g_postTradePqStageSnapshot = -1;
+    s_farmingZenForWarp = false;
+    s_manualMapHoldUntil = 0;
+    s_manualMapHoldMapIdx = -1;
 
-    BOOL hadSnap = g_preTradeSnapshotValid;
+    BOOL hadSnap = rolLoadPreTradeSnapshotFromDiskIfNeeded(cfg);
     BOOL targetBotRun = hadSnap ? g_preTradeWasBotRunning : YES;
     BOOL targetHelper = hadSnap ? g_preTradeWasEnableMuHelper : cfg.enableMuHelper;
     int returnMapIfPaused = hadSnap ? g_preTradeMapIdx : -1;
+    TileCoord returnCoordIfPaused = hadSnap ? g_preTradeCoord : (TileCoord){0, 0};
 
     if (hadSnap && g_preTradeTempConfigOverride) {
         cfg.dailyTradeIsReceiver = g_preTradeWasReceiver;
@@ -32488,15 +32685,33 @@ static void rolRestorePostTradeState(void *bootstrap, void *player, ROLSettings 
     }
     if (hadSnap) {
         cfg.combatMode = g_preTradeCombatMode;
-        if (g_preTradeTargetMapName.length > 0 && cfg.targetMapName.length == 0) {
-            cfg.targetMapName = g_preTradeTargetMapName;
+        cfg.selectedLevelPreset = g_preTradeSelectedPreset;
+        cfg.usePingPongPatrol = g_preTradeUsePingPong;
+        if (g_preTradeActiveRouteId != nil) {
+            cfg.activeSavedRouteId = g_preTradeActiveRouteId;
+        }
+        if (g_preTradeTargetMapName.length > 0) {
+            cfg.targetMapName = [g_preTradeTargetMapName copy];
             cfg.targetSpot = g_preTradeTargetSpot;
+            cfg.recentMarkedMap = cfg.targetMapName;
+            cfg.recentMarkedSpot = cfg.targetSpot;
+        }
+        if (g_preTradeWaypoints.count > 0) {
+            cfg.customPatrolWaypoints = [g_preTradeWaypoints mutableCopy];
         }
     }
+
+    // ĐẢM BẢO TUYỆT ĐỐI SAU TRADE: Quay đúng map đang farm trước đó, và THẤP NHẤT là Devias 3 (DK) / Devias 4 (Elf),
+    // tuyệt đối không bao giờ quay về farm ở Lorencia / Noria / Devias 1-2!
+    enforcePostTradeMinimumDevias34(cfg, reason ?: "rolRestorePostTradeState");
+
     cfg.homeServerIdx = -1;
     cfg.enableMuHelper = targetHelper;
     cfg.isBotRunning = targetBotRun;
     [cfg save];
+
+    // Xóa snapshot ngay tại đây để không bị rò snapshot cũ nếu Elf rẽ qua Lala mua tên bên dưới!
+    rolClearPreTradeSnapshot();
 
     clearManualInteractionState();
     resetStepSubTarget();
@@ -32528,26 +32743,33 @@ static void rolRestorePostTradeState(void *bootstrap, void *player, ROLSettings 
             getRemainingArrowCount(bootstrap) < getEffectiveArrowTargetQty(cfg)) {
             s_lastSupplyRestockTime = 0;
             beginGoingToSupplyNpc(bootstrap, cfg, now,
-                                  [NSString stringWithFormat:@"🏹 Mua bổ sung %@ bằng Zen dự trữ trước khi ra bãi...",
-                                   (activeAmmo == 0 ? @"Arrows" : @"Bolts")]);
+                                  [NSString stringWithFormat:@"🏹 Mua bổ sung %@ bằng Zen dự trữ rồi quay lại [%@]...",
+                                   (activeAmmo == 0 ? @"Arrows" : @"Bolts"), cfg.targetMapName ?: @"Devias 4"]);
             return;
         }
     }
 
     if (targetBotRun) {
         int tgtMapR = getMapIndexFromName(cfg.targetMapName);
-        if (bootstrap && tgtMapR >= 0 && curMapR != tgtMapR && curGoldR >= 2000 && (now - s_lastWarpTime >= 2.0)) {
-            int mvIdx = getMoveIndexForWarp(cfg.targetMapName, tgtMapR, cfg.targetSpot);
-            if (mvIdx > 0) {
-                executeWarp(bootstrap, mvIdx);
-                s_lastWarpTime = now;
-            }
+        int curMoveR = bootstrap ? getCurrentMoveIndex(bootstrap) : -1;
+        int mvIdx = getMoveIndexForWarp(cfg.targetMapName, tgtMapR, cfg.targetSpot);
+        bool needWarpBack = (tgtMapR >= 0 && (curMapR != tgtMapR || (curMapR == 2 && curMoveR > 0 && curMoveR != mvIdx) || (curMapR == 4 && curMoveR > 0 && curMoveR != mvIdx)));
+        if (bootstrap && needWarpBack && curGoldR >= 2000 && (now - s_lastWarpTime >= 2.0) && mvIdx > 0) {
+            executeWarp(bootstrap, mvIdx);
+            s_lastWarpTime = now;
         }
         g_botState = ROLBotStateNavigatingToSpot;
-        g_statusText = [NSString stringWithFormat:@"✅ Quay lại trạng thái cũ tại [%@]...", cfg.targetMapName ?: @"bãi farm"];
+        g_statusText = [NSString stringWithFormat:@"✅ Xong Trade! Quay lại bãi [%@] tiếp tục farm...", cfg.targetMapName ?: @"Devias"];
     } else {
-        if (bootstrap && returnMapIfPaused >= 0 && curMapR != returnMapIfPaused && curGoldR >= 2000 && (now - s_lastWarpTime >= 2.0)) {
-            int mvOld = getMoveIndexForWarp(nil, returnMapIfPaused, g_preTradeCoord);
+        int pauseDestMap = getMapIndexFromName(cfg.targetMapName);
+        TileCoord pauseDestSpot = cfg.targetSpot;
+        if (returnMapIfPaused >= 0 && returnMapIfPaused != 0 && returnMapIfPaused != 3 &&
+            !(returnMapIfPaused == 2 && returnCoordIfPaused.y <= 128)) {
+            pauseDestMap = returnMapIfPaused;
+            pauseDestSpot = returnCoordIfPaused;
+        }
+        if (bootstrap && pauseDestMap >= 0 && curMapR != pauseDestMap && curGoldR >= 2000 && (now - s_lastWarpTime >= 2.0)) {
+            int mvOld = getMoveIndexForWarp(cfg.targetMapName, pauseDestMap, pauseDestSpot);
             if (mvOld > 0) {
                 executeWarp(bootstrap, mvOld);
                 s_lastWarpTime = now;
@@ -32555,11 +32777,11 @@ static void rolRestorePostTradeState(void *bootstrap, void *player, ROLSettings 
         }
         if (bootstrap) ensureHelperStopped(bootstrap);
         g_botState = ROLBotStateIdle;
-        g_statusText = @"⏸️ Đã hoàn tất giao dịch -> Trở lại trạng thái tạm dừng cũ";
+        g_statusText = [NSString stringWithFormat:@"⏸️ Xong Trade -> Quay lại [%@] (tạm dừng)", cfg.targetMapName ?: @"Devias"];
     }
-    ROL_Log(@"[ROLTrade150] 🏁 Khôi phục trạng thái cũ (%s): running=%d helper=%d map=%@ state=%d",
-            reason ?: "done", (int)targetBotRun, (int)targetHelper, cfg.targetMapName ?: @"?", (int)g_botState);
-    rolClearPreTradeSnapshot();
+    ROL_Log(@"[ROLTrade150] 🏁 Khôi phục trạng thái sau Trade (%s): running=%d helper=%d map=%@ (%d,%d) preset=%ld state=%d",
+            reason ?: "done", (int)targetBotRun, (int)targetHelper, cfg.targetMapName ?: @"?",
+            cfg.targetSpot.x, cfg.targetSpot.y, (long)cfg.selectedLevelPreset, (int)g_botState);
 }
 
 static bool rolMaybeStartPostQ150ValuablesTrade(void *bootstrap, void *login, ROLSettings *cfg) {
@@ -32574,9 +32796,11 @@ static bool rolMaybeStartPostQ150ValuablesTrade(void *bootstrap, void *login, RO
     if (!hasFarmerPreciousItemsToTrade(login, cfg)) return false;
 
     int curSelPreset = (int)cfg.selectedLevelPreset;
-    bool wasOnTempOrDefaultMap = (curSelPreset == 0 || curSelPreset == 1 || curSelPreset == 2 || curSelPreset == 3 ||
-                                  curSelPreset == 5 || curSelPreset == 8 || curSelPreset == 14 || curSelPreset == 15 ||
-                                  curSelPreset == 16 || curSelPreset == 17);
+    bool wasOnAutoAtlans = (s_q150AutoAssignedAtlans && isPresetAtlansQ150(curSelPreset));
+    bool wasOnTempOrDefaultMap = (isMapBelowDevias34Floor(cfg.targetMapName, curSelPreset, cfg.targetSpot) ||
+                                  curSelPreset == 2 || curSelPreset == 3 || curSelPreset == 16 ||
+                                  isPresetLostTowerQ150(curSelPreset) || wasOnAutoAtlans);
+    s_q150AutoAssignedAtlans = NO;
     if (wasOnTempOrDefaultMap && cfg.activeSavedRouteId.length == 0) {
         int postPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
         populateLevelPatrolPreset(cfg, postPreset);
@@ -33365,22 +33589,24 @@ static void hook_GameBootstrap_Update(void *self) {
                     BOOL alreadyReturnedPost150 = [[NSUserDefaults standardUserDefaults] boolForKey:retKey150];
                     int curP150 = (int)cfg.selectedLevelPreset;
                     bool onAutoQ150Atlans = (s_q150AutoAssignedAtlans && isPresetAtlansQ150(curP150));
-                    bool onStarterOrQ150Preset = ((!alreadyReturnedPost150 || onAutoQ150Atlans) &&
-                                                  (curP150 == 0 || curP150 == 1 || isPresetLostTowerQ150(curP150) ||
-                                                   curP150 == 14 || curP150 == 15 || onAutoQ150Atlans) &&
-                                                  cfg.activeSavedRouteId.length == 0);
+                    bool belowDevias34Floor = isMapBelowDevias34Floor(cfg.targetMapName, curP150, cfg.targetSpot);
+                    bool onQ150OnlyPreset = ((!alreadyReturnedPost150 && isPresetLostTowerQ150(curP150)) || onAutoQ150Atlans) &&
+                                            cfg.activeSavedRouteId.length == 0;
                     if (!alreadyReturnedPost150) {
                         [[NSUserDefaults standardUserDefaults] setBool:YES forKey:retKey150];
                     }
                     s_q150AutoAssignedAtlans = NO;
                     s_q150ActiveHuntPreset = -1;
                     s_q150ActiveHuntPhase = 0;
-                    if (onStarterOrQ150Preset) {
+                    if (belowDevias34Floor || onQ150OnlyPreset) {
+                        s_manualMapHoldUntil = 0;
+                        s_manualMapHoldMapIdx = -1;
                         desiredPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
-                        ROL_Log(@"[ROLAuto Progression] 🏆 Nhân vật Lv%d hoàn tất Q150 -> Chuyển từ bãi nhiệm vụ sang %@ (từ nay cho phép chọn tự do mọi Map đa điểm)!",
-                                cfg.heroLevel, isHeroDarkKnightClass(cfg) ? @"Devias 3 (DK)" : @"Devias 4 (Elf)");
+                        ROL_Log(@"[ROLAuto Progression] 🏆 Nhân vật Lv%d (belowD34=%d, q150Preset=%d) -> Đảm bảo bãi farm tối thiểu %@ (giữ nguyên mọi map >= Devias 3+4)!",
+                                cfg.heroLevel, (int)belowDevias34Floor, (int)onQ150OnlyPreset,
+                                isHeroDarkKnightClass(cfg) ? @"Devias 3 (DK)" : @"Devias 4 (Elf)");
                     } else {
-                        // Tôn trọng 100% bãi / lộ trình người dùng đang chọn ở Lv >= 150!
+                        // Tôn trọng 100% bãi / lộ trình người dùng đang chọn ở Lv >= 150 (Devias 3/4, Atlans, Tarkan, Aida, Icarus...)!
                         desiredPreset = -1;
                     }
                 }
@@ -34871,6 +35097,28 @@ static void hook_GameBootstrap_Update(void *self) {
         ROL_Log(@"[ROLQuest150] 🎉 Đã tiến hóa cấp 2 ('%@')! Khôi phục lootQuest=%d và kiểm tra chuyển đồ quý...", s_lastKnownHeroClass, (int)cfg.lootQuest);
         if (rolMaybeStartPostQ150ValuablesTrade(self, loginClient, cfg)) {
             goto run_main_fsm;
+        }
+    }
+
+    if (s_postAnyTradeCheckMinMap) {
+        s_postAnyTradeCheckMinMap = NO;
+        if (cfg.heroLevel >= 150 && g_botState != ROLBotStateDoingPostQuestTrade) {
+            bool wasBelow = isMapBelowDevias34Floor(cfg.targetMapName, cfg.selectedLevelPreset, cfg.targetSpot);
+            enforcePostTradeMinimumDevias34(cfg, "OnTradeResult");
+            if (wasBelow && cfg.isBotRunning) {
+                int tgtM = getMapIndexFromName(cfg.targetMapName);
+                int curM = getCurrentMapIndex(self);
+                int gld = (loginClient && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(loginClient) : 0;
+                if (tgtM >= 0 && curM != tgtM && gld >= 2000 && (now - s_lastWarpTime >= 2.0)) {
+                    int mv = getMoveIndexForWarp(cfg.targetMapName, tgtM, cfg.targetSpot);
+                    if (mv > 0) {
+                        executeWarp(self, mv);
+                        s_lastWarpTime = now;
+                    }
+                }
+                g_corridorStepIdx = -1;
+                g_botState = ROLBotStateNavigatingToSpot;
+            }
         }
     }
 
@@ -41287,7 +41535,7 @@ run_main_fsm:
                 }
                 int targetHome = (g_preTradeSnapshotValid && g_preTradeServerIdx >= 0) ? (int)g_preTradeServerIdx
                                : ((s_homeServer >= 0) ? s_homeServer : (int)cfg.homeServerIdx);
-                if (!isSelfReceiver && targetHome >= 0 && (int)cfg.selectedServerIdx != targetHome && s_appControllerInstance && AppController_BackToServerList) {
+                if (targetHome >= 0 && (int)cfg.selectedServerIdx != targetHome && s_appControllerInstance && AppController_BackToServerList) {
                     ROL_Log(@"[ROLTrade150] 🔄 Đã xong giao dịch. Quay lại Server gốc %d để tiếp tục trạng thái cũ...", targetHome + 1);
                     s_tradeTempTargetServerSwitch = YES;
                     retireBootstrapInstance(self);
