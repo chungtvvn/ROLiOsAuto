@@ -1,0 +1,65 @@
+{
+  "minVersion": "0.4",
+  "headerImage": "https://chungtvvn.github.io/ROLiOsAuto/Banner.png",
+  "tintColor": "#00D8FF",
+  "class": "DepictionTabView",
+  "tabs": [
+    {
+      "tabname": "Chi tiết",
+      "class": "DepictionStackView",
+      "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "ROLAutoPlay Pro v1.2.4 (Rootless arm64)",
+          "useBoldText": true
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "**ROLAutoPlay Pro** là bộ Tweak All-in-One dành cho **Realm of Legends** trên iOS Jailbreak Rootless (`iOS 15.0+`, Dopamine / ElleKit / Palera1n):\n\n- **Auto Farm & Tuần tra đa bãi thông minh**: Devias 3/4, Lost Tower, Atlans 1/2/3, tự né bãi đông và đánh quái xuyên cung đường.\n- **Tối ưu ELF Chuẩn Xác & KS Tốc Độ Cao**: Mở khóa xác nhận sát thương đa mục tiêu (`SendMultiAttack`), chuẩn hoá tầm bắn `<= 5.8` ô, ưu tiên góc quạt xuyên nhiều quái.\n- **Giao diện Siêu Mượt & Ổn Định**: Chống chồng chéo HUD/IMGUI khi đổi server, cuộn mượt trên mọi kích cỡ màn hình.\n- **Kèm sẵn App `ROL Proxy` (`ROLControl.app`) & Watchdog Daemon**: Quản lý SOCKS5 Proxy theo thiết bị và tự động khôi phục kết nối."
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionHeaderView",
+          "title": "Thông tin gói"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Phiên bản",
+          "text": "1.2.4"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Kiến trúc",
+          "text": "iphoneos-arm64 (Rootless /var/jb)"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Hỗ trợ iOS",
+          "text": "iOS 15.0 – 17.x"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Tác giả",
+          "text": "chungtvvn"
+        }
+      ]
+    },
+    {
+      "tabname": "Nhật ký",
+      "class": "DepictionStackView",
+      "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "Phiên bản 1.2.4",
+          "useBoldText": true
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- Khắc phục triệt để hiện tượng chồng chéo giao diện HUD/IMGUI & bảng điều khiển gây crash game.\n- Sửa lỗi ELF bắn trượt (`SendMultiAttack` + `RightButtonCast` + khóa tầm cung chuẩn server) và tăng tốc độ xoay bắn KS.\n- Hỗ trợ cài đặt và cập nhật trực tiếp qua kho Sileo chính thức."
+        }
+      ]
+    }
+  ]
+}

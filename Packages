@@ -1,0 +1,18 @@
+Package: com.blue.rolautoplay
+Name: ROLAutoPlay Pro
+Depends: mobilesubstrate (>= 0.9.5000) | ellekit
+Description: All-in-One Realm of Legends AutoPlay Tweak, Companion Proxy App & Watchdog Daemons (Rootless iOS 15+)
+Maintainer: chungtvvn
+Author: chungtvvn
+Section: Tweaks
+Icon: https://chungtvvn.github.io/ROLiOsAuto/CydiaIcon.png
+SileoDepiction: https://chungtvvn.github.io/ROLiOsAuto/depictions/com.blue.rolautoplay.json
+Architecture: iphoneos-arm64
+Version: 1.2.4
+Installed-Size: 1912
+Filename: ./debs/com.blue.rolautoplay_1.2.4_iphoneos-arm64.deb
+Size: 537306
+MD5sum: 89982495deefe6a3214fccf3ece72df7
+SHA1: d7e8a09607220028529da946206375e7f0c21a54
+SHA256: 3229d23d92b9a09508efa8986c91087d0f22366cca8c60151dabef5c64c8b22d
+
