@@ -204,6 +204,27 @@ static const ROLLevelPatrolPreset g_levelPatrolPresets[] = {
         {48, 20}, {53, 16}, {53, 7},  {48, 21}, {48, 33}, {51, 36}, {53, 41}, {48, 44},
         {48, 54}, {51, 54}
     } },
+    { "losttower2",  "🗼 Lost Tower 2 Hành Lang Bóng Đêm (Lv 95-140)", "LT 2",       "Lost Tower 2",  95, 140, 36, {
+        {241, 229}, {237, 221}, {243, 227}, {246, 220}, {246, 202}, {229, 199}, {213, 191}, {213, 173},
+        {207, 170}, {204, 166}, {198, 167}, {197, 171}, {194, 188}, {189, 192}, {175, 196}, {177, 196},
+        {181, 197}, {187, 213}, {204, 212}, {212, 214}, {208, 219}, {207, 229}, {200, 235}, {192, 236},
+        {193, 248}, {211, 248}, {229, 248}, {211, 248}, {194, 249}, {176, 249}, {188, 248}, {192, 247},
+        {193, 235}, {210, 236}, {227, 234}, {230, 229}
+    } },
+    { "losttower3",  "🗼 Lost Tower 3 Sảnh Pháp Sư & Bò Điên (Lv 105-150)", "LT 3",  "Lost Tower 3", 105, 150, 31, {
+        {86, 174}, {83, 191}, {83, 209}, {83, 227}, {84, 244}, {96, 241}, {99, 224}, {97, 207},
+        {98, 195}, {96, 212}, {96, 230}, {103, 243}, {110, 240}, {114, 236}, {125, 238}, {133, 237},
+        {132, 220}, {129, 212}, {123, 209}, {123, 191}, {120, 176}, {115, 179}, {112, 196}, {110, 213},
+        {109, 230}, {108, 243}, {90, 243}, {84, 240}, {84, 222}, {84, 204}, {84, 186}
+    } },
+    { "losttower4",  "🗼 Lost Tower 4 Tầng Tử Thần & Quỷ Vương (Lv 120-165)", "LT 4", "Lost Tower 4", 120, 165, 15, {
+        {95, 86}, {112, 87}, {130, 87}, {132, 104}, {128, 106}, {114, 104}, {96, 104}, {86, 114},
+        {90, 131}, {107, 134}, {120, 129}, {118, 119}, {101, 120}, {90, 108}, {88, 91}
+    } },
+    { "losttower5",  "🗼 Lost Tower 5 Sảnh Tử Kỵ & Gorgon (Lv 125-175)", "LT 5",     "Lost Tower 5", 125, 175, 15, {
+        {122, 53}, {124, 39}, {124, 21}, {122, 8}, {104, 8}, {86, 8}, {87, 25}, {104, 26},
+        {111, 32}, {109, 41}, {99, 43}, {96, 58}, {102, 58}, {118, 56}, {121, 53}
+    } },
 };
 static const int g_levelPatrolPresetCount = (int)(sizeof(g_levelPatrolPresets) / sizeof(g_levelPatrolPresets[0]));
 
@@ -6407,14 +6428,11 @@ static void executeWarp(void *bootstrap, int moveIndex) {
                     if (slot8Obj && (uintptr_t)slot8Obj > 0x100000000 &&
                         isPetItem(getItemTypeFromByteObj(slot8Obj), slot8Obj, &petKind) && petKind == 2) {
                         int swapSlot = -1;
-                        int emptySlot = -1;
-                        // Ưu tiên 1: Đổi sang Dơi Quỷ (k == 0)
+                        int emptySlot = findFirstEmptyBagSlotForQuiver(login);
+                        // Ưu tiên tìm Dơi Quỷ (k == 0) hoặc ô trống 1x1 thực sự không bị đè bởi đồ 2x2/2x4
                         for (uint32_t s = 12; s < numSlots; s++) {
                             void *bObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
-                            if (!bObj || (uintptr_t)bObj < 0x100000000) {
-                                if (emptySlot < 0) emptySlot = (int)s;
-                                continue;
-                            }
+                            if (!bObj || (uintptr_t)bObj < 0x100000000) continue;
                             int k = -1;
                             if (isPetItem(getItemTypeFromByteObj(bObj), bObj, &k) && k == 0) { // 0 = Satan / Dơi
                                 uint8_t *raw = (uint8_t *)((uintptr_t)bObj + 0x20);
@@ -7044,12 +7062,23 @@ static bool hasFarmerPreciousItemsToTrade(void *login, ROLSettings *cfg);
 static void rolRestorePostTradeState(void *bootstrap, void *player, ROLSettings *cfg, NSTimeInterval now, const char *reason);
 static bool rolMaybeStartPostQ150ValuablesTrade(void *bootstrap, void *login, ROLSettings *cfg);
 
-// Trạng thái theo dõi Nhiệm Vụ 150 (0=Kiểm tra Sebina, 1=Săn Sách Đế Vương LT1/Atlans1, 2=Săn Nước Mắt/Kiếm/Hồn LT7/Atlans2-3, 3=Đã xong)
+// Trạng thái theo dõi Nhiệm Vụ 150 (0=Kiểm tra Sebina, 1=Săn Sách Đế Vương LT1-3/Atlans1, 2=Săn Nước Mắt/Kiếm/Hồn LT4-7/Atlans2-3, 3=Đã xong)
 static int s_q150Phase = 0;
 static NSTimeInterval s_q150HuntStartedAt = 0;
 static BOOL s_q150SavedLootQuest = NO;
 static BOOL s_q150LootOverridden = NO;
 static int s_q150LoadedForCharHash = 0;
+static int s_q150ActiveHuntPreset = -1;
+static int s_q150ActiveHuntPhase = 0;
+static NSTimeInterval s_q150SpotEnteredAt = 0;
+static NSTimeInterval s_q150SpotNextRotateAt = 0;
+static NSTimeInterval s_q150PresetCrowdedUntil[32] = {};
+static NSTimeInterval s_q150PresetLowMonUntil[32] = {};
+static NSTimeInterval s_q150PresetVisitedAt[32] = {};
+static int s_q150LtCrowdStreak = 0;
+static NSTimeInterval s_q150LastLtCrowdHitAt = 0;
+static int s_q150LtEmptyStationStreak = 0;
+static BOOL s_q150AutoAssignedAtlans = NO;
 
 static void persistQ150PhaseForCharacter(NSString *charName, int phase) {
     if (!charName || charName.length == 0 || [charName isEqualToString:@"Đang cập nhật..."]) return;
@@ -9269,13 +9298,10 @@ static void checkAndAutoEquipPet(void *self, void *login, ROLSettings *cfg, NSTi
     if (isNoHornMap) {
         if (currentEquippedPetKind == 2) {
             int swapSlot = -1;
-            int emptySlot = -1;
+            int emptySlot = findFirstEmptyBagSlotForQuiver(login);
             for (uint32_t s = 12; s < numSlots; s++) {
                 void *byteObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
-                if (!byteObj || (uintptr_t)byteObj < 0x100000000) {
-                    if (emptySlot < 0) emptySlot = (int)s;
-                    continue;
-                }
+                if (!byteObj || (uintptr_t)byteObj < 0x100000000) continue;
                 int k = -1;
                 if (isPetItem(getItemTypeFromByteObj(byteObj), byteObj, &k) && k == 0) {
                     uint8_t *raw = (uint8_t *)((uintptr_t)byteObj + 0x20);
@@ -15847,7 +15873,11 @@ input, select { width: 100%; padding: 7px 10px; background: #0b0f19; border: 1px
             <option value="Atlans 2">Atlans 2</option>
             <option value="Atlans 3">Atlans 3</option>
             <option value="LostTower 1">LostTower 1</option>
+            <option value="LostTower 2">LostTower 2</option>
             <option value="LostTower 3">LostTower 3</option>
+            <option value="LostTower 4">LostTower 4</option>
+            <option value="LostTower 5">LostTower 5</option>
+            <option value="LostTower 6">LostTower 6</option>
             <option value="LostTower 7">LostTower 7</option>
             <option value="Tarkan 1">Tarkan 1</option>
             <option value="Tarkan 2">Tarkan 2</option>
@@ -15933,8 +15963,13 @@ input, select { width: 100%; padding: 7px 10px; background: #0b0f19; border: 1px
           <option value="3">❄️ Devias 4 Đồi Tuyết & Lâu Đài Băng (Lv 70-110 - 8 trạm)</option>
           <option value="4">🌊 Atlans 1 Vùng Biển Cạn & Vịnh Bắc (Lv 80-150 - 4 Phân Khu)</option>
           <option value="5">🗼 Lost Tower 1 Toàn Tầng 4 Cánh (Lv 90-130 - 63 trạm)</option>
+          <option value="18">🗼 Lost Tower 2 Hành Lang Bóng Đêm (Lv 95-140 - 36 trạm)</option>
+          <option value="19">🗼 Lost Tower 3 Sảnh Pháp Sư & Bò Điên (Lv 105-150 - 31 trạm)</option>
           <option value="6">💀 Dungeon 3 Sảnh Quái Xà Tinh (Lv 90-150 - 14 trạm)</option>
           <option value="7">🌊 Atlans 2 Rạn San Hô & Biển Bắc (Lv 130-180 - 4 Phân Khu)</option>
+          <option value="20">🗼 Lost Tower 4 Tầng Tử Thần & Quỷ Vương (Lv 120-165 - 15 trạm)</option>
+          <option value="21">🗼 Lost Tower 5 Sảnh Tử Kỵ & Gorgon (Lv 125-175 - 15 trạm)</option>
+          <option value="17">🗼 Lost Tower 6 Toàn Tầng Mê Cung (Lv 130-180 - 42 trạm)</option>
           <option value="8">🗼 Lost Tower 7 Toàn Tầng Đền Balrog (Lv 130-180 - 57 trạm)</option>
           <option value="9">🌊 Atlans 3 Biển Sâu Vepar & Hydra (Lv 150-220 - 4 Phân Khu)</option>
           <option value="10">🏜️ Tarkan 1 Cửa Sa Mạc (Lv 180-240 - 6 trạm)</option>
@@ -18201,6 +18236,8 @@ static void *telemetry_server_worker(void *arg) {
                 @"trade_partner_server": @(cfg.tradePartnerServerIdx + 1),
                 @"q150_evolved": @(isHeroClassEvolved(s_lastKnownHeroClass)),
                 @"q150_phase": @(s_q150Phase),
+                @"q150_active_preset": @(s_q150ActiveHuntPreset),
+                @"q150_using_atlans": @(s_q150AutoAssignedAtlans),
                 @"trade_eligible": @(cfg.heroLevel >= 150 && isHeroClassEvolved(s_lastKnownHeroClass)),
                 @"post_trade_pending": @(g_botState == ROLBotStateDoingPostQuestTrade &&
                                          !(cfg.dailyTradeIsReceiver || (cfg.tradePartnerName.length > 0 && safeHeroName.length > 0 && [safeHeroName caseInsensitiveCompare:cfg.tradePartnerName] == NSOrderedSame)) &&
@@ -23543,10 +23580,39 @@ static bool rotateDeviasSubZoneIfNeeded(ROLSettings *cfg, bool forceFromCrowd, N
     return true;
 }
 
+static inline bool isPresetLostTowerQ150(int preset) {
+    return (preset == 5 || preset == 18 || preset == 19 || preset == 20 || preset == 21 || preset == 17 || preset == 8);
+}
+
+static inline bool isPresetAtlansQ150(int preset) {
+    return (preset == 4 || preset == 7 || preset == 9);
+}
+
+static inline bool isPresetValidForQuest150Phase(int preset, int qPhase) {
+    if (qPhase == 1) {
+        // Q1 (Sách Đế Vương 14:23): Lost Tower 1, 2, 3 hoặc Atlans 1 (Vepar / Bahamut / Valkyrie)
+        return (preset == 5 || preset == 18 || preset == 19 || preset == 4);
+    }
+    if (qPhase == 2) {
+        // Q2 (Nước Mắt / Thanh Kiếm Gãy / Linh Hồn Phù Thủy): Lost Tower 4, 5, 6, 7 hoặc Atlans 2, 3
+        return (preset == 8 || preset == 17 || preset == 21 || preset == 20 || preset == 7 || preset == 9);
+    }
+    return false;
+}
+
+static bool rotateQuest150SpotIfCrowded(ROLSettings *cfg, bool forceFromCrowd, bool fromLostTowerCrowd, NSString *reasonTag);
+
 static int pickNextAtlansSubZone(ROLSettings *cfg, int desiredFloor, bool forceChange, NSTimeInterval now) {
     uint32_t seed = ensureCharacterPatrolPersonality(cfg);
     int curM = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : -1;
     bool alreadyInAtlans = (curM == 7 && cfg.currentCoord.x > 0 && cfg.currentCoord.y > 0 && !isInsideTownSafezone(7, cfg.currentCoord));
+    bool q150ActiveNow = (cfg && cfg.heroLevel >= 150 && cfg.autoQuest150Enabled &&
+                          !isHeroClassEvolved(s_lastKnownHeroClass) && s_q150Phase >= 1 && s_q150Phase <= 2);
+
+    if (q150ActiveNow) {
+        if (s_q150Phase == 1) desiredFloor = 1;
+        else if (s_q150Phase == 2 && desiredFloor < 2) desiredFloor = 2;
+    }
 
     int baseStart = (desiredFloor == 1) ? 0 : ((desiredFloor == 2) ? 4 : 8);
     if (!forceChange && s_activeAtlansSubZoneIdx >= baseStart && s_activeAtlansSubZoneIdx < baseStart + 4 &&
@@ -23558,11 +23624,18 @@ static int pickNextAtlansSubZone(ROLSettings *cfg, int desiredFloor, bool forceC
     double bestScore = -1e12;
     for (int z = 0; z < 12; z++) {
         int fl = g_atlansSubZones[z].atlansFloor;
-        // Ưu tiên 4 phân khu thuộc đúng tầng Atlans người chơi chọn; chỉ tràn sang tầng kế cận khi cả 4 phân khu cùng tầng đều đang đông!
-        if (fl != desiredFloor && !(forceChange && abs(fl - desiredFloor) == 1 && (cfg.heroLevel >= 145 || fl <= desiredFloor))) continue;
+        if (q150ActiveNow) {
+            // Khi đang làm Nhiệm Vụ 150: giữ chặt đúng tầng Atlans rớt vật phẩm nhiệm vụ (Q1 -> Atlans 1; Q2 -> Atlans 2 & 3)
+            if (s_q150Phase == 1 && fl != 1) continue;
+            if (s_q150Phase == 2 && fl < 2) continue;
+            if (s_q150Phase == 2 && fl == 3 && now < s_q150PresetCrowdedUntil[9]) continue;
+        } else {
+            // Ưu tiên 4 phân khu thuộc đúng tầng Atlans người chơi chọn; chỉ tràn sang tầng kế cận khi cả 4 phân khu cùng tầng đều đang đông!
+            if (fl != desiredFloor && !(forceChange && abs(fl - desiredFloor) == 1 && (cfg.heroLevel >= 145 || fl <= desiredFloor))) continue;
+        }
         if (forceChange && z == s_activeAtlansSubZoneIdx) continue;
 
-        double sc = (fl == desiredFloor) ? 800.0 : 120.0;
+        double sc = (fl == desiredFloor) ? 800.0 : (q150ActiveNow ? 520.0 : 120.0);
         if (now < s_atlansSubZoneCrowdedUntil[z]) sc -= 2500.0;
         if (now < s_atlansSubZoneLowMonUntil[z]) sc -= 900.0;
         if (s_atlansSubZoneVisitedAt[z] > 0) {
@@ -23610,6 +23683,24 @@ static bool rotateAtlansSubZoneIfNeeded(ROLSettings *cfg, bool forceFromCrowd, N
         }
     }
 
+    bool q150ActiveA = (cfg.heroLevel >= 150 && cfg.autoQuest150Enabled &&
+                        !isHeroClassEvolved(s_lastKnownHeroClass) && s_q150Phase >= 1 && s_q150Phase <= 2);
+    if (forceFromCrowd && q150ActiveA) {
+        int freeValidAtlans = 0;
+        for (int z = 0; z < 12; z++) {
+            int fl = g_atlansSubZones[z].atlansFloor;
+            if (s_q150Phase == 1 && fl != 1) continue;
+            if (s_q150Phase == 2 && fl < 2) continue;
+            if (s_q150Phase == 2 && fl == 3 && now < s_q150PresetCrowdedUntil[9]) continue;
+            if (z != s_activeAtlansSubZoneIdx && now >= s_atlansSubZoneCrowdedUntil[z] && now >= s_atlansSubZoneLowMonUntil[z]) {
+                freeValidAtlans++;
+            }
+        }
+        if (freeValidAtlans == 0) {
+            return rotateQuest150SpotIfCrowded(cfg, true, false, reasonTag ?: @"Atlans đông -> đổi tầng Q150");
+        }
+    }
+
     int desiredFloor = (cfg.selectedLevelPreset == 4) ? 1 : ((cfg.selectedLevelPreset == 7) ? 2 : 3);
     int newZ = pickNextAtlansSubZone(cfg, desiredFloor, true, now);
     if (newZ < 0 || newZ >= 12) return false;
@@ -23621,6 +23712,12 @@ static bool rotateAtlansSubZoneIfNeeded(ROLSettings *cfg, bool forceFromCrowd, N
     const ROLAtlansSubZone *zone = &g_atlansSubZones[newZ];
     NSString *mapName = (zone->atlansFloor == 1) ? @"Atlans 1" : ((zone->atlansFloor == 2) ? @"Atlans 2" : @"Atlans 3");
     int mappedPreset = (zone->atlansFloor == 1) ? 4 : ((zone->atlansFloor == 2) ? 7 : 9);
+    if (q150ActiveA) {
+        s_q150ActiveHuntPreset = mappedPreset;
+        s_q150ActiveHuntPhase = s_q150Phase;
+        s_q150SpotEnteredAt = now;
+        s_q150SpotNextRotateAt = now + 330.0 + (double)arc4random_uniform(150);
+    }
 
     [cfg.customPatrolWaypoints removeAllObjects];
     for (int i = 0; i < zone->pointCount; i++) {
@@ -23659,6 +23756,148 @@ static bool rotateAtlansSubZoneIfNeeded(ROLSettings *cfg, bool forceFromCrowd, N
     ROL_Log(@"[ROLAuto AtlansZone] 🌊 '%@' bơi sang Phân Khu [%d/12: %s] (%d trạm tại %@, cách %.1f ô, lý do: %@)!",
             cfg.characterName ?: @"?", newZ + 1, zone->name, zone->pointCount, mapName, bestEntryDist, reasonTag ?: @"xoay vùng");
     recordRolFarmEvent([NSString stringWithFormat:@"🌊 Bơi sang %s (%@)", zone->name, reasonTag ?: @"đổi bãi"]);
+    return true;
+}
+
+static int pickQuest150HuntPreset(ROLSettings *cfg, int qPhase, bool forceChange, bool preferAtlansFromCrowd, NSTimeInterval now) {
+    if (qPhase != 1 && qPhase != 2) return (qPhase == 2) ? 8 : 5;
+    uint32_t seed = ensureCharacterPatrolPersonality(cfg);
+    if (cfg && cfg.characterName.length > 0) {
+        const char *cn = [cfg.characterName UTF8String];
+        uint32_t h = 2166136261u;
+        while (cn && *cn) { h ^= (uint8_t)(*cn++); h *= 16777619u; }
+        seed ^= h;
+    }
+
+    int curSel = cfg ? (int)cfg.selectedLevelPreset : -1;
+    if (!forceChange && s_q150ActiveHuntPhase == qPhase && isPresetValidForQuest150Phase(curSel, qPhase) &&
+        curSel >= 0 && curSel < 32 && now >= s_q150PresetCrowdedUntil[curSel] &&
+        (s_q150SpotNextRotateAt > 0.0 && now < s_q150SpotNextRotateAt)) {
+        s_q150ActiveHuntPreset = curSel;
+        return curSel;
+    }
+    if (!forceChange && s_q150ActiveHuntPhase == qPhase && isPresetValidForQuest150Phase(s_q150ActiveHuntPreset, qPhase) &&
+        s_q150ActiveHuntPreset >= 0 && s_q150ActiveHuntPreset < 32 &&
+        now >= s_q150PresetCrowdedUntil[s_q150ActiveHuntPreset] &&
+        (s_q150SpotNextRotateAt > 0.0 && now < s_q150SpotNextRotateAt)) {
+        return s_q150ActiveHuntPreset;
+    }
+
+    static const int kPhase1Pool[4] = { 5, 18, 19, 4 };          // LT 1, LT 2, LT 3, Atlans 1
+    static const int kPhase2Pool[6] = { 8, 17, 21, 20, 7, 9 };   // LT 7, LT 6, LT 5, LT 4, Atlans 2, Atlans 3
+    const int *pool = (qPhase == 1) ? kPhase1Pool : kPhase2Pool;
+    int poolCount = (qPhase == 1) ? 4 : 6;
+
+    // Nếu nhiều tầng Lost Tower trong pha hiện tại đã đánh dấu đông -> tự động ưu tiên nhảy sang Atlans làm cho nhanh!
+    int crowdedLtFloors = 0;
+    for (int i = 0; i < poolCount; i++) {
+        int p = pool[i];
+        if (isPresetLostTowerQ150(p) && p < 32 && (now < s_q150PresetCrowdedUntil[p] || now < s_q150PresetLowMonUntil[p])) {
+            crowdedLtFloors++;
+        }
+    }
+    bool boostAtlans = preferAtlansFromCrowd || (crowdedLtFloors >= 1);
+
+    int bestPreset = pool[0];
+    double bestScore = -1e12;
+    for (int i = 0; i < poolCount; i++) {
+        int p = pool[i];
+        if (forceChange && p == curSel) continue;
+
+        double sc = 100.0;
+        // Điểm nền theo mật độ quái nhiệm vụ chuẩn:
+        if (qPhase == 1) {
+            if (p == 5) sc += 240.0;       // Lost Tower 1 (rộng 4 cánh)
+            else if (p == 4) sc += 210.0;  // Atlans 1 (4 phân khu biển)
+            else if (p == 18) sc += 195.0; // Lost Tower 2 (36 trạm)
+            else if (p == 19) sc += 185.0; // Lost Tower 3 (31 trạm)
+        } else {
+            if (p == 8) sc += 250.0;       // Lost Tower 7
+            else if (p == 17) sc += 230.0; // Lost Tower 6
+            else if (p == 7) sc += 225.0;  // Atlans 2 (Great Bahamut / Silver Valkyrie rất nhanh & êm)
+            else if (p == 9) sc += 175.0;  // Atlans 3 (Lizard King / Hydra)
+            else if (p == 21) sc += 190.0; // Lost Tower 5
+            else if (p == 20) sc += 175.0; // Lost Tower 4
+        }
+
+        if (boostAtlans && isPresetAtlansQ150(p)) {
+            // Khi Lost Tower đông người / bị vét sạch quái -> Ưu tiên nhảy thẳng sang Atlans 1, 2, 3 làm Q150 siêu tốc!
+            sc += (p == 7) ? 1080.0 : ((p == 4) ? 1050.0 : 920.0);
+        }
+
+        if (p >= 0 && p < 32) {
+            if (now < s_q150PresetCrowdedUntil[p]) {
+                sc -= 2900.0 + (s_q150PresetCrowdedUntil[p] - now) * 0.4;
+            }
+            if (now < s_q150PresetLowMonUntil[p]) {
+                sc -= 1350.0 + (s_q150PresetLowMonUntil[p] - now) * 0.3;
+            }
+            if (s_q150PresetVisitedAt[p] > 0.0) {
+                double ago = now - s_q150PresetVisitedAt[p];
+                if (ago < 480.0) sc -= (480.0 - ago) * 0.9;
+            }
+        }
+
+        if (isPresetAtlansQ150(p)) {
+            int fl = (p == 4) ? 1 : ((p == 7) ? 2 : 3);
+            int baseZ = (fl - 1) * 4;
+            int freeSub = 0;
+            for (int z = baseZ; z < baseZ + 4; z++) {
+                if (now >= s_atlansSubZoneCrowdedUntil[z] && now >= s_atlansSubZoneLowMonUntil[z]) freeSub++;
+            }
+            if (freeSub == 0) sc -= 2600.0;
+            else sc += (double)freeSub * 65.0;
+        }
+
+        // Phân tán theo cá tính nhân vật để nhiều máy lên Lv 150 cùng lúc không dồn chung 1 tầng
+        sc += (double)(((seed >> (i * 2)) ^ (uint32_t)(p * 53)) % 140u);
+        sc += (double)arc4random_uniform(75);
+
+        if (sc > bestScore) {
+            bestScore = sc;
+            bestPreset = p;
+        }
+    }
+
+    s_q150ActiveHuntPreset = bestPreset;
+    s_q150ActiveHuntPhase = qPhase;
+    s_q150SpotEnteredAt = now;
+    s_q150SpotNextRotateAt = now + 320.0 + (double)arc4random_uniform(140); // Đổi bãi mới sau 5.3..7.6 phút nếu chưa rớt đồ
+    s_q150LtCrowdStreak = 0;
+    s_q150LtEmptyStationStreak = 0;
+    if (isPresetAtlansQ150(bestPreset)) {
+        s_q150AutoAssignedAtlans = YES;
+    }
+    return bestPreset;
+}
+
+static bool rotateQuest150SpotIfCrowded(ROLSettings *cfg, bool forceFromCrowd, bool fromLostTowerCrowd, NSString *reasonTag) {
+    if (!cfg || !cfg.isBotRunning || !cfg.autoQuest150Enabled) return false;
+    if (cfg.heroLevel < 150 || isHeroClassEvolved(s_lastKnownHeroClass) || s_q150Phase < 1 || s_q150Phase > 2) return false;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+
+    int curP = (int)cfg.selectedLevelPreset;
+    if (curP >= 0 && curP < 32) {
+        s_q150PresetVisitedAt[curP] = now;
+        if (forceFromCrowd) {
+            if (reasonTag && ([reasonTag containsString:@"vắng quái"] || [reasonTag containsString:@"ít quái"])) {
+                s_q150PresetLowMonUntil[curP] = now + 450.0;
+            } else {
+                s_q150PresetCrowdedUntil[curP] = now + 780.0; // Né tầng đông người 13 phút
+            }
+        }
+    }
+
+    int nextPreset = pickQuest150HuntPreset(cfg, s_q150Phase, true, fromLostTowerCrowd, now);
+    if (nextPreset < 0 || nextPreset >= g_levelPatrolPresetCount || nextPreset == curP) return false;
+
+    applyLevelPatrolPreset(cfg, nextPreset);
+    [cfg save];
+    NSString *destMap = cfg.targetMapName ?: [NSString stringWithUTF8String:g_levelPatrolPresets[nextPreset].mapName];
+    ROL_Log(@"[ROLQuest150] 🌊 Đổi bãi săn Q150 (Pha %d) từ Preset %d -> Preset %d [%@] (lý do: %@)!",
+            s_q150Phase, curP, nextPreset, destMap, reasonTag ?: @"đổi bãi vắng");
+    recordRolFarmEvent([NSString stringWithFormat:@"🌊 Q150 Pha %d sang %@ (%@)", s_q150Phase, destMap, reasonTag ?: @"né đông"]);
+    g_statusText = [NSString stringWithFormat:@"🌊 Q150 đông người -> Chuyển sang [%@] làm cho nhanh...", destMap];
     return true;
 }
 
@@ -23832,8 +24071,9 @@ static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
         }
         cfg.targetSpot = azone->points[0];
         totalAdded = azone->pointCount;
-        mapName = (atlFloor == 1) ? @"Atlans 1" : ((atlFloor == 2) ? @"Atlans 2" : @"Atlans 3");
-        idx = (atlFloor == 1) ? 4 : ((atlFloor == 2) ? 7 : 9);
+        int effFloor = azone->atlansFloor;
+        mapName = (effFloor == 1) ? @"Atlans 1" : ((effFloor == 2) ? @"Atlans 2" : @"Atlans 3");
+        idx = (effFloor == 1) ? 4 : ((effFloor == 2) ? 7 : 9);
         ROL_Log(@"[ROLAuto AtlansZone] 🌊 Nạp Phân Khu Atlans [%d/12: %s] (%d trạm, %@) cho '%@' (Lv=%ld, dir=%d)!",
                 azIdx + 1, azone->name, totalAdded, mapName, cfg.characterName ?: @"?", (long)cfg.heroLevel, s_charPatrolDir);
     } else {
@@ -23894,9 +24134,13 @@ static int findPatrolPresetForMapName(NSString *mapName) {
     if ([lower isEqualToString:@"atlans 1"] || [lower isEqualToString:@"atlans"] || [lower isEqualToString:@"atlan"] || [lower isEqualToString:@"atlan 1"]) return 4;
     if ([lower isEqualToString:@"atlans 2"] || [lower isEqualToString:@"alans 2"] || [lower isEqualToString:@"atlan 2"]) return 7;
     if ([lower isEqualToString:@"atlans 3"] || [lower isEqualToString:@"alans 3"] || [lower isEqualToString:@"atlan 3"]) return 9;
-    if ([lower isEqualToString:@"lost tower 1"] || [lower isEqualToString:@"lost tower"]) return 5;
-    if ([lower isEqualToString:@"lost tower 6"]) return 17;
-    if ([lower isEqualToString:@"lost tower 7"]) return 8;
+    if ([lower isEqualToString:@"lost tower 1"] || [lower isEqualToString:@"losttower 1"] || [lower isEqualToString:@"lost tower"] || [lower isEqualToString:@"losttower"]) return 5;
+    if ([lower isEqualToString:@"lost tower 2"] || [lower isEqualToString:@"losttower 2"]) return 18;
+    if ([lower isEqualToString:@"lost tower 3"] || [lower isEqualToString:@"losttower 3"]) return 19;
+    if ([lower isEqualToString:@"lost tower 4"] || [lower isEqualToString:@"losttower 4"]) return 20;
+    if ([lower isEqualToString:@"lost tower 5"] || [lower isEqualToString:@"losttower 5"]) return 21;
+    if ([lower isEqualToString:@"lost tower 6"] || [lower isEqualToString:@"losttower 6"]) return 17;
+    if ([lower isEqualToString:@"lost tower 7"] || [lower isEqualToString:@"losttower 7"]) return 8;
     if ([lower isEqualToString:@"dungeon 3"]) return 6;
     if ([lower isEqualToString:@"tarkan 1"] || [lower isEqualToString:@"tarkan"]) return 10;
     if ([lower isEqualToString:@"tarkan 2"]) return 11;
@@ -33006,16 +33250,10 @@ static void hook_GameBootstrap_Update(void *self) {
         static int s_lastPresetChecked = -1;
         if (cfg.combatMode == 2 && cfg.isBotRunning && cfg.selectedLevelPreset > 1 && cfg.selectedLevelPreset < g_levelPatrolPresetCount) {
             int pIdx = (int)cfg.selectedLevelPreset;
+            bool isDynamicSubZonePreset = (pIdx == 2 || pIdx == 3 || pIdx == 16 || pIdx == 4 || pIdx == 7 || pIdx == 9);
             int expected = g_levelPatrolPresets[pIdx].pointCount;
             bool devias3NeedsCleanLos = false;
-            if (pIdx == 2 && cfg.customPatrolWaypoints.count == 20) {
-                TileCoord wp0 = {0, 0}, wp9 = {0, 0};
-                [cfg.customPatrolWaypoints[0] getValue:&wp0];
-                [cfg.customPatrolWaypoints[9] getValue:&wp9];
-                // Tự động nâng cấp mọi preset Devias 3 cũ (đầu cầu wd=1 tại 168,222 hoặc lấn x<=128 Devias 4) sang bãi Cầu Tuyết & Yeti mới (176,223, x>=134, 100% LOS)
-                if (wp0.x != 176 || wp0.y != 223 || wp9.x <= 128) devias3NeedsCleanLos = true;
-            }
-            if (s_lastPresetChecked != pIdx && (((int)cfg.customPatrolWaypoints.count != expected && expected > 0) || devias3NeedsCleanLos)) {
+            if (!isDynamicSubZonePreset && s_lastPresetChecked != pIdx && (((int)cfg.customPatrolWaypoints.count != expected && expected > 0) || devias3NeedsCleanLos)) {
                 s_lastPresetChecked = pIdx;
                 ROL_Log(@"[ROLAuto Preset] 🔄 Cập nhật tọa độ sạch LOS bãi [%s] (%lu -> %d điểm)!",
                         g_levelPatrolPresets[pIdx].label, (unsigned long)cfg.customPatrolWaypoints.count, expected);
@@ -33094,15 +33332,14 @@ static void hook_GameBootstrap_Update(void *self) {
             } else if (lvl >= 150) {
                 restoreQ150PhaseIfNeeded(cfg.characterName);
                 if (cfg.autoQuest150Enabled && !isHeroClassEvolved(s_lastKnownHeroClass) && s_q150Phase < 3) {
-                    // Q150 Lần 1: Lost Tower 1 | Q150 Lần 2: Lost Tower 6 hoặc Lost Tower 7
+                    // Q150 Lần 1: Lost Tower 1..3 + Atlans 1 | Q150 Lần 2: Lost Tower 4..7 + Atlans 2..3 (tự nhảy sang Atlans khi đông!)
                     int qSubP = getHeroClassQuestItemSub(cfg);
                     if (s_q150Phase == 1 && !heroHasInventoryItem(14, 23)) {
                         if (s_q150HuntStartedAt <= 0) s_q150HuntStartedAt = now;
-                        desiredPreset = 5; // Lost Tower 1 (Lần 1)
+                        desiredPreset = pickQuest150HuntPreset(cfg, 1, false, false, now);
                     } else if (s_q150Phase == 2 && !heroHasInventoryItem(14, qSubP)) {
                         if (s_q150HuntStartedAt <= 0) s_q150HuntStartedAt = now;
-                        int q2Cycle = ((int)((now - s_q150HuntStartedAt) / 360.0)) % 2;
-                        desiredPreset = (q2Cycle == 0) ? 8 : 17; // Lost Tower 7 <-> Lost Tower 6 (đổi mỗi 6 phút)
+                        desiredPreset = pickQuest150HuntPreset(cfg, 2, false, false, now);
                     } else {
                         desiredPreset = isHeroDarkKnightClass(cfg) ? 2 : 3; // Chờ / quay về phân khu riêng (DK: Devias 3, Elf: Devias 4)
                     }
@@ -33119,7 +33356,7 @@ static void hook_GameBootstrap_Update(void *self) {
                     }
                 } else {
                     // Sau khi hoàn tất 2 nhiệm vụ Lv150 (hoặc tắt autoQuest150):
-                    // CHỈ tự động trả nhân vật về Devias 3/4 ĐÚNG 1 LẦN nếu nhân vật vẫn đang kẹt trên bãi Q150 (Lost Tower 1/6/7)
+                    // CHỈ tự động trả nhân vật về Devias 3/4 ĐÚNG 1 LẦN nếu nhân vật vẫn đang kẹt trên bãi Q150 (Lost Tower 1..7 hoặc Atlans do Q150 tự gán)
                     // hoặc bãi tân thủ (Noria/Lorencia/Devias 1-2).
                     // Nếu người chơi đã chủ động chọn map/bãi khác (Atlans 1/2/3, Tarkan, Dungeon 3, Aida, Icarus, hoặc Lộ trình tùy chỉnh),
                     // TUYỆT ĐỐI GIỮ NGUYÊN map người chơi đã chọn, KHÔNG ép quay lại Devias!
@@ -33127,13 +33364,17 @@ static void hook_GameBootstrap_Update(void *self) {
                     NSString *retKey150 = [@"ROL_PostQ150DefaultReturned_" stringByAppendingString:ck150];
                     BOOL alreadyReturnedPost150 = [[NSUserDefaults standardUserDefaults] boolForKey:retKey150];
                     int curP150 = (int)cfg.selectedLevelPreset;
-                    bool onStarterOrQ150Preset = (!alreadyReturnedPost150 &&
-                                                  (curP150 == 0 || curP150 == 1 || curP150 == 5 || curP150 == 8 ||
-                                                   curP150 == 14 || curP150 == 15 || curP150 == 17) &&
+                    bool onAutoQ150Atlans = (s_q150AutoAssignedAtlans && isPresetAtlansQ150(curP150));
+                    bool onStarterOrQ150Preset = ((!alreadyReturnedPost150 || onAutoQ150Atlans) &&
+                                                  (curP150 == 0 || curP150 == 1 || isPresetLostTowerQ150(curP150) ||
+                                                   curP150 == 14 || curP150 == 15 || onAutoQ150Atlans) &&
                                                   cfg.activeSavedRouteId.length == 0);
                     if (!alreadyReturnedPost150) {
                         [[NSUserDefaults standardUserDefaults] setBool:YES forKey:retKey150];
                     }
+                    s_q150AutoAssignedAtlans = NO;
+                    s_q150ActiveHuntPreset = -1;
+                    s_q150ActiveHuntPhase = 0;
                     if (onStarterOrQ150Preset) {
                         desiredPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
                         ROL_Log(@"[ROLAuto Progression] 🏆 Nhân vật Lv%d hoàn tất Q150 -> Chuyển từ bãi nhiệm vụ sang %@ (từ nay cho phép chọn tự do mọi Map đa điểm)!",
@@ -34386,6 +34627,17 @@ static void hook_GameBootstrap_Update(void *self) {
                 populateLevelPatrolPreset(cfg, inLorB ? 1 : 0);
                 [cfg save];
                 g_statusText = inLorB ? @"🛡️ Chết lặp 3 lần -> Khóa tầng Lorencia an toàn 15 phút!" : @"🛡️ Chết lặp 3 lần -> Khóa tầng Noria an toàn 15 phút!";
+            } else if (cfg.heroLevel >= 150 && cfg.autoQuest150Enabled && !isHeroClassEvolved(s_lastKnownHeroClass) &&
+                       s_q150Phase == 2 && cfg.selectedLevelPreset == 9) {
+                // Đang làm Q150 Pha 2 tại Atlans 3 mà chết lặp do Hydra mạnh -> Lùi ngay về Atlans 2 / Lost Tower 6 an toàn!
+                s_q150PresetCrowdedUntil[9] = now + 1800.0;
+                int safeQ2Preset = pickQuest150HuntPreset(cfg, 2, true, true, now);
+                s_deathGuardStatus = @"Lùi Atlans 2 (Q150)";
+                ROL_Log(@"[ROLAuto DeathGuard] 🛡️ Chết lặp tại Atlans 3 khi làm Q150 -> Hạ về Preset %d [%s] an toàn!",
+                        safeQ2Preset, g_levelPatrolPresets[safeQ2Preset].mapName);
+                applyLevelPatrolPreset(cfg, safeQ2Preset);
+                [cfg save];
+                g_statusText = [NSString stringWithFormat:@"🛡️ Hạ tầng Q150 an toàn -> %@!", cfg.targetMapName];
             } else if (cfg.smartFreeServerEnabled && !isHighLevelKeepUserServer(cfg) &&
                        s_appControllerInstance && AppController_BackToServerList &&
                        (now - s_lastDeathGuardServerSwitch >= 1800.0)) {
@@ -36584,11 +36836,25 @@ run_main_fsm:
                 bool nearbyIsFriendlyFarmer = false;
                 int nearbyCompCount = 0;
                 bool checkFriendlySpread = (cfg.isFarmer && cfg.combatMode == 2 && !cfg.partyFollowLeaderEnabled && !cfg.elfPocketBuffEnabled);
+                bool activeQ150InLt = (curMapSweep == 4 && cfg.heroLevel >= 150 && cfg.autoQuest150Enabled &&
+                                       !isHeroClassEvolved(s_lastKnownHeroClass) && s_q150Phase >= 1 && s_q150Phase <= 2);
                 if (now - s_lastCrowdSkipTime >= 10.0 && now - s_lastStrangerProbeAt >= 1.0) {
                     s_lastStrangerProbeAt = now;
                     bool isFriend = false;
                     NSString *probeCompetitor = nil;
-                    nearbyCompCount = countCompetingPlayersInArea(self, 12, checkFriendlySpread, &probeCompetitor, &isFriend);
+                    int probeRange = activeQ150InLt ? 20 : 12;
+                    nearbyCompCount = countCompetingPlayersInArea(self, probeRange, checkFriendlySpread, &probeCompetitor, &isFriend);
+                    if (activeQ150InLt && nearbyCompCount > 0) {
+                        // Trong Lost Tower: nếu vừa bước vào tầng mà đã thấy >= 2 người đang săn trên tầng (>= 18s dwell) -> chuyển sang Atlans luôn!
+                        if (nearbyCompCount >= 2 && (s_q150SpotEnteredAt <= 0 || (now - s_q150SpotEnteredAt) >= 18.0)) {
+                            s_lastCrowdSkipTime = now;
+                            s_crowdFirstSeenAt = 0;
+                            NSString *whyLt = [NSString stringWithFormat:@"LostTower đông %d người ('%@')", nearbyCompCount, probeCompetitor ?: @"Player"];
+                            if (rotateQuest150SpotIfCrowded(cfg, true, true, whyLt)) {
+                                break;
+                            }
+                        }
+                    }
                     s_cachedNearbyCompetitors = nearbyCompCount;
                     if (probeCompetitor && nearbyCompCount > 0) {
                         if (s_crowdFirstSeenAt <= 0 || now - s_crowdLastSeenAt > 4.0) s_crowdFirstSeenAt = now;
@@ -36666,6 +36932,28 @@ run_main_fsm:
                                     break;
                                 }
                             }
+                        } else if (curMForCrowd == 4 && cfg.heroLevel >= 150 && cfg.autoQuest150Enabled &&
+                                   !isHeroClassEvolved(s_lastKnownHeroClass) && s_q150Phase >= 1 && s_q150Phase <= 2) {
+                            // Đang làm Nhiệm Vụ 150 ở Lost Tower 1..7 mà đông người -> nhảy sang Atlans 1, 2, 3 làm cho nhanh!
+                            if (s_q150LastLtCrowdHitAt > 0 && (now - s_q150LastLtCrowdHitAt <= 150.0)) {
+                                s_q150LtCrowdStreak++;
+                            } else {
+                                s_q150LtCrowdStreak = 1;
+                            }
+                            s_q150LastLtCrowdHitAt = now;
+                            bool heavyLtCrowd = (nearbyCompCount >= 2);
+                            int needStreakLt = heavyLtCrowd ? 1 : 2;
+                            double needDwellLt = heavyLtCrowd ? 18.0 : (nearbyIsFriendlyFarmer ? 25.0 : 32.0);
+                            bool ltDwellOk = (s_q150SpotEnteredAt <= 0 || (now - s_q150SpotEnteredAt) >= needDwellLt);
+                            if (s_q150LtCrowdStreak >= needStreakLt && ltDwellOk) {
+                                s_q150LtCrowdStreak = 0;
+                                NSString *whyLt = heavyLtCrowd
+                                    ? [NSString stringWithFormat:@"LostTower đông %d người -> sang Atlans", nearbyCompCount]
+                                    : [NSString stringWithFormat:@"tránh KS '%@' -> sang Atlans", nearbyStranger ?: @"Player"];
+                                if (rotateQuest150SpotIfCrowded(cfg, true, true, whyLt)) {
+                                    break;
+                                }
+                            }
                         }
                     } else {
                         if (getCurrentMapIndex(self) == 2 && (cfg.selectedLevelPreset == 2 || cfg.selectedLevelPreset == 3 || cfg.selectedLevelPreset == 16)) {
@@ -36689,6 +36977,19 @@ run_main_fsm:
                             if (s_atlansEmptyStationStreak >= 3 && (s_atlansSubZoneEnteredAt <= 0 || (now - s_atlansSubZoneEnteredAt) >= 40.0)) {
                                 s_atlansEmptyStationStreak = 0;
                                 if (rotateAtlansSubZoneIfNeeded(cfg, true, @"bãi ít quái -> bơi sang rạn mới")) {
+                                    break;
+                                }
+                            }
+                        } else if (getCurrentMapIndex(self) == 4 && cfg.heroLevel >= 150 && cfg.autoQuest150Enabled &&
+                                   !isHeroClassEvolved(s_lastKnownHeroClass) && s_q150Phase >= 1 && s_q150Phase <= 2) {
+                            if (s_cachedMonstersNear == 0) {
+                                s_q150LtEmptyStationStreak++;
+                            } else {
+                                s_q150LtEmptyStationStreak = 0;
+                            }
+                            if (s_q150LtEmptyStationStreak >= 4 && (s_q150SpotEnteredAt <= 0 || (now - s_q150SpotEnteredAt) >= 35.0)) {
+                                s_q150LtEmptyStationStreak = 0;
+                                if (rotateQuest150SpotIfCrowded(cfg, true, true, @"LostTower vắng quái -> sang Atlans")) {
                                     break;
                                 }
                             }
@@ -39631,11 +39932,16 @@ run_main_fsm:
                     s_q150LootOverridden = NO;
                 }
                 closeSebinaQuestWindowIfOpen(login);
+                bool wasAutoQ150Atlans = (s_q150AutoAssignedAtlans && isPresetAtlansQ150((int)cfg.selectedLevelPreset));
+                s_q150AutoAssignedAtlans = NO;
+                s_q150ActiveHuntPreset = -1;
+                s_q150ActiveHuntPhase = 0;
                 if (!rolMaybeStartPostQ150ValuablesTrade(self, login, cfg)) {
                     int curSelAfterQ = (int)cfg.selectedLevelPreset;
-                    bool keepUserMapAfterQ = (curSelAfterQ != 0 && curSelAfterQ != 1 && curSelAfterQ != 2 && curSelAfterQ != 3 &&
-                                              curSelAfterQ != 5 && curSelAfterQ != 8 && curSelAfterQ != 14 && curSelAfterQ != 15 &&
-                                              curSelAfterQ != 16 && curSelAfterQ != 17);
+                    bool keepUserMapAfterQ = (!wasAutoQ150Atlans &&
+                                              curSelAfterQ != 0 && curSelAfterQ != 1 && curSelAfterQ != 2 && curSelAfterQ != 3 &&
+                                              !isPresetLostTowerQ150(curSelAfterQ) && curSelAfterQ != 14 && curSelAfterQ != 15 &&
+                                              curSelAfterQ != 16);
                     if (keepUserMapAfterQ && curSelAfterQ >= 0) {
                         applyLevelPatrolPreset(cfg, curSelAfterQ);
                     } else if (!keepUserMapAfterQ && cfg.activeSavedRouteId.length == 0) {
@@ -39672,7 +39978,7 @@ run_main_fsm:
                     persistQ150PhaseForCharacter(cfg.characterName, 2);
                     s_q150HuntStartedAt = now;
                     s_q150WaitCloseUntil = now + 0.55;
-                    recordRolFarmEvent(@"💧 Đã nộp Q1 & nhận Q2 -> Săn tại Lost Tower 6 / 7");
+                    recordRolFarmEvent(@"💧 Đã nộp Q1 & nhận Q2 -> Săn tại Lost Tower 4-7 / Atlans 2-3");
                 }
                 break;
             }
@@ -39680,13 +39986,13 @@ run_main_fsm:
                 if (now >= s_q150WaitCloseUntil) {
                     s_q150WaitCloseUntil = 0;
                     closeSebinaQuestWindowIfOpen(login);
-                    int nextPreset = (s_q150Phase == 2) ? 8 : 5;
+                    int nextPreset = pickQuest150HuntPreset(cfg, (s_q150Phase == 2) ? 2 : 1, true, false, now);
                     applyLevelPatrolPreset(cfg, nextPreset);
                     [cfg save];
                     resetQ150LocalState();
                     g_statusText = (s_q150Phase == 2)
-                        ? @"💧 Đã nhận Q2! Sang Lost Tower 7 săn đồ NV..."
-                        : @"🏹 Đã nhận Q1! Sang Lost Tower 1 săn Sách Đế Vương...";
+                        ? [NSString stringWithFormat:@"💧 Đã nhận Q2! Sang [%@] săn đồ NV...", cfg.targetMapName ?: @"Lost Tower 7"]
+                        : [NSString stringWithFormat:@"🏹 Đã nhận Q1! Sang [%@] săn Sách Đế Vương...", cfg.targetMapName ?: @"Lost Tower 1"];
                 }
                 break;
             }
@@ -39818,9 +40124,9 @@ run_main_fsm:
                             closeSebinaQuestWindowIfOpen(login);
                             break;
                         }
-                        ROL_Log(@"[ROLQuest150] ⚠️ Có đồ Q2 nhưng chưa đủ 2,000,000 Zen (%d) -> Farm Zen tại Lost Tower 7!", heroGold);
+                        ROL_Log(@"[ROLQuest150] ⚠️ Có đồ Q2 nhưng chưa đủ 2,000,000 Zen (%d) -> Farm Zen tại bãi Q150 Pha 2!", heroGold);
                         cfg.lootZen = YES;
-                        applyLevelPatrolPreset(cfg, 8);
+                        applyLevelPatrolPreset(cfg, pickQuest150HuntPreset(cfg, 2, false, false, now));
                         [cfg save];
                         resetQ150LocalState();
                         closeSebinaQuestWindowIfOpen(login);
@@ -39845,7 +40151,7 @@ run_main_fsm:
                         }
                         ROL_Log(@"[ROLQuest150] ⚠️ Có Sách Đế Vương nhưng chưa đủ 1,000,000 Zen (%d)! Tiếp tục farm Zen...", heroGold);
                         cfg.lootZen = YES;
-                        applyLevelPatrolPreset(cfg, 5);
+                        applyLevelPatrolPreset(cfg, pickQuest150HuntPreset(cfg, 1, false, false, now));
                         [cfg save];
                         resetQ150LocalState();
                         closeSebinaQuestWindowIfOpen(login);
@@ -39858,7 +40164,7 @@ run_main_fsm:
                     s_q150WaitQ2AcceptUntil = now + 0.90;
                     g_statusText = @"📜 Đang nộp Sách Đế Vương & nhận tiếp Q2...";
                 }
-                // TH3: Chưa có vật phẩm nào -> Nhận Q1 (lần 1) hoặc đồng bộ lại Q2 (lần 2) rồi ra Lost Tower farm!
+                // TH3: Chưa có vật phẩm nào -> Nhận Q1 (lần 1) hoặc đồng bộ lại Q2 (lần 2) rồi ra Lost Tower 1-7 / Atlans 1-3 farm!
                 else {
                     if (heroGold < 1000000) {
                         if ((uint64_t)heroGold + (uint64_t)vGoldQ >= 1000000ULL) {
@@ -39869,20 +40175,20 @@ run_main_fsm:
                         }
                         ROL_Log(@"[ROLQuest150] ⚠️ Chưa đủ 1,000,000 Zen nhận Q1 (Zen: %d)! Bật nhặt Zen farm tiếp...", heroGold);
                         cfg.lootZen = YES;
-                        applyLevelPatrolPreset(cfg, (s_q150Phase == 2) ? 8 : 5);
+                        applyLevelPatrolPreset(cfg, pickQuest150HuntPreset(cfg, (s_q150Phase == 2) ? 2 : 1, false, false, now));
                         [cfg save];
                         resetQ150LocalState();
                         closeSebinaQuestWindowIfOpen(login);
                         break;
                     }
                     if (s_q150Phase == 2) {
-                        ROL_Log(@"[ROLQuest150] 💧 Đồng bộ lại Nhiệm Vụ 2: SendQuestStateRequest(1, 1) -> Lost Tower 7...");
+                        ROL_Log(@"[ROLQuest150] 💧 Đồng bộ lại Nhiệm Vụ 2: SendQuestStateRequest(1, 1) -> Lost Tower 4-7 / Atlans 2-3...");
                         if (login && MuLoginClient_SendQuestStateRequest) MuLoginClient_SendQuestStateRequest(login, 1, 1);
                         s_q150HuntStartedAt = now;
                         s_q150WaitCloseUntil = now + 0.55;
-                        g_statusText = @"💧 Đã đồng bộ Q2! Sang Lost Tower 7 săn đồ NV...";
+                        g_statusText = @"💧 Đã đồng bộ Q2! Chuẩn bị sang bãi săn đồ NV...";
                     } else {
-                        ROL_Log(@"[ROLQuest150] 📜 Nhận Nhiệm Vụ 1 (Lần 1): SendQuestStateRequest(0, 1) -> Lost Tower 1...");
+                        ROL_Log(@"[ROLQuest150] 📜 Nhận Nhiệm Vụ 1 (Lần 1): SendQuestStateRequest(0, 1) -> Lost Tower 1-3 / Atlans 1...");
                         if (login && MuLoginClient_SendQuestStateRequest) {
                             MuLoginClient_SendQuestStateRequest(login, 0, 1);
                         }
@@ -39890,8 +40196,8 @@ run_main_fsm:
                         persistQ150PhaseForCharacter(cfg.characterName, 1);
                         s_q150HuntStartedAt = now;
                         s_q150WaitCloseUntil = now + 0.55;
-                        recordRolFarmEvent(@"📜 Đã nhận Q1 Sebina -> Săn Sách Đế Vương tại Lost Tower 1");
-                        g_statusText = @"🏹 Đã nhận Q1 Sebina! Sang Lost Tower 1 săn Sách Đế Vương...";
+                        recordRolFarmEvent(@"📜 Đã nhận Q1 Sebina -> Săn Sách Đế Vương (LT 1-3 / Atlans 1)");
+                        g_statusText = @"🏹 Đã nhận Q1 Sebina! Chuẩn bị săn Sách Đế Vương...";
                     }
                 }
             }
