@@ -325,13 +325,40 @@ function isValidIpv4(s) {
 function normalizeProxyObj(p) {
   const host = ((p && p.host) || '').trim();
   const enabled = !!(p && p.enabled && host);
-  return {
+  const rawScope = (p && typeof p.scope === 'string') ? p.scope.trim().toLowerCase() : '';
+  const out = {
     enabled,
     host,
     port: parseInt(p && p.port, 10) || 1080,
     user: ((p && p.user) || '').trim(),
     pass: ((p && p.pass) || '').trim()
   };
+  if (rawScope === 'system' || rawScope === 'game' || rawScope === 'off') {
+    out.scope = rawScope;
+  }
+  if (p && p.return_game !== undefined) {
+    out.return_game = !!p.return_game;
+  }
+  return out;
+}
+
+function buildProxySyncParams(proxy) {
+  const norm = normalizeProxyObj(proxy || {});
+  const params = {
+    action: 'sync_config',
+    proxy_enabled: norm.enabled ? '1' : '0',
+    proxy_host: norm.host || '',
+    proxy_port: String(norm.port || 1080),
+    proxy_user: norm.user || '',
+    proxy_pass: norm.pass || ''
+  };
+  if (norm.scope === 'system' || norm.scope === 'game') {
+    params.proxy_scope = norm.scope;
+  }
+  if (norm.return_game !== undefined) {
+    params.proxy_return_game = norm.return_game ? '1' : '0';
+  }
+  return params;
 }
 
 function buildIpContextMaps() {
@@ -2086,14 +2113,7 @@ app.post('/api/cluster/proxy', async (req, res) => {
   saveClusterConfig();
 
   // Push proxy config to all devices in cluster
-  const syncParams = {
-    action: 'sync_config',
-    proxy_enabled: proxy.enabled ? '1' : '0',
-    proxy_host: proxy.host || '',
-    proxy_port: String(proxy.port || 1080),
-    proxy_user: proxy.user || '',
-    proxy_pass: proxy.pass || ''
-  };
+  const syncParams = buildProxySyncParams(proxy);
   const qs = new URLSearchParams(syncParams).toString();
 
   const results = await Promise.all(cluster.devices.map(ip => fetchDevice(ip, `/cmd?${qs}`, 2500)));
@@ -2126,14 +2146,10 @@ app.post('/api/device/proxy', async (req, res) => {
   saveClusterConfig();
 
   // Đẩy cấu hình Proxy trực tiếp tới thiết bị iOS
-  const syncParams = {
-    action: 'sync_config',
-    proxy_enabled: proxy.enabled ? '1' : '0',
-    proxy_host: proxy.host || '',
-    proxy_port: String(proxy.port || 1080),
-    proxy_user: proxy.user || '',
-    proxy_pass: proxy.pass || ''
-  };
+  const normP = normalizeProxyObj(proxy);
+  clusterConfig.deviceProxies[ip] = normP;
+  saveClusterConfig();
+  const syncParams = buildProxySyncParams(normP);
   const qs = new URLSearchParams(syncParams).toString();
   const result = await fetchDevice(ip, `/cmd?${qs}`, 2500);
 
@@ -2153,13 +2169,17 @@ app.post('/api/device/proxy', async (req, res) => {
   res.json({ success: true, message: `Đã lưu Proxy (${capCheck.groupLabel} — ${capCheck.countAfter}/${MAX_ACCOUNTS_PER_IP} máy) cho ${ip}!`, result });
 });
 
-// Sinh Device ID ngẫu nhiên mới & xóa toàn bộ dữ liệu tài khoản cũ
+// Sinh Device ID ngẫu nhiên mới & xóa toàn bộ dữ liệu game cũ (giữ Proxy, chuyển SOCKS toàn máy khi login lại)
 app.post('/api/device/randomize_device_id', async (req, res) => {
-  const { ip } = req.body;
+  const { ip, proxy_scope, return_game, restart } = req.body || {};
   if (!ip) return res.status(400).json({ success: false, error: 'Thiếu IP thiết bị' });
 
-  console.log(`[DeviceAction] Requesting wipe account data & randomize Device ID on ${ip}...`);
-  const result = await fetchDevice(ip, '/cmd?action=randomize_device_id', 3500);
+  console.log(`[DeviceAction] Requesting full clean wipe & randomize Device ID on ${ip}...`);
+  const cmdParams = { action: 'randomize_device_id' };
+  if (proxy_scope === 'system' || proxy_scope === 'game') cmdParams.proxy_scope = proxy_scope;
+  if (return_game !== undefined) cmdParams.return_game = return_game ? '1' : '0';
+  if (restart !== undefined) cmdParams.restart = restart ? '1' : '0';
+  const result = await fetchDevice(ip, `/cmd?${new URLSearchParams(cmdParams).toString()}`, 4500);
   if (result.ok && result.data) {
     const dev = knownDevices.get(ip);
     if (dev && dev.data) {
@@ -2169,11 +2189,12 @@ app.post('/api/device/randomize_device_id', async (req, res) => {
     }
     return res.json({
       success: true,
-      message: result.data.message || 'Đã đổi Device ID và xóa dữ liệu tài khoản cũ thành công!',
-      device_id: result.data.device_id
+      message: result.data.message || 'Đã xóa sạch dữ liệu game & đổi thiết bị mới thành công!',
+      device_id: result.data.device_id,
+      data: result.data
     });
   } else {
-    return res.status(500).json({ success: false, error: 'Không thể kết nối tới thiết bị để đổi Device ID' });
+    return res.status(500).json({ success: false, error: 'Không thể kết nối tới thiết bị để reset & đổi Device ID' });
   }
 });
 
@@ -2239,14 +2260,7 @@ app.post('/api/cluster/move_device', async (req, res) => {
   if (!clusterConfig.deviceProxies) clusterConfig.deviceProxies = {};
   clusterConfig.deviceProxies[ip] = normalizeProxyObj(candidateProxy);
 
-  const syncParams = {
-    action: 'sync_config',
-    proxy_enabled: candidateProxy.enabled ? '1' : '0',
-    proxy_host: candidateProxy.host || '',
-    proxy_port: String(candidateProxy.port || 1080),
-    proxy_user: candidateProxy.user || '',
-    proxy_pass: candidateProxy.pass || ''
-  };
+  const syncParams = buildProxySyncParams(candidateProxy);
   await fetchDevice(ip, `/cmd?${new URLSearchParams(syncParams).toString()}`, 2500);
   const dev = knownDevices.get(ip);
   if (dev && dev.data) {

@@ -354,9 +354,22 @@ static inline bool isHelperRunning(void *self);
 static volatile int s_cachedMonstersNear = 0;
 static volatile int s_cachedAttackersNear = 0;
 static NSString * volatile s_cachedMonsterDesc = @"";
+static int findPatrolPresetForMapName(NSString *mapName);
 static void stepTowardsTarget(void *self, TileCoord currentCoord, TileCoord targetCoord);
 static void resetStepSubTarget(void);
 static TileCoord s_finalTarget = { -1, -1 };
+static bool isMapAtOrAboveDevias3(NSString *mapName, NSInteger presetIdx);
+static TileCoord pickBestUncrowdedMonsterSpotInMap(void *bootstrap, ROLSettings *cfg, int targetMapIdx, int presetIdx, TileCoord excludeCoord, float minMoveDist, bool requireLiveMonsters, int *outMonCount);
+static double s_postSettleBatteryDelaySec = 42.0;
+static int s_postSettleActionsTarget = 0;
+static int s_postSettleActionsDone = 0;
+static NSTimeInterval s_postSettleNextActionAt = 0;
+static inline void resetPostSettleHumanSequence(NSTimeInterval now) {
+    s_postSettleBatteryDelaySec = 30.0 + ((double)arc4random_uniform(3001) / 100.0); // 30.0s .. 60.0s ngẫu nhiên
+    s_postSettleActionsTarget = 2 + (int)arc4random_uniform(3); // 2..4 thao tác ngẫu nhiên trước khi tối màn hình
+    s_postSettleActionsDone = 0;
+    s_postSettleNextActionAt = now + 3.0 + ((double)arc4random_uniform(450) / 100.0);
+}
 
 // Dynamically resolved IL2CPP field offsets (version-independent)
 static size_t g_offset_buyInFlight = 0;
@@ -596,6 +609,7 @@ static void ROL_Log(NSString *fmt, ...) {
 // --- CẤU HÌNH SOCKS5 PROXY & QUẢN LÝ CỤM FARM ---
 @property (nonatomic, assign) BOOL proxyEnabled;
 @property (nonatomic, copy) NSString *proxyScope; // "game" hoặc "system" (Phạm vi toàn máy)
+@property (nonatomic, assign) BOOL proxyReturnGameOnLogin; // YES = Đang dùng system để login/relogin, vào game xong tự hạ về "game"
 @property (nonatomic, assign) BOOL isFarmer; // New flag: true if character participates in farmer logic
 @property (nonatomic, copy) NSString *proxyHost;
 @property (nonatomic, assign) int proxyPort;
@@ -700,6 +714,15 @@ static void ROL_Log(NSString *fmt, ...) {
 @property (nonatomic, copy) NSString *customLocale;
 @property (nonatomic, copy) NSString *customTimezone;
 @property (nonatomic, assign) float customBatteryLevel;
+@property (nonatomic, assign) int customScreenWidthPx;
+@property (nonatomic, assign) int customScreenHeightPx;
+@property (nonatomic, assign) float customScreenScale;
+@property (nonatomic, assign) int customScreenDpi;
+@property (nonatomic, assign) uint32_t customCpuFamily;
+@property (nonatomic, assign) uint64_t customL1ICacheBytes;
+@property (nonatomic, assign) uint64_t customL1DCacheBytes;
+@property (nonatomic, assign) uint64_t customL2CacheBytes;
+@property (nonatomic, assign) int customBootTimeOffsetSec;
 
 // --- SERVER FREE THÔNG MINH (Smart Free Server Auto-Select) ---
 // Danh sách server free: 1,2,4,6,8,10,12 (index 0-based: 0,1,3,5,7,9,11)
@@ -804,18 +827,18 @@ static NSString *getPersistentDeviceProfilePath() {
 
 static NSDictionary *generateRandomDeviceProfileDict(NSString *forcedDevId) {
     NSArray *hwTable = @[
-        @{ @"machine": @"iPhone11,8", @"hw_model": @"N841AP",  @"name": @"iPhone XR",     @"cpu": @6, @"ram_mb": @3072, @"gpu": @"Apple A12 GPU" },
-        @{ @"machine": @"iPhone12,1", @"hw_model": @"N104AP",  @"name": @"iPhone 11",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A13 GPU" },
-        @{ @"machine": @"iPhone12,5", @"hw_model": @"D431AP",  @"name": @"iPhone 11 Pro", @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A13 GPU" },
-        @{ @"machine": @"iPhone12,8", @"hw_model": @"D79AP",   @"name": @"iPhone SE",     @"cpu": @6, @"ram_mb": @3072, @"gpu": @"Apple A13 GPU" },
-        @{ @"machine": @"iPhone13,2", @"hw_model": @"D53gAP",  @"name": @"iPhone 12",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A14 GPU" },
-        @{ @"machine": @"iPhone13,4", @"hw_model": @"D54pAP",  @"name": @"iPhone 12 Pro", @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A14 GPU" },
-        @{ @"machine": @"iPhone14,5", @"hw_model": @"D17AP",   @"name": @"iPhone 13",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A15 GPU" },
-        @{ @"machine": @"iPhone14,2", @"hw_model": @"D63AP",   @"name": @"iPhone 13 Pro", @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU" },
-        @{ @"machine": @"iPhone14,7", @"hw_model": @"D27AP",   @"name": @"iPhone 14",     @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU" },
-        @{ @"machine": @"iPhone15,2", @"hw_model": @"D73AP",   @"name": @"iPhone 14 Pro", @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU" },
-        @{ @"machine": @"iPhone15,4", @"hw_model": @"D37AP",   @"name": @"iPhone 15",     @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU" },
-        @{ @"machine": @"iPhone16,1", @"hw_model": @"D83AP",   @"name": @"iPhone 15 Pro", @"cpu": @6, @"ram_mb": @8192, @"gpu": @"Apple A17 Pro GPU" }
+        @{ @"machine": @"iPhone11,8", @"hw_model": @"N841AP",  @"name": @"iPhone XR",     @"cpu": @6, @"ram_mb": @3072, @"gpu": @"Apple A12 GPU",     @"sw": @828,  @"sh": @1792, @"scale": @2.0, @"dpi": @326, @"cpufam": @0x573b5eecU, @"l1i": @131072, @"l1d": @131072, @"l2": @8388608 },
+        @{ @"machine": @"iPhone12,1", @"hw_model": @"N104AP",  @"name": @"iPhone 11",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A13 GPU",     @"sw": @828,  @"sh": @1792, @"scale": @2.0, @"dpi": @326, @"cpufam": @0x573b5eecU, @"l1i": @196608, @"l1d": @131072, @"l2": @8388608 },
+        @{ @"machine": @"iPhone12,5", @"hw_model": @"D431AP",  @"name": @"iPhone 11 Pro", @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A13 GPU",     @"sw": @1125, @"sh": @2436, @"scale": @3.0, @"dpi": @458, @"cpufam": @0x573b5eecU, @"l1i": @196608, @"l1d": @131072, @"l2": @8388608 },
+        @{ @"machine": @"iPhone12,8", @"hw_model": @"D79AP",   @"name": @"iPhone SE",     @"cpu": @6, @"ram_mb": @3072, @"gpu": @"Apple A13 GPU",     @"sw": @750,  @"sh": @1334, @"scale": @2.0, @"dpi": @326, @"cpufam": @0x573b5eecU, @"l1i": @196608, @"l1d": @131072, @"l2": @8388608 },
+        @{ @"machine": @"iPhone13,2", @"hw_model": @"D53gAP",  @"name": @"iPhone 12",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A14 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"cpufam": @0x1b588bb3U, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912 },
+        @{ @"machine": @"iPhone13,4", @"hw_model": @"D54pAP",  @"name": @"iPhone 12 Pro", @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A14 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"cpufam": @0x1b588bb3U, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912 },
+        @{ @"machine": @"iPhone14,5", @"hw_model": @"D17AP",   @"name": @"iPhone 13",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A15 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912 },
+        @{ @"machine": @"iPhone14,2", @"hw_model": @"D63AP",   @"name": @"iPhone 13 Pro", @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912 },
+        @{ @"machine": @"iPhone14,7", @"hw_model": @"D27AP",   @"name": @"iPhone 14",     @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912 },
+        @{ @"machine": @"iPhone15,2", @"hw_model": @"D73AP",   @"name": @"iPhone 14 Pro", @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU",     @"sw": @1179, @"sh": @2556, @"scale": @3.0, @"dpi": @460, @"cpufam": @0xfa33415eU, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216 },
+        @{ @"machine": @"iPhone15,4", @"hw_model": @"D37AP",   @"name": @"iPhone 15",     @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU",     @"sw": @1179, @"sh": @2556, @"scale": @3.0, @"dpi": @460, @"cpufam": @0xfa33415eU, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216 },
+        @{ @"machine": @"iPhone16,1", @"hw_model": @"D83AP",   @"name": @"iPhone 15 Pro", @"cpu": @6, @"ram_mb": @8192, @"gpu": @"Apple A17 Pro GPU", @"sw": @1179, @"sh": @2556, @"scale": @3.0, @"dpi": @460, @"cpufam": @0xfa33415eU, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216 }
     ];
     NSArray *osTable = @[
         @{ @"ver": @"15.6.1", @"build": @"19G82",  @"krel": @"21.6.0" },
@@ -842,6 +865,7 @@ static NSDictionary *generateRandomDeviceProfileDict(NSString *forcedDevId) {
     NSString *hostSlug = [[NSString stringWithFormat:@"iPhone-%04X", arc4random_uniform(0xFFFF)] lowercaseString];
     int ramMb = [hw[@"ram_mb"] intValue];
     float batLevel = (float)(52 + arc4random_uniform(44)) / 100.0f;
+    int bootOff = -(1800 + (int)arc4random_uniform(172800));
 
     return @{
         @"device_id": devId,
@@ -858,6 +882,15 @@ static NSDictionary *generateRandomDeviceProfileDict(NSString *forcedDevId) {
         @"ram_mb": @(ramMb),
         @"mem_bytes": @((unsigned long long)ramMb * 1024ULL * 1024ULL),
         @"gpu_name": hw[@"gpu"],
+        @"screen_w": hw[@"sw"],
+        @"screen_h": hw[@"sh"],
+        @"screen_scale": hw[@"scale"],
+        @"screen_dpi": hw[@"dpi"],
+        @"cpu_family": hw[@"cpufam"],
+        @"l1i_cache": hw[@"l1i"],
+        @"l1d_cache": hw[@"l1d"],
+        @"l2_cache": hw[@"l2"],
+        @"boot_offset_sec": @(bootOff),
         @"locale": locales[arc4random_uniform((uint32_t)locales.count)],
         @"timezone": timezones[arc4random_uniform((uint32_t)timezones.count)],
         @"battery_level": @(batLevel)
@@ -900,6 +933,15 @@ static void applyDeviceProfileToSettings(NSDictionary *prof, ROLSettings *cfg) {
     if ([prof[@"locale"] isKindOfClass:[NSString class]]) cfg.customLocale = prof[@"locale"];
     if ([prof[@"timezone"] isKindOfClass:[NSString class]]) cfg.customTimezone = prof[@"timezone"];
     if (prof[@"battery_level"]) cfg.customBatteryLevel = [prof[@"battery_level"] floatValue];
+    if (prof[@"screen_w"]) cfg.customScreenWidthPx = [prof[@"screen_w"] intValue];
+    if (prof[@"screen_h"]) cfg.customScreenHeightPx = [prof[@"screen_h"] intValue];
+    if (prof[@"screen_scale"]) cfg.customScreenScale = [prof[@"screen_scale"] floatValue];
+    if (prof[@"screen_dpi"]) cfg.customScreenDpi = [prof[@"screen_dpi"] intValue];
+    if (prof[@"cpu_family"]) cfg.customCpuFamily = [prof[@"cpu_family"] unsignedIntValue];
+    if (prof[@"l1i_cache"]) cfg.customL1ICacheBytes = [prof[@"l1i_cache"] unsignedLongLongValue];
+    if (prof[@"l1d_cache"]) cfg.customL1DCacheBytes = [prof[@"l1d_cache"] unsignedLongLongValue];
+    if (prof[@"l2_cache"]) cfg.customL2CacheBytes = [prof[@"l2_cache"] unsignedLongLongValue];
+    if (prof[@"boot_offset_sec"]) cfg.customBootTimeOffsetSec = [prof[@"boot_offset_sec"] intValue];
 }
 
 static void savePersistentDeviceProfileDict(NSDictionary *prof) {
@@ -1108,18 +1150,47 @@ static void wipeGameCachesAndLocalData() {
         }
         ROL_Log(@"[ROLWipe] Đã dọn dẹp thư mục Caches của game.");
     }
-    
-    // Xóa WebKit / Cookies trong Library
+
+    // Xóa toàn bộ dữ liệu game lưu trong Documents / tmp / Preferences (giữ lại duy nhất cấu hình Proxy & log tweak)
+    NSString *docsDir = getContainerDocumentsPath();
+    if (docsDir && [fm fileExistsAtPath:docsDir]) {
+        NSArray *docFiles = [fm contentsOfDirectoryAtPath:docsDir error:nil];
+        for (NSString *f in docFiles) {
+            if ([f isEqualToString:@"rol_proxy_settings.json"] ||
+                [f isEqualToString:@"rol_debug.log"] ||
+                [f isEqualToString:@"rol_device_profile.json"] ||
+                [f isEqualToString:@"rol_device_id.conf"] ||
+                [f isEqualToString:@"rol_device_name.conf"]) {
+                continue;
+            }
+            [fm removeItemAtPath:[docsDir stringByAppendingPathComponent:f] error:nil];
+        }
+    }
+
+    // Xóa WebKit / Cookies / Preferences của game trong Library
     NSArray *libPaths = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES);
     NSString *libDir = libPaths.firstObject;
     if (libDir) {
-        NSArray *subDirsToClean = @[@"WebKit", @"Cookies", @"Saved Application State"];
+        NSArray *subDirsToClean = @[@"WebKit", @"Cookies", @"Saved Application State", @"Application Support"];
         for (NSString *sub in subDirsToClean) {
             NSString *subPath = [libDir stringByAppendingPathComponent:sub];
             if ([fm fileExistsAtPath:subPath]) {
                 [fm removeItemAtPath:subPath error:nil];
             }
         }
+    }
+    NSArray *sharedTmpReset = @[
+        @"/private/var/tmp/rol_login_cooldown.json",
+        @"/private/var/tmp/rol_login_fail",
+        @"/private/var/tmp/rol_login_fail_count",
+        @"/private/var/tmp/rol_pre_trade_snapshot.json",
+        @"/private/var/tmp/rol_play_session.json",
+        @"/private/var/tmp/rol_patrol_waypoints.json",
+        @"/private/var/tmp/rol_selected_server.conf",
+        @"/var/mobile/Library/Preferences/rol_selected_server.conf"
+    ];
+    for (NSString *p in sharedTmpReset) {
+        unlink(p.UTF8String);
     }
 }
 
@@ -1161,34 +1232,65 @@ static ASWebAuthenticationSession *hook_ASWebAuthenticationSession_initWithURL(i
 }
 
 static NSString *wipeAllOldAccountDataAndRandomizeDeviceId() {
-    ROL_Log(@"[ROLWipe] 🧹 BẮT ĐẦU XÓA SẠCH DỮ LIỆU TÀI KHOẢN CŨ & SINH DEVICE ID MỚI...");
+    ROL_Log(@"[ROLWipe] 🧹 BẮT ĐẦU XÓA SẠCH DỮ LIỆU GAME, THÔNG SỐ CÀI ĐẶT CŨ & SINH HỒ SƠ THIẾT BỊ MỚI...");
     
     // 1. Xóa Keychain (SecItemDelete)
     wipeKeychainItems();
     
-    // 2. Xóa PlayerPrefs & NSUserDefaults (giữ lại ROL_ config)
+    // 2. Xóa PlayerPrefs & NSUserDefaults (kể cả key trạng thái nhân vật cũ, chỉ giữ Proxy/Core)
     wipeGameUserDefaults();
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    for (NSString *k in [[defaults dictionaryRepresentation].allKeys copy]) {
+        if ([k hasPrefix:@"ROL_PostQ150"] || [k hasPrefix:@"ROL_VaultHasValuables_"] ||
+            [k isEqualToString:@"ROL_CharacterName"] || [k isEqualToString:@"ROL_CharacterClass"] ||
+            [k isEqualToString:@"ROL_LastHeroLevel"] || [k isEqualToString:@"ROL_SelectedServer"] ||
+            [k isEqualToString:@"ROL_LastAutoServer"] || [k isEqualToString:@"ROL_ActiveSavedRouteId"] ||
+            [k isEqualToString:@"ROL_TargetMapName"] || [k isEqualToString:@"ROL_TargetSpotX"] ||
+            [k isEqualToString:@"ROL_TargetSpotY"] || [k isEqualToString:@"ROL_RecentMarkedMap"] ||
+            [k isEqualToString:@"ROL_RecentMarkedSpotX"] || [k isEqualToString:@"ROL_RecentMarkedSpotY"] ||
+            [k isEqualToString:@"ROL_SelectedLevelPreset"]) {
+            [defaults removeObjectForKey:k];
+        }
+    }
+    [defaults synchronize];
     
     // 3. Xóa Cookies & Web Cache
     wipeCookiesAndCache();
     
-    // 4. Xóa Sandbox Caches & Local WebKit Data
+    // 4. Xóa Sandbox Caches, Documents game & Local WebKit Data
     wipeGameCachesAndLocalData();
     wipeWebKitAndSafariData();
     
-    // 5. Sinh Device ID ngẫu nhiên mới và lưu bền vững
+    // 5. Sinh Device ID + Full Hardware/Screen Profile ngẫu nhiên mới và lưu bền vững
     NSString *newDevId = randomizeNewDeviceId();
     
-    // 6. Xóa snapshot bộ nhớ tạm về nhân vật cũ
+    // 6. Đặt lại trạng thái nhân vật/bãi/server về sạch sẽ nhưng GIỮ NGUYÊN Proxy đang cấu hình;
+    //    nếu đang bật SOCKS5 -> chuyển ngay sang scope="system" + proxyReturnGameOnLogin=YES để OAuth & login dùng SOCKS toàn máy!
     s_lastKnownHeroName = @"";
     s_lastKnownHeroClass = @"";
+    s_inGameWorldActive = false;
+    writeInGameSignalFiles(NO);
     ROLSettings *cfg = [ROLSettings shared];
     cfg.characterName = @"";
     cfg.characterClass = @"";
     cfg.heroLevel = 1;
+    cfg.targetMapName = @"Noria";
+    cfg.targetSpot = (TileCoord){ 0, 0 };
+    cfg.recentMarkedMap = @"Noria";
+    cfg.recentMarkedSpot = (TileCoord){ 0, 0 };
+    cfg.selectedLevelPreset = 0;
+    cfg.selectedServerIdx = 0;
+    cfg.activeSavedRouteId = @"";
+    [cfg.customPatrolWaypoints removeAllObjects];
+    if (cfg.proxyEnabled) {
+        cfg.proxyScope = @"system";
+        cfg.proxyReturnGameOnLogin = YES;
+    }
     [cfg save];
     
-    ROL_Log(@"[ROLWipe] ✅ ĐÃ XÓA SẠCH DỮ LIỆU TÀI KHOẢN CŨ & ĐỔI SANG DEVICE ID MỚI: %@", newDevId);
+    ROL_Log(@"[ROLWipe] ✅ ĐÃ XÓA SẠCH TOÀN BỘ GAME + CÀI ĐẶT CŨ & ĐỔI HỒ SƠ MỚI: %@ (%@ | %dx%d @%.0fx %ddpi | proxyScope=%@)",
+            newDevId, cfg.customMachine, cfg.customScreenWidthPx, cfg.customScreenHeightPx, cfg.customScreenScale, cfg.customScreenDpi,
+            cfg.proxyEnabled ? cfg.proxyScope : @"off");
     return newDevId;
 }
 
@@ -1308,12 +1410,8 @@ static ROLSettings *s_globalSettings = nil;
 static inline bool isStationaryHighLevelFarmer(ROLSettings *cfg) {
     if (!cfg) cfg = s_globalSettings;
     if (!cfg) return false;
-    // CHỈ bảo vệ / cấm autoRelogin khi người dùng BẬT "Auto Cỏ Level Cao" (highLevelGrassAuto=YES)
-    // VÀ nhân vật đang ở chế độ cắm bãi (combatMode == 0).
-    // FIX v156: combatMode=0 + highLevelGrassAuto=YES mới khóa. combatMode=1/2 (tuần tra/tự đánh) KHÔNG khóa
-    // dù highLevelGrassAuto=YES trong NSUserDefaults (key cũ có thể còn thừa trong prefs).
-    // Các nhân vật tuần tra/tự đánh LUÔN cần tự đăng nhập lại khi bị văng khỏi game!
-    if (cfg.highLevelGrassAuto && cfg.combatMode == 0) return true;
+    // CHỈ khóa / bảo vệ kiểu VIP đứng cố định khi KHÔNG PHẢI tài khoản Farmer (cần tránh khóa SmartServer/Progression/Trade của Farmer Devias 3+ dùng combatMode=0).
+    if (!cfg.isFarmer && cfg.highLevelGrassAuto && cfg.combatMode == 0) return true;
     return false;
 }
 
@@ -1802,6 +1900,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     // Nạp cấu hình SOCKS5 Proxy & Cụm Farm
     self.proxyEnabled = [defaults objectForKey:@"ROL_ProxyEnabled"] ? [defaults boolForKey:@"ROL_ProxyEnabled"] : NO;
     self.proxyScope = [defaults stringForKey:@"ROL_ProxyScope"] ?: @"game";
+    self.proxyReturnGameOnLogin = [defaults objectForKey:@"ROL_ProxyReturnGameOnLogin"] ? [defaults boolForKey:@"ROL_ProxyReturnGameOnLogin"] : NO;
     self.proxyHost = [defaults stringForKey:@"ROL_ProxyHost"] ?: @"";
     self.proxyPort = (int)[defaults integerForKey:@"ROL_ProxyPort"];
     self.proxyUser = [defaults stringForKey:@"ROL_ProxyUser"] ?: @"";
@@ -1833,6 +1932,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
                 ([pr[@"scope"] isEqualToString:@"system"] || [pr[@"scope"] isEqualToString:@"game"])) {
                 self.proxyScope = pr[@"scope"];
             }
+            if (pr[@"return_game"]) self.proxyReturnGameOnLogin = [pr[@"return_game"] boolValue];
             if (pr[@"host"]) self.proxyHost = pr[@"host"];
             if (pr[@"port"]) self.proxyPort = [pr[@"port"] intValue];
             if (pr[@"user"]) self.proxyUser = pr[@"user"];
@@ -1885,6 +1985,15 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     if (self.customLocale.length == 0) self.customLocale = @"vi_VN";
     if (self.customTimezone.length == 0) self.customTimezone = @"Asia/Ho_Chi_Minh";
     if (self.customBatteryLevel <= 0.05f || self.customBatteryLevel > 1.0f) self.customBatteryLevel = 0.78f;
+    if (self.customScreenWidthPx <= 0) self.customScreenWidthPx = 1170;
+    if (self.customScreenHeightPx <= 0) self.customScreenHeightPx = 2532;
+    if (self.customScreenScale < 1.5f) self.customScreenScale = 3.0f;
+    if (self.customScreenDpi <= 0) self.customScreenDpi = 460;
+    if (self.customCpuFamily == 0) self.customCpuFamily = 0x1b588bb3U;
+    if (self.customL1ICacheBytes == 0) self.customL1ICacheBytes = 196608;
+    if (self.customL1DCacheBytes == 0) self.customL1DCacheBytes = 131072;
+    if (self.customL2CacheBytes == 0) self.customL2CacheBytes = 12582912;
+    if (self.customBootTimeOffsetSec == 0) self.customBootTimeOffsetSec = -14400;
 
     // Nạp cấu hình PK Tự Vệ & Bảo Vệ Bãi (Chữ Trắng - Mặc định TẮT chống KS để không bị đỏ tên)
     self.pkAntiKsEnabled = [defaults objectForKey:@"ROL_PkAntiKs"] ? [defaults boolForKey:@"ROL_PkAntiKs"] : NO;
@@ -1940,8 +2049,13 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     // CHỈ override nếu combatMode chưa được lưu (ROL_CombatMode nil) - không ghi đè nếu user đã chọn chế độ
     if (self.customPatrolWaypoints.count > 0 || self.activeSavedRouteId.length > 0) {
         if ([defaults objectForKey:@"ROL_CombatMode"] == nil) {
-            self.combatMode = 2;
-            self.enableMuHelper = NO;
+            if (self.isFarmer && isMapAtOrAboveDevias3(self.targetMapName, self.selectedLevelPreset)) {
+                self.combatMode = 0;
+                self.enableMuHelper = YES;
+            } else {
+                self.combatMode = 2;
+                self.enableMuHelper = NO;
+            }
         }
     }
 
@@ -2161,6 +2275,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     // Lưu Cấu hình SOCKS5 Proxy & Cụm Farm
     [defaults setBool:self.proxyEnabled forKey:@"ROL_ProxyEnabled"];
     [defaults setObject:(self.proxyScope.length > 0 ? self.proxyScope : @"game") forKey:@"ROL_ProxyScope"];
+    [defaults setBool:self.proxyReturnGameOnLogin forKey:@"ROL_ProxyReturnGameOnLogin"];
     [defaults setObject:self.proxyHost forKey:@"ROL_ProxyHost"];
     [defaults setInteger:self.proxyPort forKey:@"ROL_ProxyPort"];
     [defaults setObject:self.proxyUser forKey:@"ROL_ProxyUser"];
@@ -2181,6 +2296,8 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     NSDictionary *prDict = @{
         @"enabled": @(self.proxyEnabled),
         @"scope": existingScope,
+        @"explicit": @(YES),
+        @"return_game": @(self.proxyReturnGameOnLogin),
         @"host": self.proxyHost ?: @"",
         @"port": @(self.proxyPort),
         @"user": self.proxyUser ?: @"",
@@ -2220,7 +2337,16 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
             @"gpu_name": self.customGpuName ?: @"Apple A14 GPU",
             @"locale": self.customLocale ?: @"vi_VN",
             @"timezone": self.customTimezone ?: @"Asia/Ho_Chi_Minh",
-            @"battery_level": @(self.customBatteryLevel > 0.05f ? self.customBatteryLevel : 0.78f)
+            @"battery_level": @(self.customBatteryLevel > 0.05f ? self.customBatteryLevel : 0.78f),
+            @"screen_w": @(self.customScreenWidthPx > 0 ? self.customScreenWidthPx : 1170),
+            @"screen_h": @(self.customScreenHeightPx > 0 ? self.customScreenHeightPx : 2532),
+            @"screen_scale": @(self.customScreenScale >= 1.5f ? self.customScreenScale : 3.0f),
+            @"screen_dpi": @(self.customScreenDpi > 0 ? self.customScreenDpi : 460),
+            @"cpu_family": @(self.customCpuFamily != 0 ? self.customCpuFamily : 0x1b588bb3U),
+            @"l1i_cache": @(self.customL1ICacheBytes > 0 ? self.customL1ICacheBytes : 196608),
+            @"l1d_cache": @(self.customL1DCacheBytes > 0 ? self.customL1DCacheBytes : 131072),
+            @"l2_cache": @(self.customL2CacheBytes > 0 ? self.customL2CacheBytes : 12582912),
+            @"boot_offset_sec": @(self.customBootTimeOffsetSec)
         };
         savePersistentDeviceProfileDict(profOut);
     }
@@ -3121,6 +3247,7 @@ static void syncExternalProxyAndReloginIfChanged() {
     static time_t s_lastExtProxyMtime = 0;
     static time_t s_lastDocProxyMtime = 0;
     static time_t s_lastExtReloginMtime = 0;
+    static NSData *s_lastAppliedProxyData = nil;
     NSString *docPrPath = getPersistentProxyConfigPath();
     NSString *changedPrPath = nil;
     struct stat stDocPr = {};
@@ -3137,28 +3264,35 @@ static void syncExternalProxyAndReloginIfChanged() {
     }
     if (changedPrPath) {
         NSData *prD = [NSData dataWithContentsOfFile:changedPrPath];
-        if (prD) {
+        if (prD && (!s_lastAppliedProxyData || ![s_lastAppliedProxyData isEqualToData:prD])) {
             NSDictionary *pr = [NSJSONSerialization JSONObjectWithData:prD options:0 error:nil];
             if ([pr isKindOfClass:[NSDictionary class]]) {
+                s_lastAppliedProxyData = [prD copy];
                 ROLSettings *pCfg = [ROLSettings shared];
-                if (pr[@"enabled"]) pCfg.proxyEnabled = [pr[@"enabled"] boolValue];
-                if ([pr[@"scope"] isKindOfClass:[NSString class]] &&
-                    ([pr[@"scope"] isEqualToString:@"system"] || [pr[@"scope"] isEqualToString:@"game"])) {
-                    pCfg.proxyScope = pr[@"scope"];
+                BOOL newEnabled = (pr[@"enabled"] != nil) ? [pr[@"enabled"] boolValue] : pCfg.proxyEnabled;
+                if ([pr[@"scope"] isKindOfClass:[NSString class]]) {
+                    NSString *sc = pr[@"scope"];
+                    if ([sc isEqualToString:@"off"]) {
+                        newEnabled = NO;
+                    } else if ([sc isEqualToString:@"system"] || [sc isEqualToString:@"game"]) {
+                        pCfg.proxyScope = sc;
+                    }
                 }
+                pCfg.proxyEnabled = newEnabled;
+                if (pr[@"return_game"] != nil) pCfg.proxyReturnGameOnLogin = [pr[@"return_game"] boolValue];
                 if ([pr[@"host"] isKindOfClass:[NSString class]]) pCfg.proxyHost = pr[@"host"];
-                if (pr[@"port"]) pCfg.proxyPort = [pr[@"port"] intValue];
+                if (pr[@"port"] != nil) pCfg.proxyPort = [pr[@"port"] intValue];
                 if ([pr[@"user"] isKindOfClass:[NSString class]]) pCfg.proxyUser = pr[@"user"];
                 if ([pr[@"pass"] isKindOfClass:[NSString class]]) pCfg.proxyPass = pr[@"pass"];
                 if ([pr[@"backup_host"] isKindOfClass:[NSString class]]) pCfg.backupProxyHost = pr[@"backup_host"];
-                if (pr[@"backup_port"]) pCfg.backupProxyPort = [pr[@"backup_port"] intValue];
+                if (pr[@"backup_port"] != nil) pCfg.backupProxyPort = [pr[@"backup_port"] intValue];
                 if ([pr[@"backup_user"] isKindOfClass:[NSString class]]) pCfg.backupProxyUser = pr[@"backup_user"];
                 if ([pr[@"backup_pass"] isKindOfClass:[NSString class]]) pCfg.backupProxyPass = pr[@"backup_pass"];
                 invalidateProxyDnsCache();
                 resetProxyHealthState();
                 ROL_Log(@"[ROLProxy] 🔄 Đồng bộ Proxy tức thời (%@): enabled=%d, host=%@:%d, backup=%@:%d, scope=%@",
                         [changedPrPath lastPathComponent], (int)pCfg.proxyEnabled, pCfg.proxyHost, pCfg.proxyPort,
-                        pCfg.backupProxyHost ?: @"", pCfg.backupProxyPort, pCfg.proxyScope ?: @"game");
+                        pCfg.backupProxyHost ?: @"", pCfg.backupProxyPort, pCfg.proxyEnabled ? (pCfg.proxyScope ?: @"game") : @"off");
             }
         }
     }
@@ -3639,9 +3773,13 @@ static void hook_AppController_Update(void *self) {
                 writeInGameSignalFiles(YES);
             }
             if (justEnteredWorld && cfg.proxyEnabled) {
-                // Đăng nhập xong vào thế giới game -> lúc này mới chuyển proxy/sock sang chế độ game
+                // Đăng nhập xong vào thế giới game -> nếu đang bật tự động chuyển từ system về game (hoặc scope=game), chuyển ngay về chế độ GAME!
+                if (cfg.proxyReturnGameOnLogin || ![cfg.proxyScope isEqualToString:@"system"]) {
+                    cfg.proxyScope = @"game";
+                    cfg.proxyReturnGameOnLogin = NO;
+                }
                 [cfg save];
-                ROL_Log(@"[ROLProxy] 🎮 Đã đăng nhập xong vào game -> Chuyển SOCKS5 sang chế độ GAME (an toàn)!");
+                ROL_Log(@"[ROLProxy] 🎮 Đã đăng nhập xong vào game -> Proxy scope = %@!", cfg.proxyScope ?: @"game");
             }
 
 
@@ -4389,7 +4527,13 @@ static void (*MuLoginClient_SendAction)(void *client, int action, int dir) = NUL
 static void (*MuLoginClient_SendSkill)(void *client, int skillId, int targetKey, int dir) = NULL;
 static uint32_t s_sendSkillParamCount = 2;
 static void (*PlayerController_PlayAttack)(void *player) = NULL;
+static uint32_t s_playAttackParamCount = 0;
 static void (*PlayerController_PlayAttackNow)(void *player) = NULL;
+static uint32_t s_playAttackNowParamCount = 0;
+static void (*PlayerController_PlayAction)(void *player, int action, bool loop) = NULL;
+static uint32_t s_playActionParamCount = 0;
+static void (*GameBootstrap_MeleeAttackAction)(void *bootstrap) = NULL;
+static uint32_t s_meleeAttackParamCount = 0;
 static void (*MuLoginClient_SendItemMove)(void *client, int srcSlot, int dstSlot) = NULL;
 static void (*MuLoginClient_SendItemGet)(void *client, int itemKey) = NULL;
 static void (*orig_MuLoginClient_SendItemGet)(void *client, int itemKey, const void *method) = NULL;
@@ -8598,6 +8742,11 @@ static size_t g_off_hlp_buffOn = 0;
 static size_t g_off_hlp_buffExpireRecast = 0;
 static size_t g_off_hlp_buffSkill = 0;
 static size_t g_off_hlp_slotSkillId = 0;
+static size_t g_off_hlp_recPotOn = 0;
+static size_t g_off_hlp_recPotPct = 0;
+static size_t g_off_hlp_manaPotPct = 0;
+static size_t g_off_hlp_mapPosX = 0;
+static size_t g_off_hlp_mapPosY = 0;
 
 static void (*orig_Minimap_SetMap)(void *self, int mapNumber) = NULL;
 static void hook_Minimap_SetMap(void *self, int mapNumber);
@@ -8698,6 +8847,34 @@ static void sanitizeMuHelperSkillsAndLog(void *self, void *helperObj, ROLSetting
         int32_t recast = *(int32_t *)((uintptr_t)helperObj + g_off_hlp_buffExpireRecast);
         if (recast < 0 || recast > 60) {
             *(int32_t *)((uintptr_t)helperObj + g_off_hlp_buffExpireRecast) = 10;
+        }
+    }
+
+    // Tự động gán BuffSkill vào MuHelperConfig nếu trống (để Helper tự duy trì Infinity Arrow / Buff Elf / Swell Life / Soul Barrier!)
+    if (g_off_hlp_buffSkill > 0 && GameBootstrap_SkillIndexOf) {
+        void *arr = *(void **)((uintptr_t)helperObj + g_off_hlp_buffSkill);
+        if (arr && (uintptr_t)arr > 0x100000000) {
+            uint32_t len = *(uint32_t *)((uintptr_t)arr + 0x18);
+            int32_t *slots = (int32_t *)((uintptr_t)arr + 0x20);
+            bool hasAnyBuff = false;
+            for (uint32_t i = 0; i < len && i < 6; i++) {
+                if (slots[i] > 0) { hasAnyBuff = true; break; }
+            }
+            if (!hasAnyBuff && len > 0) {
+                static const int kAutoBuffPriority[] = { 77, 220, 28, 27, 48, 16 };
+                uint32_t writeIdx = 0;
+                for (size_t b = 0; b < sizeof(kAutoBuffPriority) / sizeof(kAutoBuffPriority[0]) && writeIdx < len && writeIdx < 3; b++) {
+                    int bId = kAutoBuffPriority[b];
+                    int sIdx = -1;
+                    @try { sIdx = GameBootstrap_SkillIndexOf(self, bId); } @catch (id ex) {}
+                    if (sIdx >= 0) {
+                        slots[writeIdx++] = bId;
+                    }
+                }
+                if (writeIdx > 0 && g_off_hlp_buffOn > 0) {
+                    *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_buffOn) = 1;
+                }
+            }
         }
     }
 
@@ -12680,17 +12857,41 @@ static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
             *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_attackOn) = 1;
         }
         if (cfg.combatMode == 0 && !patrolSelectiveMode) {
-            // CHẾ ĐỘ 0 (Cắm bãi MU Helper): Cho phép Helper tự đánh & tự quay về vị trí gốc mượt mà, vùng nhặt 8 ô!
+            // CHẾ ĐỘ 0 (Cắm bãi MU Helper): Đánh & nhặt đồ hoàn toàn bằng Helper tại chỗ, bán kính mặc định 6 ô!
+            int spotRange = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (int)cfg.farmRadius : 6;
+            if (g_off_hlp_huntingRange > 0) {
+                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_huntingRange) = spotRange;
+            }
             if (g_off_hlp_distanceReturnOn > 0) {
                 *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceReturnOn) = 1;
             }
-            int obtainRng = MAX((int)cfg.farmRadius, 8);
-            if (obtainRng > 8) obtainRng = 8;
+            if (g_off_hlp_distanceLongOn > 0) {
+                *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceLongOn) = 0;
+            }
+            if (g_off_hlp_distanceMin > 0) {
+                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_distanceMin) = 0;
+            }
+            if (cfg.targetSpot.x > 0 && cfg.targetSpot.y > 0) {
+                if (g_off_hlp_mapPosX > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_mapPosX) = cfg.targetSpot.x;
+                if (g_off_hlp_mapPosY > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_mapPosY) = cfg.targetSpot.y;
+            }
+            if (g_off_hlp_recPotOn > 0) {
+                *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_recPotOn) = 1;
+            }
+            if (g_off_hlp_recPotPct > 0) {
+                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_recPotPct) = (cfg.isFarmer ? 65 : 70);
+            }
+            if (g_off_hlp_manaPotPct > 0) {
+                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_manaPotPct) = 40;
+            }
+            if (g_off_hlp_obtainRepairOn > 0) {
+                *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_obtainRepairOn) = (cfg.autoRepairEnabled ? 1 : 0);
+            }
             if (g_off_hlp_maxObtainRange > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_maxObtainRange) = obtainRng;
+                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_maxObtainRange) = spotRange;
             }
             if (g_off_hlp_obtainRange > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_obtainRange) = obtainRng;
+                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_obtainRange) = spotRange;
             }
         } else {
             if (g_off_hlp_distanceLongOn > 0) {
@@ -14303,6 +14504,112 @@ static BOOL hook_NSProcessInfo_isLowPowerModeEnabled(id self, SEL _cmd) {
     return NO;
 }
 
+static uintptr_t s_ufTextStart = 0;
+static uintptr_t s_ufTextEnd = 0;
+static uintptr_t s_myImageStart = 0;
+static uintptr_t s_myImageEnd = 0;
+static uintptr_t s_ufPendingEnvFn = 0;
+static const void *s_myImageBase = NULL;
+static char s_ufBundlePrefix[512] = {0};
+static size_t s_ufBundlePrefixLen = 0;
+
+static inline uintptr_t rolStripPtrAuth(void *addr) {
+    uintptr_t ra = (uintptr_t)addr;
+#if defined(__arm64e__) || defined(__has_feature)
+    ra &= 0x0000FFFFFFFFFFFFULL;
+#endif
+    return ra;
+}
+
+static inline bool isCallerInOwnDylib(void *retAddr) {
+    uintptr_t ra = rolStripPtrAuth(retAddr);
+    return (s_myImageStart != 0 && ra >= s_myImageStart && ra < s_myImageEnd);
+}
+
+static inline bool isCallerInUnityFramework(void *retAddr) {
+    uintptr_t ra = rolStripPtrAuth(retAddr);
+    return (s_ufTextStart != 0 && ra >= s_ufTextStart && ra < s_ufTextEnd);
+}
+
+// Hook NSLocale & NSTimeZone đồng bộ theo hồ sơ máy giả lập
+static NSLocale *(*orig_NSLocale_currentLocale)(id self, SEL _cmd) = NULL;
+static NSLocale *hook_NSLocale_currentLocale(id self, SEL _cmd) {
+    static __thread BOOL t_inLocaleHook = NO;
+    if (!t_inLocaleHook && !isCallerInOwnDylib(__builtin_return_address(0))) {
+        NSString *locId = s_globalSettings ? s_globalSettings.customLocale : nil;
+        if (locId.length >= 2) {
+            t_inLocaleHook = YES;
+            NSLocale *customLoc = [NSLocale localeWithLocaleIdentifier:locId];
+            t_inLocaleHook = NO;
+            if (customLoc) return customLoc;
+        }
+    }
+    return orig_NSLocale_currentLocale ? orig_NSLocale_currentLocale(self, _cmd) : nil;
+}
+
+static NSLocale *(*orig_NSLocale_autoupdatingCurrentLocale)(id self, SEL _cmd) = NULL;
+static NSLocale *hook_NSLocale_autoupdatingCurrentLocale(id self, SEL _cmd) {
+    static __thread BOOL t_inAutoLocaleHook = NO;
+    if (!t_inAutoLocaleHook && !isCallerInOwnDylib(__builtin_return_address(0))) {
+        NSString *locId = s_globalSettings ? s_globalSettings.customLocale : nil;
+        if (locId.length >= 2) {
+            t_inAutoLocaleHook = YES;
+            NSLocale *customLoc = [NSLocale localeWithLocaleIdentifier:locId];
+            t_inAutoLocaleHook = NO;
+            if (customLoc) return customLoc;
+        }
+    }
+    return orig_NSLocale_autoupdatingCurrentLocale ? orig_NSLocale_autoupdatingCurrentLocale(self, _cmd) : nil;
+}
+
+static NSTimeZone *(*orig_NSTimeZone_localTimeZone)(id self, SEL _cmd) = NULL;
+static NSTimeZone *hook_NSTimeZone_localTimeZone(id self, SEL _cmd) {
+    static __thread BOOL t_inTzHook = NO;
+    if (!t_inTzHook && !isCallerInOwnDylib(__builtin_return_address(0))) {
+        NSString *tzName = s_globalSettings ? s_globalSettings.customTimezone : nil;
+        if (tzName.length > 0) {
+            t_inTzHook = YES;
+            NSTimeZone *tz = [NSTimeZone timeZoneWithName:tzName];
+            t_inTzHook = NO;
+            if (tz) return tz;
+        }
+    }
+    return orig_NSTimeZone_localTimeZone ? orig_NSTimeZone_localTimeZone(self, _cmd) : nil;
+}
+
+static NSTimeZone *(*orig_NSTimeZone_systemTimeZone)(id self, SEL _cmd) = NULL;
+static NSTimeZone *hook_NSTimeZone_systemTimeZone(id self, SEL _cmd) {
+    static __thread BOOL t_inSysTzHook = NO;
+    if (!t_inSysTzHook && !isCallerInOwnDylib(__builtin_return_address(0))) {
+        NSString *tzName = s_globalSettings ? s_globalSettings.customTimezone : nil;
+        if (tzName.length > 0) {
+            t_inSysTzHook = YES;
+            NSTimeZone *tz = [NSTimeZone timeZoneWithName:tzName];
+            t_inSysTzHook = NO;
+            if (tz) return tz;
+        }
+    }
+    return orig_NSTimeZone_systemTimeZone ? orig_NSTimeZone_systemTimeZone(self, _cmd) : nil;
+}
+
+// Hook UIScreen.nativeBounds (chỉ trả kích thước màn hình hồ sơ cho probe sau khi khởi tạo khung hình UI, KHÔNG động vào UIWindow/CAMetalLayer)
+static volatile BOOL s_allowNativeBoundsSpoof = NO;
+static CGRect (*orig_UIScreen_nativeBounds)(id self, SEL _cmd) = NULL;
+static CGRect hook_UIScreen_nativeBounds(id self, SEL _cmd) {
+    CGRect realRect = orig_UIScreen_nativeBounds ? orig_UIScreen_nativeBounds(self, _cmd) : CGRectMake(0, 0, 750, 1334);
+    if (!s_allowNativeBoundsSpoof || isCallerInOwnDylib(__builtin_return_address(0))) {
+        return realRect;
+    }
+    ROLSettings *cfg = s_globalSettings;
+    if (!cfg || cfg.customScreenWidthPx <= 0 || cfg.customScreenHeightPx <= 0) {
+        return realRect;
+    }
+    if (isCallerInUnityFramework(__builtin_return_address(0))) {
+        return CGRectMake(0, 0, (CGFloat)cfg.customScreenWidthPx, (CGFloat)cfg.customScreenHeightPx);
+    }
+    return realRect;
+}
+
 // Hook ASIdentifierManager advertisingIdentifier (IDFA ngẫu nhiên riêng biệt)
 static NSUUID *(*orig_ASIdentifierManager_advertisingIdentifier)(id self, SEL _cmd) = NULL;
 static NSUUID *hook_ASIdentifierManager_advertisingIdentifier(id self, SEL _cmd) {
@@ -14334,10 +14641,25 @@ static int hook_uname(struct utsname *buf) {
     return rc;
 }
 
+static inline int rolSysctlWriteBytes(const void *src, size_t needed, void *oldp, size_t *oldlenp) {
+    if (!oldp) {
+        *oldlenp = needed;
+        return 0;
+    }
+    if (*oldlenp < needed) {
+        *oldlenp = needed;
+        errno = ENOMEM;
+        return -1;
+    }
+    memcpy(oldp, src, needed);
+    *oldlenp = needed;
+    return 0;
+}
+
 static int (*orig_sysctlbyname)(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) = NULL;
 static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
-    if (name && !newp && oldlenp) {
-        ROLSettings *cfg = [ROLSettings shared];
+    if (name && !newp && oldlenp && !isCallerInOwnDylib(__builtin_return_address(0))) {
+        ROLSettings *cfg = s_globalSettings ?: [ROLSettings shared];
         const char *strOverride = NULL;
         if (strcmp(name, "hw.machine") == 0 && cfg.customMachine.length > 0) {
             strOverride = [cfg.customMachine UTF8String];
@@ -14372,18 +14694,11 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
         }
         if (!g_isLegacyLowRamDevice &&
             (strcmp(name, "hw.ncpu") == 0 || strcmp(name, "hw.logicalcpu") == 0 ||
-             strcmp(name, "hw.physicalcpu") == 0 || strcmp(name, "hw.activecpu") == 0) &&
+             strcmp(name, "hw.physicalcpu") == 0 || strcmp(name, "hw.activecpu") == 0 ||
+             strcmp(name, "hw.logicalcpu_max") == 0 || strcmp(name, "hw.physicalcpu_max") == 0) &&
             cfg.customCpuCount > 0) {
             int val = cfg.customCpuCount;
-            if (!oldp) {
-                *oldlenp = sizeof(int);
-                return 0;
-            }
-            if (*oldlenp >= sizeof(int)) {
-                *(int *)oldp = val;
-                *oldlenp = sizeof(int);
-                return 0;
-            }
+            return rolSysctlWriteBytes(&val, sizeof(int), oldp, oldlenp);
         }
         if (!g_isLegacyLowRamDevice &&
             (strcmp(name, "hw.memsize") == 0 || strcmp(name, "hw.physmem") == 0) &&
@@ -14394,14 +14709,41 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
                 return 0;
             }
             if (*oldlenp >= sizeof(uint64_t)) {
-                *(uint64_t *)oldp = mval;
-                *oldlenp = sizeof(uint64_t);
-                return 0;
+                return rolSysctlWriteBytes(&mval, sizeof(uint64_t), oldp, oldlenp);
             } else if (*oldlenp >= sizeof(uint32_t)) {
-                *(uint32_t *)oldp = (uint32_t)MIN(mval, (uint64_t)UINT32_MAX);
-                *oldlenp = sizeof(uint32_t);
-                return 0;
+                uint32_t u32 = (uint32_t)MIN(mval, (uint64_t)UINT32_MAX);
+                return rolSysctlWriteBytes(&u32, sizeof(uint32_t), oldp, oldlenp);
             }
+        }
+        if (!g_isLegacyLowRamDevice && strcmp(name, "hw.cpufamily") == 0 && cfg.customCpuFamily != 0) {
+            uint32_t fam = cfg.customCpuFamily;
+            return rolSysctlWriteBytes(&fam, sizeof(uint32_t), oldp, oldlenp);
+        }
+        if (!g_isLegacyLowRamDevice && strcmp(name, "hw.l1icachesize") == 0 && cfg.customL1ICacheBytes > 0) {
+            uint64_t c = cfg.customL1ICacheBytes;
+            size_t sz = (*oldlenp >= sizeof(uint64_t) || !oldp) ? sizeof(uint64_t) : sizeof(uint32_t);
+            uint32_t c32 = (uint32_t)c;
+            return rolSysctlWriteBytes((sz == sizeof(uint64_t)) ? (const void *)&c : (const void *)&c32, sz, oldp, oldlenp);
+        }
+        if (!g_isLegacyLowRamDevice && strcmp(name, "hw.l1dcachesize") == 0 && cfg.customL1DCacheBytes > 0) {
+            uint64_t c = cfg.customL1DCacheBytes;
+            size_t sz = (*oldlenp >= sizeof(uint64_t) || !oldp) ? sizeof(uint64_t) : sizeof(uint32_t);
+            uint32_t c32 = (uint32_t)c;
+            return rolSysctlWriteBytes((sz == sizeof(uint64_t)) ? (const void *)&c : (const void *)&c32, sz, oldp, oldlenp);
+        }
+        if (!g_isLegacyLowRamDevice && strcmp(name, "hw.l2cachesize") == 0 && cfg.customL2CacheBytes > 0) {
+            uint64_t c = cfg.customL2CacheBytes;
+            size_t sz = (*oldlenp >= sizeof(uint64_t) || !oldp) ? sizeof(uint64_t) : sizeof(uint32_t);
+            uint32_t c32 = (uint32_t)c;
+            return rolSysctlWriteBytes((sz == sizeof(uint64_t)) ? (const void *)&c : (const void *)&c32, sz, oldp, oldlenp);
+        }
+        if (strcmp(name, "kern.boottime") == 0 && orig_sysctlbyname && oldp && *oldlenp >= sizeof(struct timeval)) {
+            int brc = orig_sysctlbyname(name, oldp, oldlenp, newp, newlen);
+            if (brc == 0 && cfg.customBootTimeOffsetSec != 0) {
+                struct timeval *tv = (struct timeval *)oldp;
+                tv->tv_sec += cfg.customBootTimeOffsetSec;
+            }
+            return brc;
         }
     }
     return orig_sysctlbyname ? orig_sysctlbyname(name, oldp, oldlenp, newp, newlen) : -1;
@@ -14412,15 +14754,6 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
 // ==============================================================================
 
 static bool ROL_SafeHook(void *target, void *hook, void **orig, const char *name);
-
-static uintptr_t s_ufTextStart = 0;
-static uintptr_t s_ufTextEnd = 0;
-static uintptr_t s_myImageStart = 0;
-static uintptr_t s_myImageEnd = 0;
-static uintptr_t s_ufPendingEnvFn = 0;
-static const void *s_myImageBase = NULL;
-static char s_ufBundlePrefix[512] = {0};
-static size_t s_ufBundlePrefixLen = 0;
 
 static const char *(*orig_dyld_get_image_name)(uint32_t image_index) = NULL;
 static char *(*orig_getenv)(const char *name) = NULL;
@@ -14434,24 +14767,6 @@ static int (*orig_link)(const char *path1, const char *path2) = NULL;
 static int (*orig_symlink)(const char *path1, const char *path2) = NULL;
 static char *(*orig_uf_collectEnvIssues)(int includeDbg) = NULL;
 static void *(*orig_AntiCheatEnv_GetNativeProbeStr)(int flags, void *methodInfo) = NULL;
-
-static inline uintptr_t rolStripPtrAuth(void *addr) {
-    uintptr_t ra = (uintptr_t)addr;
-#if defined(__arm64e__) || defined(__has_feature)
-    ra &= 0x0000FFFFFFFFFFFFULL;
-#endif
-    return ra;
-}
-
-static inline bool isCallerInOwnDylib(void *retAddr) {
-    uintptr_t ra = rolStripPtrAuth(retAddr);
-    return (s_myImageStart != 0 && ra >= s_myImageStart && ra < s_myImageEnd);
-}
-
-static inline bool isCallerInUnityFramework(void *retAddr) {
-    uintptr_t ra = rolStripPtrAuth(retAddr);
-    return (s_ufTextStart != 0 && ra >= s_ufTextStart && ra < s_ufTextEnd);
-}
 
 static bool extractMachOTextAndCstr(const struct mach_header_64 *hdr,
                                     uintptr_t *outTextStart, size_t *outTextSize,
@@ -14751,6 +15066,44 @@ static void *hook_MuLoginClient_get_DeviceModel(void *self, void *methodInfo) {
     return orig_MuLoginClient_get_DeviceModel ? orig_MuLoginClient_get_DeviceModel(self, methodInfo) : NULL;
 }
 
+static void *(*orig_MuLoginClient_get_DeviceHwid)(void *self, void *methodInfo) = NULL;
+static void *hook_MuLoginClient_get_DeviceHwid(void *self, void *methodInfo) {
+    ROLSettings *cfg = [ROLSettings shared];
+    if (cfg.customDeviceId.length >= 16 && p_il2cpp_string_new) {
+        void *s = p_il2cpp_string_new([cfg.customDeviceId UTF8String]);
+        if (s) return s;
+    }
+    return orig_MuLoginClient_get_DeviceHwid ? orig_MuLoginClient_get_DeviceHwid(self, methodInfo) : NULL;
+}
+
+static void *(*orig_MuLoginClient_get_LegacyHwid)(void *self, void *methodInfo) = NULL;
+static void *hook_MuLoginClient_get_LegacyHwid(void *self, void *methodInfo) {
+    ROLSettings *cfg = [ROLSettings shared];
+    if (cfg.customDeviceId.length >= 16 && p_il2cpp_string_new) {
+        void *s = p_il2cpp_string_new([cfg.customDeviceId UTF8String]);
+        if (s) return s;
+    }
+    return orig_MuLoginClient_get_LegacyHwid ? orig_MuLoginClient_get_LegacyHwid(self, methodInfo) : NULL;
+}
+
+static void *(*orig_MuLoginClient_get_DeviceHwidSource)(void *self, void *methodInfo) = NULL;
+static void *hook_MuLoginClient_get_DeviceHwidSource(void *self, void *methodInfo) {
+    if (p_il2cpp_string_new) {
+        void *s = p_il2cpp_string_new("idfv");
+        if (s) return s;
+    }
+    return orig_MuLoginClient_get_DeviceHwidSource ? orig_MuLoginClient_get_DeviceHwidSource(self, methodInfo) : NULL;
+}
+
+static void *(*orig_MuLoginClient_get_MobileFlagsSource)(void *self, void *methodInfo) = NULL;
+static void *hook_MuLoginClient_get_MobileFlagsSource(void *self, void *methodInfo) {
+    if (p_il2cpp_string_new) {
+        void *s = p_il2cpp_string_new("clean-ios");
+        if (s) return s;
+    }
+    return orig_MuLoginClient_get_MobileFlagsSource ? orig_MuLoginClient_get_MobileFlagsSource(self, methodInfo) : NULL;
+}
+
 static void (*orig_MultiClientProbe_Void)(void *self, void *methodInfo) = NULL;
 static void hook_MultiClientProbe_Void(void *self, void *methodInfo) {
     __sync_fetch_and_add(&s_blockedAnticheatCount, 1);
@@ -14850,13 +15203,62 @@ static pid_t hook_fork(void) {
 }
 
 static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
+    if (name && namelen >= 2 && !newp && oldlenp && !isCallerInOwnDylib(__builtin_return_address(0))) {
+        ROLSettings *cfg = s_globalSettings;
+        if (cfg) {
+            if (name[0] == CTL_HW) {
+                const char *hwStr = (name[1] == HW_MACHINE && cfg.customMachine.length > 0) ? [cfg.customMachine UTF8String]
+                                  : ((name[1] == HW_MODEL && cfg.customHwModel.length > 0) ? [cfg.customHwModel UTF8String] : NULL);
+                if (hwStr) {
+                    size_t needed = strlen(hwStr) + 1;
+                    if (!oldp) { *oldlenp = needed; return 0; }
+                    if (*oldlenp >= needed) { memcpy(oldp, hwStr, needed); *oldlenp = needed; return 0; }
+                }
+                if (!g_isLegacyLowRamDevice && name[1] == HW_NCPU && cfg.customCpuCount > 0) {
+                    int n = cfg.customCpuCount;
+                    return rolSysctlWriteBytes(&n, sizeof(int), oldp, oldlenp);
+                }
+#ifdef HW_MEMSIZE
+                if (!g_isLegacyLowRamDevice && name[1] == HW_MEMSIZE && cfg.customMemBytes >= (2ULL * 1024ULL * 1024ULL * 1024ULL)) {
+                    uint64_t m = cfg.customMemBytes;
+                    return rolSysctlWriteBytes(&m, sizeof(uint64_t), oldp, oldlenp);
+                }
+#endif
+#ifdef HW_L2CACHESIZE
+                if (!g_isLegacyLowRamDevice && name[1] == HW_L2CACHESIZE && cfg.customL2CacheBytes > 0) {
+                    uint64_t l2 = cfg.customL2CacheBytes;
+                    size_t sz = (!oldp || *oldlenp >= sizeof(uint64_t)) ? sizeof(uint64_t) : sizeof(uint32_t);
+                    uint32_t l2_32 = (uint32_t)l2;
+                    return rolSysctlWriteBytes((sz == sizeof(uint64_t)) ? (const void *)&l2 : (const void *)&l2_32, sz, oldp, oldlenp);
+                }
+#endif
+            } else if (name[0] == CTL_KERN) {
+                const char *kStr = NULL;
+#ifdef KERN_OSVERSION
+                if (name[1] == KERN_OSVERSION && cfg.customOsBuild.length > 0) kStr = [cfg.customOsBuild UTF8String];
+#endif
+                if (!kStr && name[1] == KERN_OSRELEASE && cfg.customOsRelease.length > 0) kStr = [cfg.customOsRelease UTF8String];
+                if (!kStr && name[1] == KERN_HOSTNAME && cfg.customHostName.length > 0) kStr = [cfg.customHostName UTF8String];
+                if (kStr) {
+                    size_t needed = strlen(kStr) + 1;
+                    if (!oldp) { *oldlenp = needed; return 0; }
+                    if (*oldlenp >= needed) { memcpy(oldp, kStr, needed); *oldlenp = needed; return 0; }
+                }
+            }
+        }
+    }
     int rc = orig_sysctl ? orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen) : -1;
-    if (rc == 0 && name && namelen == 4 &&
-        name[0] == CTL_KERN && name[1] == KERN_PROC && name[2] == KERN_PROC_PID &&
-        oldp && oldlenp && *oldlenp >= sizeof(struct kinfo_proc) &&
-        !isCallerInOwnDylib(__builtin_return_address(0))) {
-        struct kinfo_proc *kp = (struct kinfo_proc *)oldp;
-        kp->kp_proc.p_flag &= ~P_TRACED;
+    if (rc == 0 && name && !isCallerInOwnDylib(__builtin_return_address(0))) {
+        if (namelen == 4 && name[0] == CTL_KERN && name[1] == KERN_PROC && name[2] == KERN_PROC_PID &&
+            oldp && oldlenp && *oldlenp >= sizeof(struct kinfo_proc)) {
+            struct kinfo_proc *kp = (struct kinfo_proc *)oldp;
+            kp->kp_proc.p_flag &= ~P_TRACED;
+        } else if (namelen >= 2 && name[0] == CTL_KERN && name[1] == KERN_BOOTTIME &&
+                   oldp && oldlenp && *oldlenp >= sizeof(struct timeval) &&
+                   s_globalSettings && s_globalSettings.customBootTimeOffsetSec != 0) {
+            struct timeval *tv = (struct timeval *)oldp;
+            tv->tv_sec += s_globalSettings.customBootTimeOffsetSec;
+        }
     }
     return rc;
 }
@@ -15121,6 +15523,13 @@ static void* hook_SystemInfo_get_graphicsDeviceName(void) {
         return p_il2cpp_string_new([gpu UTF8String]);
     }
     return orig_SystemInfo_get_graphicsDeviceName ? orig_SystemInfo_get_graphicsDeviceName() : NULL;
+}
+
+static float (*orig_Screen_get_dpi)(void) = NULL;
+static float hook_Screen_get_dpi(void) {
+    int dpi = [ROLSettings shared].customScreenDpi;
+    if (dpi >= 200 && dpi <= 600) return (float)dpi;
+    return orig_Screen_get_dpi ? orig_Screen_get_dpi() : 326.0f;
 }
 
 static void* (*orig_SystemInfo_get_processorType)(void) = NULL;
@@ -17187,13 +17596,35 @@ static void *telemetry_server_worker(void *arg) {
             } else if ([action isEqualToString:@"randomize_device_id"] || [action isEqualToString:@"full_clean_reset"]) {
                 NSString *newId = wipeAllOldAccountDataAndRandomizeDeviceId();
                 ROLSettings *cfg = [ROLSettings shared];
-                msg = [NSString stringWithFormat:@"Đã xóa sạch dữ liệu tài khoản cũ & đổi full thiết bị: %@ | %@ (iOS %@)", newId, cfg.customMachine, cfg.customOsVersion];
+                if ([params[@"proxy_scope"] isKindOfClass:[NSString class]]) {
+                    NSString *sc = params[@"proxy_scope"];
+                    if ([sc isEqualToString:@"system"] || [sc isEqualToString:@"game"]) {
+                        cfg.proxyScope = sc;
+                    }
+                }
+                if (params[@"return_game"] != nil) {
+                    cfg.proxyReturnGameOnLogin = [params[@"return_game"] boolValue];
+                }
+                if (params[@"proxy_enabled"] != nil) {
+                    cfg.proxyEnabled = [params[@"proxy_enabled"] boolValue];
+                }
+                if (params[@"proxy_host"]) cfg.proxyHost = params[@"proxy_host"];
+                if (params[@"proxy_port"]) cfg.proxyPort = [params[@"proxy_port"] intValue];
+                if (params[@"proxy_user"] != nil) cfg.proxyUser = params[@"proxy_user"];
+                if (params[@"proxy_pass"] != nil) cfg.proxyPass = params[@"proxy_pass"];
+                [cfg save];
+                msg = [NSString stringWithFormat:@"Đã xóa sạch dữ liệu game & đổi full thiết bị: %@ | %@ (iOS %@ | %dx%d)", newId, cfg.customMachine, cfg.customOsVersion, cfg.customScreenWidthPx, cfg.customScreenHeightPx];
                 extraRespData[@"device_id"] = newId ?: @"";
                 extraRespData[@"idfa"] = cfg.customIdfa ?: @"";
                 extraRespData[@"device_name"] = cfg.customDeviceName ?: @"iPhone";
                 extraRespData[@"device_model"] = cfg.customMachine ?: @"";
                 extraRespData[@"hw_model"] = cfg.customHwModel ?: @"";
                 extraRespData[@"os_version"] = cfg.customOsVersion ?: @"";
+                extraRespData[@"screen_width"] = @(cfg.customScreenWidthPx);
+                extraRespData[@"screen_height"] = @(cfg.customScreenHeightPx);
+                extraRespData[@"screen_dpi"] = @(cfg.customScreenDpi);
+                extraRespData[@"proxy_scope"] = cfg.proxyEnabled ? (cfg.proxyScope ?: @"game") : @"off";
+                extraRespData[@"proxy_return_game"] = @(cfg.proxyReturnGameOnLogin);
                 extraRespData[@"wiped_account_data"] = @YES;
                 success = YES;
                 ROL_Log(@"[ROLAuto Web] 🎲 %@", msg);
@@ -17223,11 +17654,20 @@ static void *telemetry_server_worker(void *arg) {
                 msg = @"Đã mở Tab Proxy & Cụm";
                 success = YES;
             } else if ([action isEqualToString:@"sync_config"]) {
-                if (params[@"proxy_enabled"]) cfg.proxyEnabled = [params[@"proxy_enabled"] boolValue];
-                if (params[@"proxy_host"]) cfg.proxyHost = params[@"proxy_host"];
-                if (params[@"proxy_port"]) cfg.proxyPort = [params[@"proxy_port"] intValue];
-                if (params[@"proxy_user"]) cfg.proxyUser = params[@"proxy_user"];
-                if (params[@"proxy_pass"]) cfg.proxyPass = params[@"proxy_pass"];
+                if (params[@"proxy_enabled"] != nil) cfg.proxyEnabled = [params[@"proxy_enabled"] boolValue];
+                if ([params[@"proxy_scope"] isKindOfClass:[NSString class]]) {
+                    NSString *sc = params[@"proxy_scope"];
+                    if ([sc isEqualToString:@"off"]) {
+                        cfg.proxyEnabled = NO;
+                    } else if ([sc isEqualToString:@"system"] || [sc isEqualToString:@"game"]) {
+                        cfg.proxyScope = sc;
+                    }
+                }
+                if (params[@"proxy_return_game"] != nil) cfg.proxyReturnGameOnLogin = [params[@"proxy_return_game"] boolValue];
+                if (params[@"proxy_host"] != nil) cfg.proxyHost = params[@"proxy_host"];
+                if (params[@"proxy_port"] != nil) cfg.proxyPort = [params[@"proxy_port"] intValue];
+                if (params[@"proxy_user"] != nil) cfg.proxyUser = params[@"proxy_user"];
+                if (params[@"proxy_pass"] != nil) cfg.proxyPass = params[@"proxy_pass"];
                 if (params[@"combat_mode"]) {
                     cfg.combatMode = [params[@"combat_mode"] integerValue];
                     cfg.enableMuHelper = YES;
@@ -18296,6 +18736,12 @@ static void *telemetry_server_worker(void *arg) {
             @"os_release": cfg.customOsRelease ?: @"",
             @"ram_mb": @((int)(cfg.customMemBytes / (1024ULL * 1024ULL))),
             @"gpu_name": cfg.customGpuName ?: @"",
+            @"screen_width": @(cfg.customScreenWidthPx),
+            @"screen_height": @(cfg.customScreenHeightPx),
+            @"screen_scale": @(cfg.customScreenScale),
+            @"screen_dpi": @(cfg.customScreenDpi),
+            @"cpu_family": [NSString stringWithFormat:@"0x%08x", cfg.customCpuFamily],
+            @"l2_cache_mb": @((int)(cfg.customL2CacheBytes / (1024ULL * 1024ULL))),
             @"locale": cfg.customLocale ?: @"vi_VN",
             @"timezone": cfg.customTimezone ?: @"Asia/Ho_Chi_Minh",
             @"human_persona": ({
@@ -18345,6 +18791,7 @@ static void *telemetry_server_worker(void *arg) {
             @"proxy": @{
                 @"enabled": @(cfg.proxyEnabled),
                 @"scope": cfg.proxyScope ?: @"game",
+                @"return_game_on_login": @(cfg.proxyReturnGameOnLogin),
                 @"host": cfg.proxyHost ?: @"",
                 @"port": @(cfg.proxyPort),
                 @"backup_host": cfg.backupProxyHost ?: @"",
@@ -23913,6 +24360,264 @@ static bool rotateQuest150SpotIfCrowded(ROLSettings *cfg, bool forceFromCrowd, b
     return true;
 }
 
+static bool isMapAtOrAboveDevias3(NSString *mapName, NSInteger presetIdx) {
+    if (presetIdx == 0 || presetIdx == 1 || presetIdx == 14 || presetIdx == 15) {
+        return false; // Noria, Lorencia, Devias 1, Devias 2
+    }
+    if (presetIdx == 2 || presetIdx == 3 || presetIdx == 16 ||
+        presetIdx == 4 || presetIdx == 5 || presetIdx == 6 || presetIdx == 7 ||
+        presetIdx == 8 || presetIdx == 9 || presetIdx == 10 || presetIdx == 11 ||
+        presetIdx == 12 || presetIdx == 13 ||
+        (presetIdx >= 17 && presetIdx < g_levelPatrolPresetCount)) {
+        return true;
+    }
+    if (!mapName || mapName.length == 0) return false;
+    NSString *low = [[mapName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    if ([low isEqualToString:@"noria"] || [low isEqualToString:@"lorencia"] ||
+        [low isEqualToString:@"devias 1"] || [low isEqualToString:@"devias 2"] ||
+        [low isEqualToString:@"devias"] || [low isEqualToString:@"elbeland"] ||
+        [low isEqualToString:@"elbeland 1"] || [low isEqualToString:@"market"]) {
+        return false;
+    }
+    if ([low containsString:@"devias 3"] || [low containsString:@"devias 4"]) {
+        return true;
+    }
+    int mIdx = getMapIndexFromName(mapName);
+    return (mIdx == 1 || mIdx == 4 || mIdx == 7 || mIdx == 8 || mIdx == 10 || mIdx == 33 || mIdx > 10);
+}
+
+typedef struct {
+    TileCoord coord;
+    NSTimeInterval until;
+} ROLSpotCooldownEntry;
+static ROLSpotCooldownEntry s_deviasSpotCooldowns[24] = {};
+static int s_deviasSpotCooldownCursor = 0;
+
+static void markSpotRelocationCooldown(TileCoord c, NSTimeInterval untilSec) {
+    if (c.x <= 0 || c.y <= 0) return;
+    s_deviasSpotCooldowns[s_deviasSpotCooldownCursor] = (ROLSpotCooldownEntry){ c, untilSec };
+    s_deviasSpotCooldownCursor = (s_deviasSpotCooldownCursor + 1) % 24;
+}
+
+static bool isSpotInRelocationCooldown(TileCoord c, NSTimeInterval now) {
+    for (int i = 0; i < 24; i++) {
+        if (s_deviasSpotCooldowns[i].coord.x > 0 && now < s_deviasSpotCooldowns[i].until) {
+            float d = hypotf((float)(c.x - s_deviasSpotCooldowns[i].coord.x), (float)(c.y - s_deviasSpotCooldowns[i].coord.y));
+            if (d <= 12.0f) return true;
+        }
+    }
+    return false;
+}
+
+static TileCoord pickBestUncrowdedMonsterSpotInMap(
+    void *bootstrap,
+    ROLSettings *cfg,
+    int targetMapIdx,
+    int presetIdx,
+    TileCoord excludeCoord,
+    float minMoveDist,
+    bool requireLiveMonsters,
+    int *outMonCount
+) {
+    if (outMonCount) *outMonCount = 0;
+    if (!cfg) return (TileCoord){0, 0};
+
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    bool isDk = isHeroDarkKnightClass(cfg);
+    int effPreset = presetIdx;
+    if (effPreset < 0 || effPreset >= g_levelPatrolPresetCount) {
+        effPreset = findPatrolPresetForMapName(cfg.targetMapName);
+        if (effPreset < 0) effPreset = (targetMapIdx == 2) ? (isDk ? 2 : 3) : getPresetIndexForHero(cfg, (int)cfg.heroLevel);
+    }
+
+    // 1. Thu thập quái sống & người chơi khác từ NpcManager (nếu đang đứng đúng map vật lý)
+    struct { int x; int y; } liveMons[128];
+    int nMons = 0;
+    struct { int x; int y; } otherPlayers[64];
+    int nPlrs = 0;
+
+    int curMap = bootstrap ? getCurrentMapIndex(bootstrap) : -1;
+    void *npcMgr = (bootstrap && curMap == targetMapIdx && g_offset_npcs > 0) ? *(void **)((uintptr_t)bootstrap + g_offset_npcs) : NULL;
+    if (npcMgr && (uintptr_t)npcMgr > 0x100000000) {
+        void *dict = *(void **)((uintptr_t)npcMgr + 0x60);
+        if (dict && (uintptr_t)dict > 0x100000000) {
+            void *entries = *(void **)((uintptr_t)dict + 0x18);
+            int dictCount = *(int *)((uintptr_t)dict + 0x20);
+            if (entries && (uintptr_t)entries > 0x100000000 && dictCount > 0 && dictCount < 2048) {
+                uint32_t arrLen = *(uint32_t *)((uintptr_t)entries + 0x18);
+                int lim = MIN(dictCount, (int)arrLen);
+                void *lComp = getLoginClient(bootstrap);
+                int heroIdx = (lComp && MuLoginClient_get_HeroIndex) ? MuLoginClient_get_HeroIndex(lComp) : -1;
+                for (int i = 0; i < lim; i++) {
+                    uintptr_t ent = (uintptr_t)entries + 0x20 + (i * 24);
+                    if (*(int *)ent < 0) continue;
+                    int k = *(int *)(ent + 8);
+                    void *npc = *(void **)(ent + 16);
+                    if (!npc || (uintptr_t)npc <= 0x100000000) continue;
+                    if (NpcManager_IsDead && NpcManager_IsDead(npcMgr, k)) continue;
+                    int tx = 0, ty = 0;
+                    if (NpcManager_TryGetTile) {
+                        @try { NpcManager_TryGetTile(npcMgr, k, &tx, &ty); } @catch (id ex) {}
+                    }
+                    if ((tx <= 0 || ty <= 0) && g_offset_npc_tileX > 0 && g_offset_npc_tileY > 0) {
+                        tx = *(int *)((uintptr_t)npc + g_offset_npc_tileX);
+                        ty = *(int *)((uintptr_t)npc + g_offset_npc_tileY);
+                    }
+                    if (tx <= 5 || tx >= 250 || ty <= 5 || ty >= 250) continue;
+                    if (isInsideTownSafezone(targetMapIdx, (TileCoord){tx, ty})) continue;
+
+                    if (NpcManager_IsPlayerIndex && NpcManager_IsPlayerIndex(npcMgr, k)) {
+                        if (k == heroIdx) continue;
+                        if (GameBootstrap_InHeroParty && GameBootstrap_InHeroParty(bootstrap, k)) continue;
+                        if (nPlrs < 64) { otherPlayers[nPlrs].x = tx; otherPlayers[nPlrs].y = ty; nPlrs++; }
+                    } else if (!isSummonMonsterEntity(npcMgr, k, -1) && (!NpcManager_IsMonster || NpcManager_IsMonster(npcMgr, k))) {
+                        if (targetMapIdx == 2) {
+                            // Devias 3 (DK: X>=122, Y>=78) / Devias 4 (Elf: X<=122, Y>=60)
+                            if (effPreset == 2 && (tx < 122 || ty < 75)) continue;
+                            if (effPreset == 3 && (tx > 122 || ty < 60)) continue;
+                        }
+                        if (nMons < 128) { liveMons[nMons].x = tx; liveMons[nMons].y = ty; nMons++; }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Gom ứng viên: vừa lấy điểm vùng đã xác minh, vừa lấy tâm cụm quái đang tụ 2-3 con ngoài map!
+    TileCoord cands[96];
+    int nCands = 0;
+
+    if (targetMapIdx == 2 && (effPreset == 2 || effPreset == 3 || effPreset == 16)) {
+        const ROLDeviasSubZone *zones = isDk ? g_dkDevias3Zones : g_elfDevias4Zones;
+        for (int z = 0; z < 16 && nCands < 64; z++) {
+            int pPick = (int)arc4random_uniform((uint32_t)MAX(1, zones[z].pointCount));
+            TileCoord pt = zones[z].points[pPick];
+            if (pt.x > 0 && pt.y > 0) cands[nCands++] = pt;
+        }
+    } else if (targetMapIdx == 7) {
+        int fl = (effPreset == 4) ? 1 : ((effPreset == 7) ? 2 : 3);
+        int baseZ = (fl - 1) * 4;
+        for (int z = baseZ; z < baseZ + 4 && z < 12 && nCands < 64; z++) {
+            const ROLAtlansSubZone *az = &g_atlansSubZones[z];
+            int pPick = (int)arc4random_uniform((uint32_t)MAX(1, az->pointCount));
+            cands[nCands++] = az->points[pPick];
+        }
+    } else if (effPreset >= 0 && effPreset < g_levelPatrolPresetCount) {
+        const ROLLevelPatrolPreset *pr = &g_levelPatrolPresets[effPreset];
+        int step = MAX(1, pr->pointCount / 16);
+        for (int i = 0; i < pr->pointCount && nCands < 64; i += step) {
+            cands[nCands++] = pr->points[i];
+        }
+    }
+
+    // Bổ sung các cụm quái sống thực tế (>= 2 con đứng gần nhau trong 6 ô) làm ứng viên hàng đầu!
+    for (int m = 0; m < nMons && nCands < 96; m++) {
+        int nearCnt = 0;
+        int sumX = 0, sumY = 0;
+        for (int j = 0; j < nMons; j++) {
+            float dm = hypotf((float)(liveMons[m].x - liveMons[j].x), (float)(liveMons[m].y - liveMons[j].y));
+            if (dm <= 5.5f) { nearCnt++; sumX += liveMons[j].x; sumY += liveMons[j].y; }
+        }
+        if (nearCnt >= 2) {
+            TileCoord cen = { sumX / nearCnt, sumY / nearCnt };
+            if (bootstrap) cen = SafeAStar::snapToWalkable(bootstrap, cen);
+            if (cen.x > 0 && cen.y > 0 && !isInsideTownSafezone(targetMapIdx, cen)) {
+                bool dup = false;
+                for (int k = 0; k < nCands; k++) {
+                    if (hypotf((float)(cands[k].x - cen.x), (float)(cands[k].y - cen.y)) <= 5.0f) { dup = true; break; }
+                }
+                if (!dup) cands[nCands++] = cen;
+            }
+        }
+    }
+
+    // 3. Chấm điểm từng điểm: Ưu tiên điểm không có người + có 2-4 quái xung quanh (bán kính ~6 ô) + random hóa đa dạng
+    float spotRadius = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (float)cfg.farmRadius : 6.0f;
+    double bestScores[8];
+    TileCoord bestPts[8];
+    int bestMons[8];
+    int topN = 0;
+
+    for (int i = 0; i < nCands; i++) {
+        TileCoord c = cands[i];
+        if (bootstrap && curMap == targetMapIdx) {
+            c = SafeAStar::snapToWalkable(bootstrap, c);
+        }
+        if (c.x <= 5 || c.x >= 250 || c.y <= 5 || c.y >= 250) continue;
+        if (isInsideTownSafezone(targetMapIdx, c)) continue;
+        if (excludeCoord.x > 0 && minMoveDist > 0.0f &&
+            hypotf((float)(c.x - excludeCoord.x), (float)(c.y - excludeCoord.y)) < minMoveDist) {
+            continue;
+        }
+        if (isSpotInRelocationCooldown(c, now)) continue;
+
+        bool isWall = false;
+        float wallPen = 0.0f;
+        if (bootstrap && curMap == targetMapIdx) {
+            SafeAStar::evaluateTileSafety(bootstrap, c.x, c.y, isWall, wallPen);
+            if (isWall) continue;
+        }
+
+        int competitorsNear = 0;
+        for (int p = 0; p < nPlrs; p++) {
+            float dp = hypotf((float)(c.x - otherPlayers[p].x), (float)(c.y - otherPlayers[p].y));
+            if (dp <= 12.0f) competitorsNear++;
+        }
+        if (competitorsNear > 0) continue; // Tuyệt đối tránh bãi có người chơi khác!
+
+        int monNear = 0;
+        for (int m = 0; m < nMons; m++) {
+            float dm = hypotf((float)(c.x - liveMons[m].x), (float)(c.y - liveMons[m].y));
+            if (dm <= spotRadius + 0.8f) monNear++;
+        }
+        if (requireLiveMonsters && nMons > 0 && monNear < 2) {
+            continue;
+        }
+
+        double sc = (double)arc4random_uniform(160);
+        if (monNear >= 2 && monNear <= 4) {
+            sc += 1200.0 + (double)monNear * 140.0; // Cụm đẹp nhất: 2-4 quái liên tục!
+        } else if (monNear >= 5) {
+            sc += 1050.0 + (double)MIN(monNear, 7) * 60.0;
+        } else if (monNear == 1) {
+            sc += 350.0;
+        }
+        if (curMap == targetMapIdx && cfg.currentCoord.x > 0) {
+            float dHero = hypotf((float)(c.x - cfg.currentCoord.x), (float)(c.y - cfg.currentCoord.y));
+            sc -= (double)dHero * 2.2;
+        }
+        sc -= (double)wallPen * 12.0;
+
+        if (topN < 8) {
+            bestScores[topN] = sc; bestPts[topN] = c; bestMons[topN] = monNear; topN++;
+        } else {
+            int minIdx = 0;
+            for (int k = 1; k < 8; k++) if (bestScores[k] < bestScores[minIdx]) minIdx = k;
+            if (sc > bestScores[minIdx]) {
+                bestScores[minIdx] = sc; bestPts[minIdx] = c; bestMons[minIdx] = monNear;
+            }
+        }
+    }
+
+    if (topN == 0) return (TileCoord){0, 0};
+    for (int a = 0; a < topN - 1; a++) {
+        for (int b = a + 1; b < topN; b++) {
+            if (bestScores[b] > bestScores[a]) {
+                double ts = bestScores[a]; bestScores[a] = bestScores[b]; bestScores[b] = ts;
+                TileCoord tp = bestPts[a]; bestPts[a] = bestPts[b]; bestPts[b] = tp;
+                int tm = bestMons[a]; bestMons[a] = bestMons[b]; bestMons[b] = tm;
+            }
+        }
+    }
+    int pickPool = 1;
+    while (pickPool < MIN(4, topN) && (bestScores[0] - bestScores[pickPool]) <= 220.0) {
+        pickPool++;
+    }
+    int chosen = (int)arc4random_uniform((uint32_t)pickPool);
+    if (outMonCount) *outMonCount = bestMons[chosen];
+    return bestPts[chosen];
+}
+
 static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
     if (!cfg) return;
     int idx = presetIndex;
@@ -24127,11 +24832,37 @@ static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
 
     cfg.targetMapName = mapName;
     cfg.recentMarkedMap = mapName;
-    cfg.recentMarkedSpot = cfg.targetSpot;
     cfg.selectedLevelPreset = idx;
-    cfg.combatMode = 2;          // Tuần tra đa điểm
-    cfg.usePingPongPatrol = NO;  // Đi vòng tròn khép kín có biến thể hướng riêng từng nhân vật
-    cfg.patrolMicroRadius = 0;   // Vừa đi vừa đánh mượt mà
+    cfg.usePingPongPatrol = NO;
+    cfg.patrolMicroRadius = 0;
+    if (cfg.isFarmer && isMapAtOrAboveDevias3(mapName, idx)) {
+        int rad = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (int)cfg.farmRadius : 6;
+        cfg.farmRadius = rad;
+        cfg.combatMode = 0; // Từ Devias 3 đổ lên: KHÔNG di chuyển đa điểm, tự tìm bãi 2-3 quái trống người để cắm MU Helper!
+        cfg.enableMuHelper = YES;
+        int curMNow = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : -1;
+        int tgtMNow = getMapIndexFromName(mapName);
+        if (g_bootstrapInstance && curMNow == tgtMNow && !isInsideTownSafezone(curMNow, cfg.currentCoord)) {
+            int monCnt = 0;
+            TileCoord liveSpot = pickBestUncrowdedMonsterSpotInMap(g_bootstrapInstance, cfg, tgtMNow, idx, (TileCoord){0, 0}, 0.0f, true, &monCnt);
+            if (liveSpot.x > 0 && liveSpot.y > 0) {
+                cfg.targetSpot = liveSpot;
+            }
+        } else if (totalAdded > 0 && cfg.customPatrolWaypoints.count > 0) {
+            int rPick = (int)((charSeed ^ arc4random()) % (uint32_t)cfg.customPatrolWaypoints.count);
+            TileCoord rSpot;
+            [cfg.customPatrolWaypoints[rPick] getValue:&rSpot];
+            if (rSpot.x > 0 && rSpot.y > 0) {
+                cfg.targetSpot = rSpot;
+            }
+        }
+        cfg.recentMarkedSpot = cfg.targetSpot;
+        ROL_Log(@"[ROLAuto SpotMode] 🎯 [%@] Nạp chế độ Cắm MU Helper tại chỗ (%d, %d) R=%d trên %@ (0 đi đa điểm)!",
+                cfg.characterName ?: @"?", cfg.targetSpot.x, cfg.targetSpot.y, cfg.farmRadius, mapName);
+    } else {
+        cfg.recentMarkedSpot = cfg.targetSpot;
+        cfg.combatMode = 2; // < Devias 3 (Noria, Lorencia, Devias 1, Devias 2): tuần tra đa điểm nhanh
+    }
 }
 
 static int findPatrolPresetForMapName(NSString *mapName) {
@@ -30663,6 +31394,49 @@ static inline float getNaturalAttackInterval(void *bootstrap) {
     return (total < 0.19f) ? 0.19f : total;
 }
 
+static void playHeroVisualAttackAnim(void *bootstrap, void *player, int atkAction, int skillId) {
+    if (!player || (uintptr_t)player <= 0x100000000) return;
+    if (atkAction <= 0) atkAction = 2;
+    if (g_offset_atkAction > 0) {
+        *(int32_t *)((uintptr_t)player + g_offset_atkAction) = atkAction;
+    }
+    if (g_offset_atkSkill > 0) {
+        *(int32_t *)((uintptr_t)player + g_offset_atkSkill) = skillId;
+    }
+    bool alreadyAtk = (PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
+    if (alreadyAtk) return;
+
+    @try {
+        if (PlayerController_PlayAttack) {
+            if (s_playAttackParamCount == 0) {
+                PlayerController_PlayAttack(player);
+            } else if (s_playAttackParamCount == 1) {
+                ((void (*)(void *, int))PlayerController_PlayAttack)(player, atkAction);
+            } else if (s_playAttackParamCount == 2) {
+                ((void (*)(void *, int, bool))PlayerController_PlayAttack)(player, atkAction, false);
+            }
+        }
+        alreadyAtk = (PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
+        if (!alreadyAtk && PlayerController_PlayAttackNow) {
+            if (s_playAttackNowParamCount == 0) {
+                PlayerController_PlayAttackNow(player);
+            } else if (s_playAttackNowParamCount == 1) {
+                ((void (*)(void *, int))PlayerController_PlayAttackNow)(player, atkAction);
+            } else if (s_playAttackNowParamCount == 2) {
+                ((void (*)(void *, int, bool))PlayerController_PlayAttackNow)(player, atkAction, false);
+            }
+        }
+        alreadyAtk = (PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
+        if (!alreadyAtk && PlayerController_PlayAction) {
+            if (s_playActionParamCount == 1) {
+                ((void (*)(void *, int))PlayerController_PlayAction)(player, atkAction);
+            } else if (s_playActionParamCount == 2) {
+                ((void (*)(void *, int, bool))PlayerController_PlayAction)(player, atkAction, false);
+            }
+        }
+    } @catch (id ex) {}
+}
+
 static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, TileCoord monCoord, int atkDir) {
     if (!bootstrap || targetKey < 0) return false;
     // CHẶN TUYỆT ĐỐI BẮN SKILL FARM QUÁI VÀO VỊ TRÍ NGƯỜI CHƠI KHÁC!
@@ -30762,6 +31536,10 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
         }
 
         if (!isHelperActive(bootstrap)) {
+            if (player && PlayerController_get_IsMoving && PlayerController_get_IsMoving(player)) {
+                if (PlayerController_Halt) @try { PlayerController_Halt(player); } @catch (id ex) {}
+                if (GameBootstrap_HaltWalkOnTile) @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
+            }
             if (player && g_offset_atkSkill > 0) {
                 *(int32_t *)((uintptr_t)player + g_offset_atkSkill) = chosenSkillId;
             }
@@ -30771,7 +31549,6 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
             uint64_t preSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
 
             // ƯU TIÊN SỐ 1: Gọi GameBootstrap.RightButtonCast để kích hoạt chuẩn CastAreaSkill -> SendDurationSkill + SkillArcRiders -> SendMultiAttack!
-            // Trước đây gọi thô SendSkill(24/52) bỏ qua hoàn toàn cơ chế tính sát thương chùm tên SendMultiAttack nên Elf bắn tên bay qua quái mà không mất máu!
             if (GameBootstrap_RightButtonCast) {
                 @try { GameBootstrap_RightButtonCast(bootstrap); } @catch (id ex) {}
             }
@@ -30780,11 +31557,13 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
                 @try { GameBootstrap_UpdatePendingAttack(bootstrap); } @catch (id ex) {}
                 postSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
             }
+            if (postSent == preSent && !isDirectionalOrAreaSkill && GameBootstrap_DutySkillAction) {
+                @try { GameBootstrap_DutySkillAction(bootstrap, chosenSkillId); } @catch (id ex) {}
+                postSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
+            }
             if (postSent == preSent && !isDirectionalOrAreaSkill && MuLoginClient_SendSkill) {
-                if (player && PlayerController_PlayAttack &&
-                    !(PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player))) {
-                    @try { PlayerController_PlayAttack(player); } @catch (id ex) {}
-                }
+                int skillAtkAction = (player && g_offset_atkAction > 0) ? *(int *)((uintptr_t)player + g_offset_atkAction) : 0;
+                playHeroVisualAttackAnim(bootstrap, player, skillAtkAction, chosenSkillId);
                 @try {
                     int skillDist = (heroPosLive.x > 0 && monCoord.x > 0)
                         ? (int)roundf(hypotf((float)(monCoord.x - heroPosLive.x), (float)(monCoord.y - heroPosLive.y)))
@@ -30799,13 +31578,11 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
                         ((void (*)(void *, int))MuLoginClient_SendSkill)(lClient, chosenSkillId);
                     }
                 } @catch (id ex) {}
-            } else if (postSent == preSent && !GameBootstrap_RightButtonCast && GameBootstrap_DutySkillAction) {
-                @try { GameBootstrap_DutySkillAction(bootstrap, 1); } @catch (id ex) {}
             }
         }
         return true;
     } else {
-        // HẾT MANA HOẶC CHƯA CÓ SKILL: BẮN THƯỜNG / ĐÁNH THƯỜNG 1 ĐƯỜNG SẠCH
+        // HẾT MANA HOẶC CHƯA CÓ SKILL: BẮN THƯỜNG / ĐÁNH THƯỜNG CÓ ĐẦY ĐỦ ANIMATION ENGINE
         if (s_lastSelectedCombatSkillId != 0) {
             s_lastSelectedCombatSkillId = 0;
             ROL_Log(@"[ROLAuto Combat] 🏹 Chuyển sang BẮN THƯỜNG / ĐÁNH THƯỜNG (MP=%d, bỏ chọn skill)", curMp);
@@ -30833,13 +31610,31 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
         }
 
         if (!isHelperActive(bootstrap)) {
+            if (player && PlayerController_get_IsMoving && PlayerController_get_IsMoving(player)) {
+                if (PlayerController_Halt) @try { PlayerController_Halt(player); } @catch (id ex) {}
+                if (GameBootstrap_HaltWalkOnTile) @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
+            }
             int atkAction = (player && g_offset_atkAction > 0) ? *(int *)((uintptr_t)player + g_offset_atkAction) : 0;
             if (atkAction <= 0) atkAction = 2;
-            if (player && PlayerController_PlayAttack &&
-                !(PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player))) {
-                @try { PlayerController_PlayAttack(player); } @catch (id ex) {}
+            uint64_t preSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
+
+            // Thử kích hoạt chuỗi đánh thường native của GameBootstrap trước để động tác vung vũ khí/giương cung chuẩn xác 100% trên màn hình!
+            if (GameBootstrap_MeleeAttackAction) {
+                @try {
+                    if (s_meleeAttackParamCount == 0) {
+                        GameBootstrap_MeleeAttackAction(bootstrap);
+                    } else if (s_meleeAttackParamCount == 1) {
+                        ((void (*)(void *, int))GameBootstrap_MeleeAttackAction)(bootstrap, targetKey);
+                    }
+                } @catch (id ex) {}
             }
-            if (MuLoginClient_SendAttack) {
+            uint64_t postSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
+            if (postSent == preSent && GameBootstrap_UpdatePendingAttack) {
+                @try { GameBootstrap_UpdatePendingAttack(bootstrap); } @catch (id ex) {}
+                postSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
+            }
+            playHeroVisualAttackAnim(bootstrap, player, atkAction, 0);
+            if (postSent == preSent && MuLoginClient_SendAttack) {
                 @try {
                     if (s_sendAttackParamCount == 3) {
                         MuLoginClient_SendAttack(lClient, targetKey, atkAction, atkDir);
@@ -31154,9 +31949,10 @@ static bool tryRunPatrolCombatOrLoot(
         @try {
             float nativeRng = GameBootstrap_get_AttackRange(self);
             if (!usingBow && ![hClass containsString:@"wizard"] && ![hClass containsString:@"pháp sư"]) {
-                if (nativeRng >= 1.5f && nativeRng <= 3.5f) {
+                // Cận chiến DK: KHÔNG để nativeRng vượt quá 2.15 ô tránh đánh xa không chạm người quái!
+                if (nativeRng >= 1.2f && nativeRng <= 2.15f) {
                     effAtkRange = nativeRng;
-                    approachStopDist = MIN(approachStopDist, MAX(1.1f, effAtkRange - 0.6f));
+                    approachStopDist = MIN(approachStopDist, MAX(1.1f, effAtkRange - 0.55f));
                     approachStartDist = effAtkRange;
                 }
             }
@@ -31733,7 +32529,8 @@ static bool tryRunPatrolCombatOrLoot(
         float targetDesiredDist = MAX(1.1f, approachStopDist + s_perTargetRangeBias);
         float maxEngageDist = effAtkRange + s_perTargetRangeBias;
         if (usingBow && maxEngageDist > 5.75f) maxEngageDist = 5.75f;
-        float maxHoldRange = usingBow ? 5.85f : (maxEngageDist + 0.8f);
+        if (!usingBow && !isWizardHero && maxEngageDist > 2.15f) maxEngageDist = 2.15f;
+        float maxHoldRange = usingBow ? 5.85f : (isWizardHero ? (maxEngageDist + 0.8f) : MIN(maxEngageDist + 0.30f, 2.35f));
         // Chỉ phòng thủ tại chỗ khi quái THỰC SỰ nằm trong tầm đánh trực tiếp (cung tuyệt đối <= 5.85 ô để không bao giờ bắn hụt ở 7.8 ô!)
         bool emergencyDefense = hasDirectLos && ((monDist <= 2.2f) || ((heroUnderAtk || atkNear > 0) && monDist <= maxHoldRange));
         bool isAlreadyApproaching = (s_approachingMonsterKey == nearestKey);
@@ -31873,9 +32670,7 @@ static bool tryRunPatrolCombatOrLoot(
     bool stoppedJustNow = false;
     if (!needsApproach) {
         bool isMovingNow = (player && PlayerController_get_IsMoving ? PlayerController_get_IsMoving(player) : false);
-        // Chỉ gọi Halt khi thực sự đang di chuyển VÀ quái đã vào tầm sát thương trực tiếp
-        // Nếu chỉ dừng lệnh sub-target, không cần Halt toàn phần để tránh giật khung hình
-        if (isMovingNow && monDist <= effAtkRange + 0.8f) {
+        if (isMovingNow) {
             stoppedJustNow = true;
             s_finalTarget = { -1, -1 };
             resetStepSubTarget();
@@ -31886,8 +32681,6 @@ static bool tryRunPatrolCombatOrLoot(
             if (GameBootstrap_HaltWalkOnTile) {
                 GameBootstrap_HaltWalkOnTile(self);
             }
-            // StopWalkForCast chỉ cần thiết khi cast skill (không phải đánh thường)
-            // Chỉ gọi khi hero đang cast skill có animation cast, tránh gây giật đứng im
             if (GameBootstrap_StopWalkForCast && !s_inNormalAttackMode) {
                 GameBootstrap_StopWalkForCast(self);
             }
@@ -32269,6 +33062,62 @@ static inline float clampSafeGroundV(float v) {
     return fminf(0.60f, fmaxf(0.28f, v));
 }
 
+static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
+    uint32_t panCutoff = (persona.archetype == ROLArchetypeExplorerCam) ? 66u :
+                         ((persona.archetype == ROLArchetypeAgileTapper) ? 42u : 52u);
+    uint32_t tapCutoff = (persona.archetype == ROLArchetypeAgileTapper) ? 84u : 80u;
+    uint32_t roll = arc4random_uniform(100);
+    if (roll < panCutoff) {
+        float u1 = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.065, 0.065));
+        float v1 = clampSafeGroundV(persona.panCenterV + (float)rolHumanRand(-0.060, 0.060));
+        float dirX = (arc4random_uniform(100) < 60) ? (float)(-persona.handedness) : (float)persona.handedness;
+        float spanU = (float)rolHumanRand(0.075, 0.165);
+        float spanV = (float)rolHumanRand(-0.048, 0.048);
+        float u2 = clampSafeGroundU(u1 + dirX * spanU);
+        float v2 = clampSafeGroundV(v1 + spanV);
+        if (fabsf(u2 - u1) < 0.045f) u2 = clampSafeGroundU(u1 + ((u1 > 0.50f) ? -0.09f : 0.09f));
+
+        injectHumanSwipe(u1, v1, u2, v2, @"human_pan_bezier", false);
+        s_humanSimActionCount++;
+        s_humanAmbientActionCount++;
+        s_humanSimLastAction = [NSString stringWithFormat:@"bezier_pan(%.2f,%.2f->%.2f,%.2f)", u1, v1, u2, v2];
+        ROL_Log(@"[ROLAuto HumanSim] 🖐️ [%s/%s] Bezier pan (%.2f,%.2f)->(%.2f,%.2f)",
+                rolArchetypeName(persona.archetype), persona.handedness > 0 ? "R" : "L", u1, v1, u2, v2);
+
+        uint32_t glanceProb = (persona.archetype == ROLArchetypeExplorerCam) ? 36u : 24u;
+        if (arc4random_uniform(100) < glanceProb) {
+            float bu1 = clampSafeGroundU(u2 + (float)rolHumanRand(-0.035, 0.035));
+            float bv1 = clampSafeGroundV(v2 + (float)rolHumanRand(-0.030, 0.030));
+            float bu2 = clampSafeGroundU(bu1 - dirX * (float)rolHumanRand(0.045, 0.095));
+            float bv2 = clampSafeGroundV(bv1 + (float)rolHumanRand(-0.030, 0.030));
+            double followDelay = rolHumanRand(0.45, 1.15) * (double)persona.tempoScale;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(followDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (!isUserManuallyInteracting()) {
+                    injectHumanSwipe(bu1, bv1, bu2, bv2, @"human_pan_glance_back", false);
+                }
+            });
+        }
+    } else if (roll < tapCutoff) {
+        float u = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.085, 0.085));
+        float v = clampSafeGroundV(persona.panCenterV + (float)rolHumanRand(-0.075, 0.075));
+        injectHumanTouch(u, v, @"human_sim_tap", false);
+        s_humanSimActionCount++;
+        s_humanAmbientActionCount++;
+        s_humanSimLastAction = [NSString stringWithFormat:@"tap(%.2f,%.2f)", u, v];
+    } else {
+        float u1 = (float)rolHumanRand(0.135, 0.185);
+        float v1 = (float)rolHumanRand(0.715, 0.785);
+        float u2 = fminf(0.22f, fmaxf(0.10f, u1 + ((arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(0.025, 0.052))));
+        float v2 = fminf(0.83f, fmaxf(0.68f, v1 + ((arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(0.020, 0.045))));
+        injectHumanSwipe(u1, v1, u2, v2, @"human_joy_nudge", false);
+        s_humanSimActionCount++;
+        s_humanAmbientActionCount++;
+        s_humanSimLastAction = [NSString stringWithFormat:@"joy_bezier(%.2f,%.2f->%.2f,%.2f)", u1, v1, u2, v2];
+        ROL_Log(@"[ROLAuto HumanSim] 🕹️ [%s] Kéo nhẹ joystick Bezier (%.2f,%.2f)->(%.2f,%.2f)",
+                rolArchetypeName(persona.archetype), u1, v1, u2, v2);
+    }
+}
+
 static void maybeSimulateHumanScreenInteraction(void *bootstrap, ROLSettings *cfg, NSTimeInterval now) {
     if (!bootstrap || !cfg || !cfg.isBotRunning) return;
     if (isUserManuallyInteracting()) {
@@ -32365,60 +33214,7 @@ static void maybeSimulateHumanScreenInteraction(void *bootstrap, ROLSettings *cf
 
     // Kể cả khi màn hình đang giảm độ sáng (s_multiPointBrightnessDimmed=true) nhưng không bật BatterySaver:
     // vẫn mô phỏng cử chỉ ngón tay cong Bezier theo vùng tay & archetype riêng của từng máy (không làm sáng màn hình).
-    uint32_t panCutoff = (persona.archetype == ROLArchetypeExplorerCam) ? 66u :
-                         ((persona.archetype == ROLArchetypeAgileTapper) ? 42u : 52u);
-    uint32_t tapCutoff = (persona.archetype == ROLArchetypeAgileTapper) ? 84u : 80u;
-    uint32_t roll = arc4random_uniform(100);
-    if (roll < panCutoff) {
-        float u1 = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.065, 0.065));
-        float v1 = clampSafeGroundV(persona.panCenterV + (float)rolHumanRand(-0.060, 0.060));
-        float dirX = (arc4random_uniform(100) < 60) ? (float)(-persona.handedness) : (float)persona.handedness;
-        float spanU = (float)rolHumanRand(0.075, 0.165);
-        float spanV = (float)rolHumanRand(-0.048, 0.048);
-        float u2 = clampSafeGroundU(u1 + dirX * spanU);
-        float v2 = clampSafeGroundV(v1 + spanV);
-        if (fabsf(u2 - u1) < 0.045f) u2 = clampSafeGroundU(u1 + ((u1 > 0.50f) ? -0.09f : 0.09f));
-
-        injectHumanSwipe(u1, v1, u2, v2, @"human_pan_bezier", false);
-        s_humanSimActionCount++;
-        s_humanAmbientActionCount++;
-        s_humanSimLastAction = [NSString stringWithFormat:@"bezier_pan(%.2f,%.2f->%.2f,%.2f)", u1, v1, u2, v2];
-        ROL_Log(@"[ROLAuto HumanSim] 🖐️ [%s/%s] Bezier pan (%.2f,%.2f)->(%.2f,%.2f)",
-                rolArchetypeName(persona.archetype), persona.handedness > 0 ? "R" : "L", u1, v1, u2, v2);
-
-        // ~24-34% khả năng vuốt chỉnh góc nhẹ lần 2 sau 0.45..1.15s như người thật ngắm lại khung hình
-        uint32_t glanceProb = (persona.archetype == ROLArchetypeExplorerCam) ? 36u : 24u;
-        if (arc4random_uniform(100) < glanceProb) {
-            float bu1 = clampSafeGroundU(u2 + (float)rolHumanRand(-0.035, 0.035));
-            float bv1 = clampSafeGroundV(v2 + (float)rolHumanRand(-0.030, 0.030));
-            float bu2 = clampSafeGroundU(bu1 - dirX * (float)rolHumanRand(0.045, 0.095));
-            float bv2 = clampSafeGroundV(bv1 + (float)rolHumanRand(-0.030, 0.030));
-            double followDelay = rolHumanRand(0.45, 1.15) * (double)persona.tempoScale;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(followDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                if (!isUserManuallyInteracting()) {
-                    injectHumanSwipe(bu1, bv1, bu2, bv2, @"human_pan_glance_back", false);
-                }
-            });
-        }
-    } else if (roll < tapCutoff) {
-        float u = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.085, 0.085));
-        float v = clampSafeGroundV(persona.panCenterV + (float)rolHumanRand(-0.075, 0.075));
-        injectHumanTouch(u, v, @"human_sim_tap", false);
-        s_humanSimActionCount++;
-        s_humanAmbientActionCount++;
-        s_humanSimLastAction = [NSString stringWithFormat:@"tap(%.2f,%.2f)", u, v];
-    } else {
-        float u1 = (float)rolHumanRand(0.135, 0.185);
-        float v1 = (float)rolHumanRand(0.715, 0.785);
-        float u2 = fminf(0.22f, fmaxf(0.10f, u1 + ((arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(0.025, 0.052))));
-        float v2 = fminf(0.83f, fmaxf(0.68f, v1 + ((arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(0.020, 0.045))));
-        injectHumanSwipe(u1, v1, u2, v2, @"human_joy_nudge", false);
-        s_humanSimActionCount++;
-        s_humanAmbientActionCount++;
-        s_humanSimLastAction = [NSString stringWithFormat:@"joy_bezier(%.2f,%.2f->%.2f,%.2f)", u1, v1, u2, v2];
-        ROL_Log(@"[ROLAuto HumanSim] 🕹️ [%s] Kéo nhẹ joystick Bezier (%.2f,%.2f)->(%.2f,%.2f)",
-                rolArchetypeName(persona.archetype), u1, v1, u2, v2);
-    }
+    performSingleHumanScreenGesture(persona);
 }
 
 static inline NSString *rolNormalizeCharKey(NSString *name) {
@@ -33015,6 +33811,10 @@ static void hook_GameBootstrap_Update(void *self) {
         if (hbCfg.proxyEnabled && !s_inGameWorldActive) {
             s_inGameWorldActive = true;
             writeInGameSignalFiles(YES);
+            if (hbCfg.proxyReturnGameOnLogin) {
+                hbCfg.proxyScope = @"game";
+                hbCfg.proxyReturnGameOnLogin = NO;
+            }
             [hbCfg save];
         } else {
             s_inGameWorldActive = true;
@@ -33456,23 +34256,29 @@ static void hook_GameBootstrap_Update(void *self) {
             }
         }
 
-        // Di chuyển tự động toàn bộ các acc đang dùng bãi Devias 3 / Devias 4 / Devias 3_4 cũ (20 hoặc 32 trạm)
-        // sang hệ thống phân vùng tách biệt mới: DK -> 10 vùng Devias 3 (X>=128), Elf -> 10 vùng Devias 4 (X<=119)!
-        static bool s_checkedDeviasZoneSplitMigration = false;
-        if (!s_checkedDeviasZoneSplitMigration && cfg.combatMode == 2 && cfg.isBotRunning && cfg.heroLevel >= 35 && cfg.heroLevel < 150 &&
-            (cfg.selectedLevelPreset == 2 || cfg.selectedLevelPreset == 3 || cfg.selectedLevelPreset == 16)) {
-            s_checkedDeviasZoneSplitMigration = true;
-            bool needSplitMigrate = false;
-            bool isDkMig = isHeroDarkKnightClass(cfg);
-            NSUInteger wpCntD = cfg.customPatrolWaypoints.count;
-            if (wpCntD == 0 || wpCntD > 12 || cfg.selectedLevelPreset == 16) needSplitMigrate = true;
-            if (isDkMig && ![cfg.targetMapName isEqualToString:@"Devias 3"]) needSplitMigrate = true;
-            if (!isDkMig && ![cfg.targetMapName isEqualToString:@"Devias 4"]) needSplitMigrate = true;
-            if (needSplitMigrate) {
-                populateLevelPatrolPreset(cfg, isDkMig ? 2 : 3);
+        // Tự động chuyển đổi toàn bộ các Farmer từ Devias 3 đổ lên (Devias 3/4, Atlans, Lost Tower...)
+        // từ tuần tra đa điểm (combatMode=2) -> Cắm bãi MU Helper tại chỗ (combatMode=0, bán kính 6 ô) giống người thật!
+        static bool s_checkedDevias3PlusHelperMigration = false;
+        if (!s_checkedDevias3PlusHelperMigration && cfg.isFarmer && cfg.isBotRunning && cfg.heroLevel >= 35 &&
+            isMapAtOrAboveDevias3(cfg.targetMapName, cfg.selectedLevelPreset)) {
+            s_checkedDevias3PlusHelperMigration = true;
+            if (cfg.combatMode != 0) {
+                int migPreset = (int)cfg.selectedLevelPreset;
+                if (migPreset < 0 || migPreset >= g_levelPatrolPresetCount || !isMapAtOrAboveDevias3(cfg.targetMapName, migPreset)) {
+                    migPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
+                }
+                if ((migPreset == 2 || migPreset == 3 || migPreset == 16)) {
+                    migPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
+                }
+                populateLevelPatrolPreset(cfg, migPreset);
                 [cfg save];
-                ROL_Log(@"[ROLAuto DeviasZone] 🔄 Tự động chuyển '%@' (%@ Lv%ld) từ bãi cũ (%lu trạm) sang phân vùng tách biệt %@!",
-                        cfg.characterName ?: @"?", isDkMig ? @"DK" : @"Elf", (long)cfg.heroLevel, (unsigned long)wpCntD, cfg.targetMapName);
+                ROL_Log(@"[ROLAuto SpotMode] 🎯 Di chuyển '%@' (Lv%ld, %@) sang chế độ CẮM MU HELPER TẠI CHỖ R=%d tại (%d, %d) (tắt tuần tra đa điểm)!",
+                        cfg.characterName ?: @"?", (long)cfg.heroLevel, cfg.targetMapName ?: @"?",
+                        cfg.farmRadius, cfg.targetSpot.x, cfg.targetSpot.y);
+                if (g_botState == ROLBotStateFarming) {
+                    g_corridorStepIdx = -1;
+                    g_botState = ROLBotStateNavigatingToSpot;
+                }
             }
         }
 
@@ -33628,12 +34434,13 @@ static void hook_GameBootstrap_Update(void *self) {
 
             if (desiredPreset >= 0 && desiredPreset < g_levelPatrolPresetCount) {
                 NSString *desiredMapName = [NSString stringWithUTF8String:g_levelPatrolPresets[desiredPreset].mapName];
+                int expectedModeForPreset = (cfg.isFarmer && isMapAtOrAboveDevias3(desiredMapName, desiredPreset)) ? 0 : 2;
                 if (desiredPreset == 0 || desiredPreset == 1) {
-                    if (cfg.combatMode != 2 || cfg.selectedLevelPreset != desiredPreset || ![cfg.targetMapName isEqualToString:desiredMapName] || curStarterTier != s_lastAppliedStarterTier) {
+                    if (cfg.combatMode != expectedModeForPreset || cfg.selectedLevelPreset != desiredPreset || ![cfg.targetMapName isEqualToString:desiredMapName] || curStarterTier != s_lastAppliedStarterTier) {
                         targetPreset = desiredPreset;
                     }
                 } else {
-                    if (cfg.combatMode != 2 || cfg.selectedLevelPreset != desiredPreset || ![cfg.targetMapName isEqualToString:desiredMapName]) {
+                    if (cfg.combatMode != expectedModeForPreset || cfg.selectedLevelPreset != desiredPreset || ![cfg.targetMapName isEqualToString:desiredMapName]) {
                         targetPreset = desiredPreset;
                     }
                 }
@@ -35877,6 +36684,30 @@ run_main_fsm:
             float distToFinalDest = hypotf((float)(cfg.currentCoord.x - effectiveSpot.x), (float)(cfg.currentCoord.y - effectiveSpot.y));
             float arriveEuclid = (cfg.combatMode == 0) ? 2.5f : 4.5f;
 
+            // Khi Farmer tiến tới gần bãi Devias 3+ (<= 32 ô ngoài thành): quét động vị trí có 2-3+ quái tụ & KHÔNG có người đánh!
+            static TileCoord s_refinedForAnchor = {0, 0};
+            static NSTimeInterval s_refinedAt = 0;
+            if (!s_manualGotoActive && cfg.isFarmer && cfg.combatMode == 0 && samePhysicalMap && !inTownSafe &&
+                isMapAtOrAboveDevias3(cfg.targetMapName, cfg.selectedLevelPreset) && distToFinalDest <= 32.0f &&
+                ((s_refinedForAnchor.x != effectiveSpot.x || s_refinedForAnchor.y != effectiveSpot.y) || (now - s_refinedAt >= 30.0))) {
+                s_refinedForAnchor = effectiveSpot;
+                s_refinedAt = now;
+                int liveMonCnt = 0;
+                TileCoord liveSpot = pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapIdx, (int)cfg.selectedLevelPreset, (TileCoord){0, 0}, 0.0f, true, &liveMonCnt);
+                if (liveSpot.x > 0 && liveSpot.y > 0 && liveMonCnt >= 2) {
+                    float dNew = hypotf((float)(liveSpot.x - effectiveSpot.x), (float)(liveSpot.y - effectiveSpot.y));
+                    if (dNew >= 2.5f && dNew <= 42.0f) {
+                        cfg.targetSpot = liveSpot;
+                        cfg.recentMarkedSpot = liveSpot;
+                        effectiveSpot = liveSpot;
+                        distToFinalDest = hypotf((float)(cfg.currentCoord.x - effectiveSpot.x), (float)(cfg.currentCoord.y - effectiveSpot.y));
+                        [cfg save];
+                        ROL_Log(@"[ROLAuto SpotScan] 🔎 Phát hiện cụm %d quái trống người tại (%d, %d) -> Điều chỉnh tâm cắm MU Helper tới đó!",
+                                liveMonCnt, liveSpot.x, liveSpot.y);
+                    }
+                }
+            }
+
             // Tìm mốc trên hành lang gần đích đến effectiveSpot nhất (Universal Destination Pruning)
             // Lộ trình KHÔNG BAO GIỜ được chạy vượt quá mốc s_bestDestWpIdx!
             static int s_bestDestWpIdx = -1;
@@ -35938,6 +36769,8 @@ run_main_fsm:
                 s_lastWatchdogCheck = now;
                 s_batterySaverAutoEntered = false;
                 s_lastBatterySaverPeriodicCheck = now;
+                resetPostSettleHumanSequence(now);
+                s_refinedForAnchor = (TileCoord){0, 0};
                 releaseVirtualJoystick(self);
                 if (player && PlayerController_Halt) PlayerController_Halt(player);
                 if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
@@ -36307,7 +37140,7 @@ run_main_fsm:
                     s_navCoordChangeTime = now;
                     bool navBow = isHeroUsingBow(self);
                     float defDist = (navMonCoord.x > 0) ? hypotf((float)(navMonCoord.x - cfg.currentCoord.x), (float)(navMonCoord.y - cfg.currentCoord.y)) : 999.0f;
-                    float maxAtkDist = navBow ? (fightingOverLvlNav ? 5.65f : 5.50f) : 2.2f;
+                    float maxAtkDist = navBow ? (fightingOverLvlNav ? 5.65f : 5.50f) : 1.95f;
                     static int s_navHnrShotsOnSpot = 0;
                     static TileCoord s_navHnrLastCoord = { 0, 0 };
                     static NSTimeInterval s_navKiteUntil = 0;
@@ -36394,6 +37227,11 @@ run_main_fsm:
                     TileCoord defCoord = navMonCoord;
                     bool defHasLos = (defDist <= 1.5f || heroNavUnderAtk) ? true : SafeAStar::hasLineOfSight(self, cfg.currentCoord, defCoord, false);
                     if (defDist <= maxAtkDist && defHasLos) {
+                        if (player && PlayerController_get_IsMoving && PlayerController_get_IsMoving(player)) {
+                            if (PlayerController_Halt) PlayerController_Halt(player);
+                            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
+                            releaseVirtualJoystick(self);
+                        }
                         static NSTimeInterval s_nextNavDefenseInterval = 0.62;
                         if (now - s_lastNavDefenseEngageTime >= s_nextNavDefenseInterval) {
                             s_lastNavDefenseEngageTime = now;
@@ -36526,8 +37364,10 @@ run_main_fsm:
                 s_farmingStartTime = now;
                 s_batterySaverAutoEntered = false;
                 s_lastBatterySaverPeriodicCheck = now;
+                resetPostSettleHumanSequence(now);
                 if (cfg.combatMode == 0) {
-                    ROL_Log(@"[ROLAuto BatterySaver] Bắt đầu tính giờ cắm bãi tại chỗ [%@] (Hẹn giờ 5s tự bật tiết kiệm pin)...", cfg.targetMapName);
+                    ROL_Log(@"[ROLAuto BatterySaver] Bắt đầu tính giờ cắm bãi tại chỗ [%@] (Random thao tác người + sau %.0fs bật tiết kiệm pin)...",
+                            cfg.targetMapName, s_postSettleBatteryDelaySec);
                 }
             }
             if (isIpBeaconActiveNow()) {
@@ -36537,16 +37377,27 @@ run_main_fsm:
                 }
                 s_multiPointBrightnessDimmed = false;
             } else if (cfg.autoBatterySaver && cfg.combatMode == 0) {
-                if ((now - s_farmingStartTime >= 5.0) && (!s_batterySaverAutoEntered || (now - s_lastBatterySaverPeriodicCheck >= 15.0))) {
+                // Sau khi ổn định tại bãi: random vài thao tác tự nhiên trước khi bật chế độ tiết kiệm pin (30-60s)
+                bool bsOnNow = (BatterySaver_get_Active ? BatterySaver_get_Active() : false);
+                if (!bsOnNow && !s_batterySaverAutoEntered &&
+                    s_postSettleActionsDone < s_postSettleActionsTarget &&
+                    now >= s_postSettleNextActionAt &&
+                    !isUserManuallyInteracting()) {
+                    s_postSettleActionsDone++;
+                    s_postSettleNextActionAt = now + rolHumanRand(4.0, 9.5);
+                    ROLHumanPersona postP = getHumanPersona(cfg);
+                    performSingleHumanScreenGesture(postP);
+                    ROL_Log(@"[ROLAuto HumanSim] ✨ Thao tác ngẫu nhiên sau khi ổn định bãi [%d/%d] tại (%d, %d)!",
+                            s_postSettleActionsDone, s_postSettleActionsTarget, cfg.currentCoord.x, cfg.currentCoord.y);
+                }
+                if ((now - s_farmingStartTime >= s_postSettleBatteryDelaySec) &&
+                    (!s_batterySaverAutoEntered || (now - s_lastBatterySaverPeriodicCheck >= 15.0))) {
                     s_lastBatterySaverPeriodicCheck = now;
-                    bool isAlreadyActive = false;
-                    if (BatterySaver_get_Active) {
-                        isAlreadyActive = BatterySaver_get_Active();
-                    }
-                    if (!isAlreadyActive && BatterySaver_Enter) {
+                    if (!bsOnNow && BatterySaver_Enter) {
                         BatterySaver_Enter(NULL);
                         s_batterySaverAutoEntered = true;
-                        ROL_Log(@"[ROLAuto BatterySaver] ⚡ Đã tự động kích hoạt Tiết Kiệm Pin (Cắm bãi Helper tại chỗ)!");
+                        ROL_Log(@"[ROLAuto BatterySaver] ⚡ Đã tự động kích hoạt Tiết Kiệm Pin sau %.0fs (Cắm bãi Helper tại chỗ)!",
+                                (double)(now - s_farmingStartTime));
                     }
                 }
             } else {
@@ -36685,15 +37536,22 @@ run_main_fsm:
                 tryBuffElfSkill220(self);
                 tryBuffDkSwellLife(self);
 
-                // Nhân vật cấp thấp (< Lv 80) luôn dùng chế độ tự đánh thông minh có lọc cấp quái & né quái cấp cao hơn (không bật MU Helper mù quáng!)
-                bool usePureHelperMode = (cfg.enableMuHelper && (cfg.heroLevel >= 80 || cfg.heroLevel == 0 || (!cfg.isFarmer && isSuperVipAccount(cfg))));
+                // Từ Lv >= 35 hoặc map >= Devias 3 (hoặc SuperVip/non-farmer): Dùng thuần MU Helper đánh + nhặt đồ gốc của game!
+                bool isDevias3PlusSpotFarmer = (cfg.isFarmer && isMapAtOrAboveDevias3(cfg.targetMapName, cfg.selectedLevelPreset));
+                bool usePureHelperMode = (cfg.enableMuHelper && (cfg.heroLevel >= 35 || isDevias3PlusSpotFarmer || cfg.heroLevel == 0 || (!cfg.isFarmer && isSuperVipAccount(cfg))));
                 if (usePureHelperMode) {
                     static int s_spotLootKey = -1;
                     static NSTimeInterval s_spotLootSeenAt = 0;
                     static NSTimeInterval s_spotLootWalkSince = 0;
                     static float s_spotLootMinDist = 9999.0f;
                     static NSTimeInterval s_pureHelperLastMonSeen = 0;
-                    if (s_pureHelperLastMonSeen == 0) s_pureHelperLastMonSeen = now;
+                    static NSTimeInterval s_spotCompetitorPresentSince = 0;
+                    static TileCoord s_lastPureSpotAnchor = {0, 0};
+                    if (s_pureHelperLastMonSeen == 0 || s_lastPureSpotAnchor.x != validAnchor.x || s_lastPureSpotAnchor.y != validAnchor.y) {
+                        s_pureHelperLastMonSeen = now;
+                        s_spotCompetitorPresentSince = 0;
+                        s_lastPureSpotAnchor = validAnchor;
+                    }
 
                     // Kiểm tra xem quanh nhân vật hiện có quái hay không (không làm gián đoạn Helper)
                     int spotMonNear = 0;
@@ -36705,7 +37563,7 @@ run_main_fsm:
                     bool isPlrAtk = (player && PlayerController_get_IsAttacking ? PlayerController_get_IsAttacking(player) : false);
                     bool hasMonNow = (spotMonNear > 0 || spotAtkNear > 0 || isPlrAtk || isHeroActivelyTakingDamage());
                     if (!hasMonNow) {
-                        float checkMonRng = MAX((float)cfg.farmRadius + 1.0f, 8.5f);
+                        float checkMonRng = MAX((float)cfg.farmRadius + 1.5f, 8.5f);
                         int tmpKey = -1;
                         TileCoord tmpCoord = {0, 0};
                         if (scanMonstersNearHero(self, cfg.currentCoord, checkMonRng, &tmpKey, &tmpCoord) > 0) {
@@ -36716,8 +37574,52 @@ run_main_fsm:
                         s_pureHelperLastMonSeen = now;
                     }
 
+                    // Với Farmer Devias 3+: kiểm tra nếu có người chơi khác tới tranh bãi (>= 8s) HOẶC hết sạch quái (>= 18s) -> Tự tìm bãi khác trống người!
+                    if (isDevias3PlusSpotFarmer && !inTownSafe && curMapIdx == targetMapIdx) {
+                        static NSTimeInterval s_lastSpotCompScan = 0;
+                        static int s_cachedSpotCompCount = 0;
+                        if (now - s_lastSpotCompScan >= 2.0) {
+                            s_lastSpotCompScan = now;
+                            s_cachedSpotCompCount = countCompetingPlayersInArea(self, 10, false, NULL, NULL);
+                        }
+                        if (s_cachedSpotCompCount > 0) {
+                            if (s_spotCompetitorPresentSince == 0) s_spotCompetitorPresentSince = now;
+                        } else {
+                            s_spotCompetitorPresentSince = 0;
+                        }
+                        bool crowdedTooLong = (s_spotCompetitorPresentSince > 0 && (now - s_spotCompetitorPresentSince >= 8.0));
+                        bool emptyTooLong = (s_pureHelperLastMonSeen > 0 && (now - s_pureHelperLastMonSeen >= 18.0));
+                        if (crowdedTooLong || emptyTooLong) {
+                            markSpotRelocationCooldown(validAnchor, now + (crowdedTooLong ? 600.0 : 300.0));
+                            int nextMonCnt = 0;
+                            TileCoord nextSpot = pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapIdx, (int)cfg.selectedLevelPreset, validAnchor, 14.0f, false, &nextMonCnt);
+                            if (nextSpot.x > 0 && nextSpot.y > 0) {
+                                if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
+                                    BatterySaver_Exit();
+                                }
+                                ensureHelperStopped(self);
+                                s_batterySaverAutoEntered = false;
+                                s_farmingStartTime = 0;
+                                s_spotCompetitorPresentSince = 0;
+                                s_pureHelperLastMonSeen = now;
+                                cfg.targetSpot = nextSpot;
+                                cfg.recentMarkedSpot = nextSpot;
+                                [cfg save];
+                                g_corridorStepIdx = -1;
+                                g_botState = ROLBotStateNavigatingToSpot;
+                                g_statusText = [NSString stringWithFormat:@"🧭 Đổi bãi trống %@ -> (%d, %d)...",
+                                                crowdedTooLong ? @"(tránh người)" : @"(ít quái)", nextSpot.x, nextSpot.y];
+                                ROL_Log(@"[ROLAuto SpotReloc] 🧭 Bãi (%d,%d) %@ -> Chuyển mượt sang bãi mới (%d,%d, ~%d quái)!",
+                                        validAnchor.x, validAnchor.y, crowdedTooLong ? @"có người tranh" : @"quá 18s không quái",
+                                        nextSpot.x, nextSpot.y, nextMonCnt);
+                                break;
+                            }
+                        }
+                    }
+
                     bool walkingForDrop = false;
-                    if (cfg.lootMode != 2 && !(cfg.highLevelGrassAuto && cfg.heroLevel >= 80)) {
+                    // Đối với Farmer Devias 3+: để MU Helper TỰ NHẶT ĐỒ theo cấu hình Helper (không ngắt Helper chạy loot bằng hook)!
+                    if (!isDevias3PlusSpotFarmer && cfg.lootMode != 2 && !(cfg.highLevelGrassAuto && cfg.heroLevel >= 80)) {
                         ROLDropCandidate bestItem, bestMoney;
                         initDropCandidate(&bestItem);
                         initDropCandidate(&bestMoney);
@@ -42283,6 +43185,11 @@ static BOOL setup_game_hooks() {
             GameBootstrap_DutySkillAction = (void (*)(void *, int))(*(void **)bInfo);
             ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.DutySkillAction: %p", GameBootstrap_DutySkillAction);
         }
+        if (strcmp(mName, "MeleeAttackAction") == 0 && !GameBootstrap_MeleeAttackAction) {
+            GameBootstrap_MeleeAttackAction = (void (*)(void *))(*(void **)bInfo);
+            s_meleeAttackParamCount = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(bInfo) : 0;
+            ROL_Log(@"[ROLAuto Method] Resolved GameBootstrap.MeleeAttackAction: %p (params: %u)", GameBootstrap_MeleeAttackAction, s_meleeAttackParamCount);
+        }
         if (strcmp(mName, "MapName") == 0 && !GameBootstrap_MapName) {
             GameBootstrap_MapName = (void* (*)(int))(*(void **)bInfo);
             ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.MapName (static): %p", GameBootstrap_MapName);
@@ -42504,6 +43411,13 @@ static BOOL setup_game_hooks() {
                 const MethodInfo *mCpuType = p_il2cpp_class_get_method_from_name(sysInfoCls, "get_processorType", 0);
                 if (mCpuType && *(void **)mCpuType && !orig_SystemInfo_get_processorType) {
                     ROL_SafeHook(*(void **)mCpuType, (void *)hook_SystemInfo_get_processorType, (void **)&orig_SystemInfo_get_processorType, "SystemInfo.get_processorType");
+                }
+            }
+            Il2CppClass *screenCls = p_il2cpp_class_from_name(img, "UnityEngine", "Screen");
+            if (screenCls) {
+                const MethodInfo *mDpi = p_il2cpp_class_get_method_from_name(screenCls, "get_dpi", 0);
+                if (mDpi && *(void **)mDpi && !orig_Screen_get_dpi) {
+                    ROL_SafeHook(*(void **)mDpi, (void *)hook_Screen_get_dpi, (void **)&orig_Screen_get_dpi, "Screen.get_dpi");
                 }
             }
             Il2CppClass *camCls = p_il2cpp_class_from_name(img, "UnityEngine", "Camera");
@@ -43432,6 +44346,11 @@ static BOOL setup_game_hooks() {
             else if (strcmp(fName, "BuffOn") == 0) g_off_hlp_buffOn = fOff;
             else if (strcmp(fName, "BuffExpireRecast") == 0) g_off_hlp_buffExpireRecast = fOff;
             else if (strcmp(fName, "BuffSkill") == 0) g_off_hlp_buffSkill = fOff;
+            else if (strcmp(fName, "RecoveryPotionOn") == 0) g_off_hlp_recPotOn = fOff;
+            else if (strcmp(fName, "RecoveryPotionPercent") == 0) g_off_hlp_recPotPct = fOff;
+            else if (strcmp(fName, "ManaPotionPercent") == 0) g_off_hlp_manaPotPct = fOff;
+            else if (strcmp(fName, "MapPosX") == 0) g_off_hlp_mapPosX = fOff;
+            else if (strcmp(fName, "MapPosY") == 0) g_off_hlp_mapPosY = fOff;
         }
         if (p_il2cpp_class_get_nested_types) {
             void *ssIter = NULL;
@@ -43574,7 +44493,8 @@ static BOOL setup_game_hooks() {
             if (!mName) continue;
             if (strstr(mName, "Move") || strstr(mName, "Path") || strstr(mName, "Joy") ||
                 strstr(mName, "Halt") || strstr(mName, "Tile") || strstr(mName, "Walk") ||
-                strstr(mName, "Snap") || strstr(mName, "Position")) {
+                strstr(mName, "Snap") || strstr(mName, "Position") || strstr(mName, "PlayAttack") ||
+                strcmp(mName, "PlayAction") == 0) {
                 logMethodDetails("PlayerController", iterInfo);
             }
             if (strcmp(mName, "get_IsAttacking") == 0 && !PlayerController_get_IsAttacking) {
@@ -43583,11 +44503,18 @@ static BOOL setup_game_hooks() {
             }
             if (strcmp(mName, "PlayAttack") == 0 && !PlayerController_PlayAttack) {
                 PlayerController_PlayAttack = (void (*)(void *))(*(void **)iterInfo);
-                ROL_Log(@"[ROLAuto Method] Fallback resolved PlayerController.PlayAttack: %p", PlayerController_PlayAttack);
+                s_playAttackParamCount = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(iterInfo) : 0;
+                ROL_Log(@"[ROLAuto Method] Resolved PlayerController.PlayAttack: %p (params: %u)", PlayerController_PlayAttack, s_playAttackParamCount);
             }
             if (strcmp(mName, "PlayAttackNow") == 0 && !PlayerController_PlayAttackNow) {
                 PlayerController_PlayAttackNow = (void (*)(void *))(*(void **)iterInfo);
-                ROL_Log(@"[ROLAuto Method] Fallback resolved PlayerController.PlayAttackNow: %p", PlayerController_PlayAttackNow);
+                s_playAttackNowParamCount = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(iterInfo) : 0;
+                ROL_Log(@"[ROLAuto Method] Resolved PlayerController.PlayAttackNow: %p (params: %u)", PlayerController_PlayAttackNow, s_playAttackNowParamCount);
+            }
+            if (strcmp(mName, "PlayAction") == 0 && !PlayerController_PlayAction) {
+                PlayerController_PlayAction = (void (*)(void *, int, bool))(*(void **)iterInfo);
+                s_playActionParamCount = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(iterInfo) : 0;
+                ROL_Log(@"[ROLAuto Method] Resolved PlayerController.PlayAction: %p (params: %u)", PlayerController_PlayAction, s_playActionParamCount);
             }
             if (strcmp(mName, "BowTypeOf") == 0 && !PlayerController_BowTypeOf) {
                 PlayerController_BowTypeOf = (int (*)(void *, int))(*(void **)iterInfo);
@@ -44215,6 +45142,14 @@ static BOOL setup_game_hooks() {
                 ROL_Log(@"[ROLStealth] 🛡️ Hooked MuLoginClient.SendSuspicious (%p, params=%u)", fn, pc);
             } else if (strcmp(mn, "get_DeviceModel") == 0 && pc == 0 && !orig_MuLoginClient_get_DeviceModel) {
                 ROL_SafeHook(fn, (void *)hook_MuLoginClient_get_DeviceModel, (void **)&orig_MuLoginClient_get_DeviceModel, "MuLoginClient.get_DeviceModel");
+            } else if (strcmp(mn, "get_DeviceHwid") == 0 && pc == 0 && !orig_MuLoginClient_get_DeviceHwid) {
+                ROL_SafeHook(fn, (void *)hook_MuLoginClient_get_DeviceHwid, (void **)&orig_MuLoginClient_get_DeviceHwid, "MuLoginClient.get_DeviceHwid");
+            } else if (strcmp(mn, "get_LegacyHwid") == 0 && pc == 0 && !orig_MuLoginClient_get_LegacyHwid) {
+                ROL_SafeHook(fn, (void *)hook_MuLoginClient_get_LegacyHwid, (void **)&orig_MuLoginClient_get_LegacyHwid, "MuLoginClient.get_LegacyHwid");
+            } else if (strcmp(mn, "get_DeviceHwidSource") == 0 && pc == 0 && !orig_MuLoginClient_get_DeviceHwidSource) {
+                ROL_SafeHook(fn, (void *)hook_MuLoginClient_get_DeviceHwidSource, (void **)&orig_MuLoginClient_get_DeviceHwidSource, "MuLoginClient.get_DeviceHwidSource");
+            } else if (strcmp(mn, "get_MobileFlagsSource") == 0 && pc == 0 && !orig_MuLoginClient_get_MobileFlagsSource) {
+                ROL_SafeHook(fn, (void *)hook_MuLoginClient_get_MobileFlagsSource, (void **)&orig_MuLoginClient_get_MobileFlagsSource, "MuLoginClient.get_MobileFlagsSource");
             } else if (strcmp(mn, "SendMove") == 0 && !orig_MuLoginClient_SendMove) {
                 ROL_SafeHook(fn, (void *)hook_MuLoginClient_SendMove, (void **)&orig_MuLoginClient_SendMove, "MuLoginClient.SendMove");
             } else if (strcmp(mn, "SendMoveStop") == 0 && !orig_MuLoginClient_SendMoveStop) {
@@ -44639,6 +45574,45 @@ static BOOL setup_game_hooks() {
             method_setImplementation(mAdvId, (IMP)hook_ASIdentifierManager_advertisingIdentifier);
         }
     }
+
+    // Hook NSLocale, NSTimeZone & UIScreen.nativeBounds đồng bộ sâu theo hồ sơ thiết bị
+    Class clsLocale = objc_getClass("NSLocale");
+    if (clsLocale) {
+        Method mCurLoc = class_getClassMethod(clsLocale, @selector(currentLocale));
+        if (mCurLoc) {
+            orig_NSLocale_currentLocale = (NSLocale *(*)(id, SEL))method_getImplementation(mCurLoc);
+            method_setImplementation(mCurLoc, (IMP)hook_NSLocale_currentLocale);
+        }
+        Method mAutoLoc = class_getClassMethod(clsLocale, @selector(autoupdatingCurrentLocale));
+        if (mAutoLoc) {
+            orig_NSLocale_autoupdatingCurrentLocale = (NSLocale *(*)(id, SEL))method_getImplementation(mAutoLoc);
+            method_setImplementation(mAutoLoc, (IMP)hook_NSLocale_autoupdatingCurrentLocale);
+        }
+    }
+    Class clsTz = objc_getClass("NSTimeZone");
+    if (clsTz) {
+        Method mLocTz = class_getClassMethod(clsTz, @selector(localTimeZone));
+        if (mLocTz) {
+            orig_NSTimeZone_localTimeZone = (NSTimeZone *(*)(id, SEL))method_getImplementation(mLocTz);
+            method_setImplementation(mLocTz, (IMP)hook_NSTimeZone_localTimeZone);
+        }
+        Method mSysTz = class_getClassMethod(clsTz, @selector(systemTimeZone));
+        if (mSysTz) {
+            orig_NSTimeZone_systemTimeZone = (NSTimeZone *(*)(id, SEL))method_getImplementation(mSysTz);
+            method_setImplementation(mSysTz, (IMP)hook_NSTimeZone_systemTimeZone);
+        }
+    }
+    Class clsScreen = objc_getClass("UIScreen");
+    if (clsScreen) {
+        Method mNatB = class_getInstanceMethod(clsScreen, @selector(nativeBounds));
+        if (mNatB) {
+            orig_UIScreen_nativeBounds = (CGRect (*)(id, SEL))method_getImplementation(mNatB);
+            method_setImplementation(mNatB, (IMP)hook_UIScreen_nativeBounds);
+        }
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        s_allowNativeBoundsSpoof = YES;
+    });
 
     // Hook POSIX uname & sysctlbyname (Model/Board/OSBuild/Hostname/CPU)
     void *uname_ptr = dlsym(RTLD_DEFAULT, "uname");

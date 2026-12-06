@@ -968,7 +968,9 @@ static void syncProxyConfigToGameContainers(NSData *data, time_t srcMtime) {
         if (!shouldWrite && existing) {
             NSDictionary *exDict = [NSJSONSerialization JSONObjectWithData:existing options:0 error:nil];
             NSString *exHost = ([exDict isKindOfClass:[NSDictionary class]] && [exDict[@"host"] isKindOfClass:[NSString class]]) ? exDict[@"host"] : @"";
-            if (![exDict[@"enabled"] boolValue] && exHost.length == 0) {
+            NSString *exScope = ([exDict isKindOfClass:[NSDictionary class]] && [exDict[@"scope"] isKindOfClass:[NSString class]]) ? exDict[@"scope"] : @"";
+            bool exExplicit = ([exDict isKindOfClass:[NSDictionary class]] && [exDict[@"explicit"] boolValue]);
+            if (![exDict[@"enabled"] boolValue] && exHost.length == 0 && !exExplicit && ![exScope isEqualToString:@"off"]) {
                 shouldWrite = true;
             }
         }
@@ -999,9 +1001,12 @@ static bool loadConfig(UpstreamConfig *out, bool *outHasCustomConfig) {
     if (![dict isKindOfClass:[NSDictionary class]]) return false;
 
     // Bảo vệ khi game mới mở lần đầu trong App Sandbox chưa đọc được /var/tmp nên tạo file rỗng (enabled=false, host="")
+    // KHÔNG áp dụng nếu config đã đánh dấu explicit=true hoặc scope="off" (tắt proxy chủ động từ Cluster/UI)!
     if ([bestPath hasPrefix:@"/var/mobile/Containers/Data/Application/"]) {
         NSString *candHost = [dict[@"host"] isKindOfClass:[NSString class]] ? dict[@"host"] : @"";
-        if (![dict[@"enabled"] boolValue] && candHost.length == 0) {
+        NSString *candScope = [dict[@"scope"] isKindOfClass:[NSString class]] ? dict[@"scope"] : @"";
+        bool isExplicitOff = [dict[@"explicit"] boolValue] || [candScope isEqualToString:@"off"];
+        if (![dict[@"enabled"] boolValue] && candHost.length == 0 && !isExplicitOff) {
             time_t extMtime = 0;
             NSString *extPath = findNewestFileMatching(
                 @[ [NSString stringWithUTF8String:kProxyConfigPath], [NSString stringWithUTF8String:kProxyPrefPath] ],
@@ -1028,6 +1033,14 @@ static bool loadConfig(UpstreamConfig *out, bool *outHasCustomConfig) {
         if (!oldTmp || ![oldTmp isEqualToData:data]) {
             [data writeToFile:[NSString stringWithUTF8String:kProxyConfigPath] atomically:NO];
             chmod(kProxyConfigPath, 0666);
+        }
+    }
+    if (bestPath && ![bestPath isEqualToString:[NSString stringWithUTF8String:kProxyPrefPath]]) {
+        NSData *oldPref = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:kProxyPrefPath]];
+        if (!oldPref || ![oldPref isEqualToData:data]) {
+            [data writeToFile:[NSString stringWithUTF8String:kProxyPrefPath] atomically:YES];
+            chown(kProxyPrefPath, 501, 501);
+            chmod(kProxyPrefPath, 0666);
         }
     }
     syncProxyConfigToGameContainers(data, cfgMtime);

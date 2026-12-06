@@ -3,7 +3,8 @@
 SSH_USER="${SSH_USER:-mobile}"
 SSH_PASS="${SSH_PASS:-1}"
 SSHPASS_CMD="sshpass -p $SSH_PASS"
-SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o NumberOfPasswordPrompts=1 -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no"
+SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o NumberOfPasswordPrompts=1 -o PreferredAuthentications=password -o PubkeyAuthentication=no"
+SSH_OPTS_KBD="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o NumberOfPasswordPrompts=1 -o PreferredAuthentications=keyboard-interactive,password -o PubkeyAuthentication=no"
 
 export THEOS="${THEOS:-/Users/chungtv/theos}"
 
@@ -107,9 +108,12 @@ FAIL_IPS=""
 
 for ip in $IPS; do
   echo "🔧 Deploying to $ip ..."
-  if $SSHPASS_CMD scp $SSH_OPTS "$DEB" $SSH_USER@"$ip":/tmp/rolauto.deb 2>&1 && \
-     $SSHPASS_CMD ssh $SSH_OPTS $SSH_USER@"$ip" \
-       "export PATH=/var/jb/usr/bin:/var/jb/bin:\$PATH; echo '$SSH_PASS' | sudo -S dpkg -i /tmp/rolauto.deb && echo '$SSH_PASS' | sudo -S rm -f /tmp/rolauto.deb && (echo '$SSH_PASS' | sudo -S killall -9 RealmofLegends 2>/dev/null || true)" 2>&1; then
+  if ($SSHPASS_CMD scp $SSH_OPTS "$DEB" $SSH_USER@"$ip":/tmp/rolauto.deb 2>&1 && \
+      $SSHPASS_CMD ssh $SSH_OPTS $SSH_USER@"$ip" \
+        "export PATH=/var/jb/usr/bin:/var/jb/bin:\$PATH; echo '$SSH_PASS' | sudo -S dpkg -i /tmp/rolauto.deb && echo '$SSH_PASS' | sudo -S rm -f /tmp/rolauto.deb && (echo '$SSH_PASS' | sudo -S killall -9 RealmofLegends 2>/dev/null || true)" 2>&1) || \
+     ($SSHPASS_CMD scp $SSH_OPTS_KBD "$DEB" $SSH_USER@"$ip":/tmp/rolauto.deb 2>&1 && \
+      $SSHPASS_CMD ssh $SSH_OPTS_KBD $SSH_USER@"$ip" \
+        "export PATH=/var/jb/usr/bin:/var/jb/bin:\$PATH; echo '$SSH_PASS' | sudo -S dpkg -i /tmp/rolauto.deb && echo '$SSH_PASS' | sudo -S rm -f /tmp/rolauto.deb && (echo '$SSH_PASS' | sudo -S killall -9 RealmofLegends 2>/dev/null || true)" 2>&1); then
     echo "   ✅ $ip — Thành công"
     SUCCESS=$((SUCCESS+1))
   elif sshpass -p alpine scp $SSH_OPTS "$DEB" root@"$ip":/tmp/rolauto.deb 2>&1 && \
