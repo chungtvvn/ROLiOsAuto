@@ -60,45 +60,65 @@ static NSString *findGameDataContainerPath() {
 
 static NSDictionary *generateRandomDeviceProfileDict(NSString *forcedDeviceId) {
     NSArray *hwTable = @[
-        @{ @"machine": @"iPhone11,8", @"hw_model": @"N841AP",  @"name": @"iPhone XR",     @"cpu": @6, @"ram_mb": @3072, @"gpu": @"Apple A12 GPU" },
-        @{ @"machine": @"iPhone12,1", @"hw_model": @"N104AP",  @"name": @"iPhone 11",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A13 GPU" },
-        @{ @"machine": @"iPhone12,5", @"hw_model": @"D431AP",  @"name": @"iPhone 11 Pro", @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A13 GPU" },
-        @{ @"machine": @"iPhone12,8", @"hw_model": @"D79AP",   @"name": @"iPhone SE",     @"cpu": @6, @"ram_mb": @3072, @"gpu": @"Apple A13 GPU" },
-        @{ @"machine": @"iPhone13,2", @"hw_model": @"D53gAP",  @"name": @"iPhone 12",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A14 GPU" },
-        @{ @"machine": @"iPhone13,4", @"hw_model": @"D54pAP",  @"name": @"iPhone 12 Pro", @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A14 GPU" },
-        @{ @"machine": @"iPhone14,5", @"hw_model": @"D17AP",   @"name": @"iPhone 13",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A15 GPU" },
-        @{ @"machine": @"iPhone14,2", @"hw_model": @"D63AP",   @"name": @"iPhone 13 Pro", @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU" },
-        @{ @"machine": @"iPhone14,7", @"hw_model": @"D27AP",   @"name": @"iPhone 14",     @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU" },
-        @{ @"machine": @"iPhone15,2", @"hw_model": @"D73AP",   @"name": @"iPhone 14 Pro", @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU" },
-        @{ @"machine": @"iPhone15,4", @"hw_model": @"D37AP",   @"name": @"iPhone 15",     @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU" },
-        @{ @"machine": @"iPhone16,1", @"hw_model": @"D83AP",   @"name": @"iPhone 15 Pro", @"cpu": @6, @"ram_mb": @8192, @"gpu": @"Apple A17 Pro GPU" }
+        @{ @"machine": @"iPhone11,2", @"hw_model": @"D321AP", @"name": @"iPhone XS",          @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A12 GPU",     @"sw": @1125, @"sh": @2436, @"scale": @3.0, @"dpi": @458, @"hz": @60,  @"cpufam": @0x07d34b9fU, @"l1i": @131072, @"l1d": @131072, @"l2": @8388608,  @"min_os": @15, @"disks": @[@64, @256] },
+        @{ @"machine": @"iPhone11,8", @"hw_model": @"N841AP", @"name": @"iPhone XR",          @"cpu": @6, @"ram_mb": @3072, @"gpu": @"Apple A12 GPU",     @"sw": @828,  @"sh": @1792, @"scale": @2.0, @"dpi": @326, @"hz": @60,  @"cpufam": @0x07d34b9fU, @"l1i": @131072, @"l1d": @131072, @"l2": @8388608,  @"min_os": @15, @"disks": @[@64, @128] },
+        @{ @"machine": @"iPhone12,1", @"hw_model": @"N104AP", @"name": @"iPhone 11",          @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A13 GPU",     @"sw": @828,  @"sh": @1792, @"scale": @2.0, @"dpi": @326, @"hz": @60,  @"cpufam": @0x462504d2U, @"l1i": @196608, @"l1d": @131072, @"l2": @8388608,  @"min_os": @15, @"disks": @[@64, @128, @256] },
+        @{ @"machine": @"iPhone12,5", @"hw_model": @"D431AP", @"name": @"iPhone 11 Pro",      @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A13 GPU",     @"sw": @1125, @"sh": @2436, @"scale": @3.0, @"dpi": @458, @"hz": @60,  @"cpufam": @0x462504d2U, @"l1i": @196608, @"l1d": @131072, @"l2": @8388608,  @"min_os": @15, @"disks": @[@64, @256] },
+        @{ @"machine": @"iPhone12,8", @"hw_model": @"D79AP",  @"name": @"iPhone SE",          @"cpu": @6, @"ram_mb": @3072, @"gpu": @"Apple A13 GPU",     @"sw": @750,  @"sh": @1334, @"scale": @2.0, @"dpi": @326, @"hz": @60,  @"cpufam": @0x462504d2U, @"l1i": @196608, @"l1d": @131072, @"l2": @8388608,  @"min_os": @15, @"disks": @[@64, @128] },
+        @{ @"machine": @"iPhone13,2", @"hw_model": @"D53gAP", @"name": @"iPhone 12",          @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A14 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"hz": @60,  @"cpufam": @0x1b588bb3U, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @15, @"disks": @[@64, @128, @256] },
+        @{ @"machine": @"iPhone13,4", @"hw_model": @"D54pAP", @"name": @"iPhone 12 Pro",      @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A14 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"hz": @60,  @"cpufam": @0x1b588bb3U, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @15, @"disks": @[@128, @256] },
+        @{ @"machine": @"iPhone14,4", @"hw_model": @"D16AP",  @"name": @"iPhone 13 mini",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A15 GPU",     @"sw": @1080, @"sh": @2340, @"scale": @3.0, @"dpi": @476, @"hz": @60,  @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @15, @"disks": @[@128, @256] },
+        @{ @"machine": @"iPhone14,5", @"hw_model": @"D17AP",  @"name": @"iPhone 13",          @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A15 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"hz": @60,  @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @15, @"disks": @[@128, @256] },
+        @{ @"machine": @"iPhone14,2", @"hw_model": @"D63AP",  @"name": @"iPhone 13 Pro",      @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"hz": @120, @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @15, @"disks": @[@128, @256, @512] },
+        @{ @"machine": @"iPhone14,6", @"hw_model": @"D49AP",  @"name": @"iPhone SE",          @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A15 GPU",     @"sw": @750,  @"sh": @1334, @"scale": @2.0, @"dpi": @326, @"hz": @60,  @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @15, @"disks": @[@64, @128] },
+        @{ @"machine": @"iPhone14,7", @"hw_model": @"D27AP",  @"name": @"iPhone 14",          @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"hz": @60,  @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @16, @"disks": @[@128, @256] },
+        @{ @"machine": @"iPhone14,8", @"hw_model": @"D28AP",  @"name": @"iPhone 14 Plus",     @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU",     @"sw": @1284, @"sh": @2778, @"scale": @3.0, @"dpi": @458, @"hz": @60,  @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @16, @"disks": @[@128, @256] },
+        @{ @"machine": @"iPhone15,2", @"hw_model": @"D73AP",  @"name": @"iPhone 14 Pro",      @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU",     @"sw": @1179, @"sh": @2556, @"scale": @3.0, @"dpi": @460, @"hz": @120, @"cpufam": @0x8765edeaU, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216, @"min_os": @16, @"disks": @[@128, @256, @512] },
+        @{ @"machine": @"iPhone15,3", @"hw_model": @"D74AP",  @"name": @"iPhone 14 Pro Max",  @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU",     @"sw": @1290, @"sh": @2796, @"scale": @3.0, @"dpi": @460, @"hz": @120, @"cpufam": @0x8765edeaU, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216, @"min_os": @16, @"disks": @[@128, @256, @512] },
+        @{ @"machine": @"iPhone15,4", @"hw_model": @"D37AP",  @"name": @"iPhone 15",          @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU",     @"sw": @1179, @"sh": @2556, @"scale": @3.0, @"dpi": @460, @"hz": @60,  @"cpufam": @0x8765edeaU, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216, @"min_os": @17, @"disks": @[@128, @256] },
+        @{ @"machine": @"iPhone16,1", @"hw_model": @"D83AP",  @"name": @"iPhone 15 Pro",      @"cpu": @6, @"ram_mb": @8192, @"gpu": @"Apple A17 Pro GPU", @"sw": @1179, @"sh": @2556, @"scale": @3.0, @"dpi": @460, @"hz": @120, @"cpufam": @0x2876f5b5U, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216, @"min_os": @17, @"disks": @[@128, @256, @512] },
+        @{ @"machine": @"iPhone16,2", @"hw_model": @"D84AP",  @"name": @"iPhone 15 Pro Max",  @"cpu": @6, @"ram_mb": @8192, @"gpu": @"Apple A17 Pro GPU", @"sw": @1290, @"sh": @2796, @"scale": @3.0, @"dpi": @460, @"hz": @120, @"cpufam": @0x2876f5b5U, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216, @"min_os": @17, @"disks": @[@256, @512] }
     ];
     NSArray *osTable = @[
-        @{ @"ver": @"15.6.1", @"build": @"19G82",  @"krel": @"21.6.0" },
-        @{ @"ver": @"15.7.1", @"build": @"19H117", @"krel": @"21.6.0" },
-        @{ @"ver": @"15.8.2", @"build": @"19H384", @"krel": @"21.6.0" },
-        @{ @"ver": @"15.8.3", @"build": @"19H386", @"krel": @"21.6.0" },
-        @{ @"ver": @"16.1.2", @"build": @"20B110", @"krel": @"22.1.0" },
-        @{ @"ver": @"16.3.1", @"build": @"20D67",  @"krel": @"22.3.0" },
-        @{ @"ver": @"16.5.1", @"build": @"20F75",  @"krel": @"22.5.0" },
-        @{ @"ver": @"16.7.2", @"build": @"20H115", @"krel": @"22.6.0" },
-        @{ @"ver": @"17.2.1", @"build": @"21C66",  @"krel": @"23.2.0" },
-        @{ @"ver": @"17.4.1", @"build": @"21E236", @"krel": @"23.4.0" }
+        @{ @"ver": @"15.6.1", @"build": @"19G82",  @"krel": @"21.6.0", @"major": @15 },
+        @{ @"ver": @"15.7.1", @"build": @"19H117", @"krel": @"21.6.0", @"major": @15 },
+        @{ @"ver": @"15.8.2", @"build": @"19H384", @"krel": @"21.6.0", @"major": @15 },
+        @{ @"ver": @"15.8.3", @"build": @"19H386", @"krel": @"21.6.0", @"major": @15 },
+        @{ @"ver": @"16.1.2", @"build": @"20B110", @"krel": @"22.1.0", @"major": @16 },
+        @{ @"ver": @"16.3.1", @"build": @"20D67",  @"krel": @"22.3.0", @"major": @16 },
+        @{ @"ver": @"16.5.1", @"build": @"20F75",  @"krel": @"22.5.0", @"major": @16 },
+        @{ @"ver": @"16.7.2", @"build": @"20H115", @"krel": @"22.6.0", @"major": @16 },
+        @{ @"ver": @"17.2.1", @"build": @"21C66",  @"krel": @"23.2.0", @"major": @17 },
+        @{ @"ver": @"17.4.1", @"build": @"21E236", @"krel": @"23.4.0", @"major": @17 },
+        @{ @"ver": @"17.5.1", @"build": @"21F90",  @"krel": @"23.5.0", @"major": @17 },
+        @{ @"ver": @"17.6.1", @"build": @"21G93",  @"krel": @"23.6.0", @"major": @17 },
+        @{ @"ver": @"18.0.1", @"build": @"22A3370",@"krel": @"24.0.0", @"major": @18 },
+        @{ @"ver": @"18.1.1", @"build": @"22B91",  @"krel": @"24.1.0", @"major": @18 }
     ];
     NSArray *locales = @[@"vi_VN", @"en_US", @"en_VN", @"en_GB"];
     NSArray *timezones = @[@"Asia/Ho_Chi_Minh", @"Asia/Bangkok", @"Asia/Singapore"];
     NSDictionary *hw = hwTable[arc4random_uniform((uint32_t)hwTable.count)];
-    NSDictionary *os = osTable[arc4random_uniform((uint32_t)osTable.count)];
+    int minOs = [hw[@"min_os"] intValue];
+    NSMutableArray *compatOs = [NSMutableArray array];
+    for (NSDictionary *o in osTable) {
+        if ([o[@"major"] intValue] >= minOs) [compatOs addObject:o];
+    }
+    NSDictionary *os = compatOs.count > 0
+        ? compatOs[arc4random_uniform((uint32_t)compatOs.count)]
+        : osTable.lastObject;
     NSString *devId = (forcedDeviceId && forcedDeviceId.length >= 16)
         ? [[forcedDeviceId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] uppercaseString]
         : [[[NSUUID UUID] UUIDString] uppercaseString];
     NSString *idfa = [[[NSUUID UUID] UUIDString] uppercaseString];
-    NSArray *nameSuffixes = @[@"", @" (2)", @" (3)", @" (Personal)", @" PRO", @""];
+    NSArray *nameSuffixes = @[@"", @" (2)", @" (3)", @" (Personal)", @""];
     NSString *suffix = nameSuffixes[arc4random_uniform((uint32_t)nameSuffixes.count)];
     NSString *devName = [NSString stringWithFormat:@"%@%@", hw[@"name"], suffix];
     NSString *hostSlug = [[NSString stringWithFormat:@"iPhone-%04X", arc4random_uniform(0xFFFF)] lowercaseString];
     int ramMb = [hw[@"ram_mb"] intValue];
+    NSArray *diskChoices = hw[@"disks"] ?: @[@128, @256];
+    int diskGb = [diskChoices[arc4random_uniform((uint32_t)diskChoices.count)] intValue];
     float batLevel = (float)(52 + arc4random_uniform(44)) / 100.0f;
+    int bootOff = -(1800 + (int)arc4random_uniform(172800));
 
     return @{
         @"device_id": devId,
@@ -114,7 +134,18 @@ static NSDictionary *generateRandomDeviceProfileDict(NSString *forcedDeviceId) {
         @"cpu_count": hw[@"cpu"],
         @"ram_mb": @(ramMb),
         @"mem_bytes": @((unsigned long long)ramMb * 1024ULL * 1024ULL),
+        @"disk_gb": @(diskGb),
         @"gpu_name": hw[@"gpu"],
+        @"screen_w": hw[@"sw"],
+        @"screen_h": hw[@"sh"],
+        @"screen_scale": hw[@"scale"],
+        @"screen_dpi": hw[@"dpi"],
+        @"screen_hz": hw[@"hz"],
+        @"cpu_family": hw[@"cpufam"],
+        @"l1i_cache": hw[@"l1i"],
+        @"l1d_cache": hw[@"l1d"],
+        @"l2_cache": hw[@"l2"],
+        @"boot_offset_sec": @(bootOff),
         @"locale": locales[arc4random_uniform((uint32_t)locales.count)],
         @"timezone": timezones[arc4random_uniform((uint32_t)timezones.count)],
         @"battery_level": @(batLevel),

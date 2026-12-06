@@ -513,12 +513,17 @@ function syncLiveProxiesToConfig() {
     const lp = normalizeProxyObj(dev.data.proxy);
     const saved = clusterConfig.deviceProxies[ip] ? normalizeProxyObj(clusterConfig.deviceProxies[ip]) : null;
     if (!saved || saved.enabled !== lp.enabled || saved.host !== lp.host || saved.port !== lp.port) {
+      const preserved = {};
+      if (lp.scope || (saved && saved.scope)) preserved.scope = lp.scope || saved.scope;
+      if (lp.return_game !== undefined) preserved.return_game = lp.return_game;
+      else if (saved && saved.return_game !== undefined) preserved.return_game = saved.return_game;
       clusterConfig.deviceProxies[ip] = {
         enabled: lp.enabled,
         host: lp.host,
         port: lp.port,
         user: (saved && saved.host === lp.host && saved.port === lp.port) ? saved.user : '',
-        pass: (saved && saved.host === lp.host && saved.port === lp.port) ? saved.pass : ''
+        pass: (saved && saved.host === lp.host && saved.port === lp.port) ? saved.pass : '',
+        ...preserved
       };
       changed = true;
     }
@@ -768,6 +773,9 @@ function validateIpCapacityForChange(targetIps, candidateProxy) {
 }
 
 function formatAutoClusterName(bucket) {
+  if (bucket.isPerDeviceProxyCluster) {
+    return 'Máy Dùng SOCKS5 Riêng (1 Máy / 1 SOCKS)';
+  }
   if (bucket.isDirect) {
     return bucket.exitIp ? `Cụm IP Gốc (${bucket.exitIp})` : 'Cụm IP Gốc (Không Proxy)';
   }
@@ -780,14 +788,19 @@ function reconcileClustersByIp(forceSave = false) {
   const liveSynced = syncLiveProxiesToConfig();
   const ctx = buildIpContextMaps();
   const uniqueIps = getUniqueTrackedDevices();
-  const buckets = new Map();
+  const directBuckets = new Map();
+  const perDeviceProxyDevices = [];
 
   for (const ip of uniqueIps) {
     const info = getDeviceIpGroup(ip, null, ctx);
-    if (!buckets.has(info.ipGroupKey)) {
-      buckets.set(info.ipGroupKey, { ...info, devices: [] });
+    if (info.isDirect) {
+      if (!directBuckets.has(info.ipGroupKey)) {
+        directBuckets.set(info.ipGroupKey, { ...info, isPerDeviceProxyCluster: false, devices: [] });
+      }
+      directBuckets.get(info.ipGroupKey).devices.push(ip);
+    } else {
+      perDeviceProxyDevices.push(ip);
     }
-    buckets.get(info.ipGroupKey).devices.push(ip);
   }
 
   const prevClusters = Array.isArray(clusterConfig.clusters) ? clusterConfig.clusters : [];
@@ -795,11 +808,14 @@ function reconcileClustersByIp(forceSave = false) {
   const newClusters = [];
   let nextSeq = 1;
 
-  for (const bucket of buckets.values()) {
-    // Khớp với cụm cũ để giữ id, mule và customName nếu có
+  // 1. Giữ nguyên Nhóm IP Gốc (Direct IP)
+  for (const bucket of directBuckets.values()) {
     let matched = prevClusters.find(c => !usedIds.has(c.id) && c.ipGroupKey === bucket.ipGroupKey);
     if (!matched) {
-      matched = prevClusters.find(c => !usedIds.has(c.id) && bucket.devices.some(ip => (c.devices || []).includes(ip)));
+      matched = prevClusters.find(c => !usedIds.has(c.id) && c.isDirect && bucket.devices.some(ip => (c.devices || []).includes(ip)));
+    }
+    if (!matched) {
+      matched = prevClusters.find(c => !usedIds.has(c.id) && !c.isPerDeviceProxyCluster && bucket.devices.some(ip => (c.devices || []).includes(ip)));
     }
 
     let id = matched ? matched.id : null;
@@ -807,18 +823,6 @@ function reconcileClustersByIp(forceSave = false) {
       id = `cluster_${nextSeq++}`;
     }
     usedIds.add(id);
-
-    const repProxy = { ...bucket.proxy };
-    if (!bucket.isDirect && clusterConfig.deviceProxies) {
-      for (const ip of bucket.devices) {
-        const sp = clusterConfig.deviceProxies[ip];
-        if (sp && sp.user) {
-          repProxy.user = sp.user;
-          repProxy.pass = sp.pass || '';
-          break;
-        }
-      }
-    }
 
     const customName = matched && matched.customName ? true : false;
     const name = customName ? matched.name : formatAutoClusterName(bucket);
@@ -831,9 +835,47 @@ function reconcileClustersByIp(forceSave = false) {
       ipGroupKey: bucket.ipGroupKey,
       exitIp: bucket.exitIp,
       hostPort: bucket.hostPort,
-      isDirect: bucket.isDirect,
+      isDirect: true,
+      isPerDeviceProxyCluster: false,
       devices: bucket.devices,
-      proxy: repProxy,
+      proxy: { enabled: false, host: '', port: 1080, user: '', pass: '' },
+      mule
+    });
+  }
+
+  // 2. Tất cả máy dùng SOCKS5 riêng gom vào 1 danh sách thống nhất (không chia theo từng nhóm proxy nữa)
+  if (perDeviceProxyDevices.length > 0) {
+    perDeviceProxyDevices.sort((a, b) => {
+      const ao = knownDevices.get(a)?.online ? 1 : 0;
+      const bo = knownDevices.get(b)?.online ? 1 : 0;
+      if (bo !== ao) return bo - ao;
+      return String(a).localeCompare(String(b), undefined, { numeric: true });
+    });
+    const matched = prevClusters.find(c => !usedIds.has(c.id) && (c.id === 'cluster_socks' || c.isPerDeviceProxyCluster));
+    const id = matched ? matched.id : 'cluster_socks';
+    usedIds.add(id);
+    const customName = matched && matched.customName ? true : false;
+    const socksBucket = {
+      ipGroupKey: 'per_device_socks',
+      exitIp: null,
+      hostPort: 'Mỗi máy 1 SOCKS5',
+      isDirect: false,
+      isPerDeviceProxyCluster: true,
+      devices: perDeviceProxyDevices
+    };
+    const name = customName ? matched.name : formatAutoClusterName(socksBucket);
+    const mule = (matched && matched.mule) || '';
+    newClusters.push({
+      id,
+      name,
+      customName,
+      ipGroupKey: 'per_device_socks',
+      exitIp: null,
+      hostPort: 'Mỗi máy 1 SOCKS5',
+      isDirect: false,
+      isPerDeviceProxyCluster: true,
+      devices: perDeviceProxyDevices,
+      proxy: { enabled: true, host: '', port: 1080, user: '', pass: '' },
       mule
     });
   }
@@ -842,6 +884,8 @@ function reconcileClustersByIp(forceSave = false) {
     newClusters.push({
       id: 'cluster_1',
       name: 'Cụm IP Gốc (Không Proxy)',
+      isDirect: true,
+      isPerDeviceProxyCluster: false,
       devices: [],
       proxy: { enabled: false, host: '', port: 1080, user: '', pass: '' },
       mule: ''
@@ -854,9 +898,7 @@ function reconcileClustersByIp(forceSave = false) {
 
   if (changed) {
     clusterConfig.clusters = newClusters;
-    if (changed || forceSave) {
-      saveClusterConfig();
-    }
+    saveClusterConfig();
   } else if (forceSave) {
     saveClusterConfig();
   }
@@ -1543,24 +1585,25 @@ async function scanSubnetInner(subnet, start, end, isAutoRecovery) {
             }
           }
           if (!assigned) {
-            for (const c of clusterConfig.clusters) {
-              if (c.devices.length < 5) {
-                c.devices.push(ip);
-                assigned = true;
-                console.log(`[Scanner] ➕ Tự động thêm máy mới ${ip} (${charName}) vào ${c.name}`);
-                break;
-              }
-            }
-            if (!assigned) {
-              const nextIdx = clusterConfig.clusters.length + 1;
+            const devP = knownDevices.get(ip)?.data?.proxy;
+            const wantsProxy = !!(devP && devP.enabled && devP.host);
+            const targetC = clusterConfig.clusters.find(c => wantsProxy ? !!c.isPerDeviceProxyCluster : (!!c.isDirect && c.devices.length < MAX_ACCOUNTS_PER_IP));
+            if (targetC) {
+              targetC.devices.push(ip);
+              assigned = true;
+              console.log(`[Scanner] ➕ Tự động thêm máy mới ${ip} (${charName}) vào ${targetC.name}`);
+            } else {
+              const directId = wantsProxy ? 'cluster_socks' : `cluster_${clusterConfig.clusters.length + 1}`;
               clusterConfig.clusters.push({
-                id: `cluster_${nextIdx}`,
-                name: `Cụm Farm ${nextIdx} (5 Máy)`,
+                id: directId,
+                name: wantsProxy ? 'Máy Dùng SOCKS5 Riêng (1 Máy / 1 SOCKS)' : 'Cụm IP Gốc (Không Proxy)',
+                isDirect: !wantsProxy,
+                isPerDeviceProxyCluster: wantsProxy,
                 devices: [ip],
-                proxy: { enabled: false, host: '', port: 1080, user: '', pass: '' },
+                proxy: { enabled: wantsProxy, host: '', port: 1080, user: '', pass: '' },
                 mule: ''
               });
-              console.log(`[Scanner] ➕ Tạo cụm mới ${nextIdx} cho máy ${ip}`);
+              console.log(`[Scanner] ➕ Tạo nhóm ${directId} cho máy mới ${ip}`);
             }
             saveClusterConfig();
           }
@@ -1847,21 +1890,25 @@ app.get('/api/cluster/summary', (req, res) => {
           }
         }
       });
-      const grp = ipLimitReport.ipGroups.find(g => g.ipGroupKey === c.ipGroupKey);
+      const isPerDevProxy = !!c.isPerDeviceProxyCluster;
+      const grp = isPerDevProxy ? null : ipLimitReport.ipGroups.find(g => g.ipGroupKey === c.ipGroupKey);
       const devCount = grp ? grp.count : cDevs.length;
       return {
         ...c,
-        ipGroupColor: grp ? grp.colorHex : '#38bdf8',
-        ipGroupColorName: grp ? grp.colorName : '',
-        ipGroupCode: grp ? grp.groupCode : '',
-        ipGroupLabel: grp ? grp.label : '',
-        ipExitIp: grp ? grp.exitIp : '',
-        ipCapacity: {
-          count: devCount,
-          max: MAX_ACCOUNTS_PER_IP,
-          isFull: devCount === MAX_ACCOUNTS_PER_IP,
-          isOverLimit: devCount > MAX_ACCOUNTS_PER_IP
-        },
+        isPerDeviceProxyCluster: isPerDevProxy,
+        ipGroupColor: isPerDevProxy ? '#38bdf8' : (grp ? grp.colorHex : '#38bdf8'),
+        ipGroupColorName: isPerDevProxy ? 'SOCKS5 Riêng' : (grp ? grp.colorName : ''),
+        ipGroupCode: isPerDevProxy ? '1 MÁY / 1 SOCKS' : (grp ? grp.groupCode : ''),
+        ipGroupLabel: isPerDevProxy ? 'Mỗi máy 1 SOCKS5 riêng' : (grp ? grp.label : ''),
+        ipExitIp: isPerDevProxy ? '' : (grp ? grp.exitIp : ''),
+        ipCapacity: isPerDevProxy
+          ? { count: cDevs.length, max: Math.max(cDevs.length, 1), isFull: false, isOverLimit: false }
+          : {
+              count: devCount,
+              max: MAX_ACCOUNTS_PER_IP,
+              isFull: devCount === MAX_ACCOUNTS_PER_IP,
+              isOverLimit: devCount > MAX_ACCOUNTS_PER_IP
+            },
         blockedCount: cBlockedCount,
         aggregate: { gold: cGold, bless: cBless, soul: cSoul, chaos: cChaos, life: cLife },
         deviceDetails: cDevs
@@ -1879,7 +1926,7 @@ app.post('/api/cluster/regroup_by_ip', (req, res) => {
   const report = computeIpLimitReport();
   res.json({
     success: true,
-    message: `Đã gom nhóm thành ${clusterConfig.clusters.length} cụm theo SOCKS5 / IP thực tế!`,
+    message: `Đã đồng bộ ${clusterConfig.clusters.length} nhóm (giữ nguyên Nhóm IP Gốc và gom các máy dùng SOCKS5 riêng)!`,
     clusterCount: clusterConfig.clusters.length,
     ipAlerts: report.ipAlerts
   });
@@ -2084,6 +2131,12 @@ app.post('/api/cluster/proxy', async (req, res) => {
   if (!cluster) {
     return res.status(404).json({ error: 'Cluster not found' });
   }
+  if (cluster.isPerDeviceProxyCluster) {
+    return res.status(400).json({
+      success: false,
+      error: 'Nhóm này đang dùng chế độ 1 Máy / 1 SOCKS riêng! Vui lòng bấm nút "Sửa" trên từng máy để cài SOCKS5 riêng cho máy đó.'
+    });
+  }
 
   const capCheck = validateIpCapacityForChange(cluster.devices || [], proxy);
   if (!capCheck.allowed) {
@@ -2147,6 +2200,10 @@ app.post('/api/device/proxy', async (req, res) => {
 
   // Đẩy cấu hình Proxy trực tiếp tới thiết bị iOS
   const normP = normalizeProxyObj(proxy);
+  if (normP.enabled) {
+    if (!normP.scope) normP.scope = 'system';
+    if (normP.return_game === undefined) normP.return_game = true;
+  }
   clusterConfig.deviceProxies[ip] = normP;
   saveClusterConfig();
   const syncParams = buildProxySyncParams(normP);
@@ -2244,6 +2301,13 @@ app.post('/api/cluster/move_device', async (req, res) => {
   const targetCluster = clusterConfig.clusters.find(c => c.id === targetClusterId);
   if (!targetCluster) {
     return res.status(404).json({ success: false, error: 'Không tìm thấy Cụm đích' });
+  }
+
+  if (targetCluster.isPerDeviceProxyCluster) {
+    return res.status(400).json({
+      success: false,
+      error: 'Mỗi máy SOCKS5 dùng 1 proxy riêng! Hãy bấm nút "Sửa" trên card của máy và nhập SOCKS5 riêng cho máy đó.'
+    });
   }
 
   const candidateProxy = targetCluster.proxy || { enabled: false, host: '', port: 1080, user: '', pass: '' };

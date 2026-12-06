@@ -375,38 +375,43 @@ function renderClusters(clusters) {
   const beacon = (currentSummaryData && currentSummaryData.ipBeacon) || { active: false, mode: 'off', ipGroupKey: '' };
   let html = '';
   clusters.forEach((c) => {
-    const isProxyOn = c.proxy && c.proxy.enabled;
+    const isPerDevSocks = !!c.isPerDeviceProxyCluster;
+    const isProxyOn = !isPerDevSocks && c.proxy && c.proxy.enabled;
     const resolvedExitIp = c.ipExitIp || c.exitIp || '';
-    const proxyText = isProxyOn
-      ? (resolvedExitIp ? `IP ${resolvedExitIp} • ${c.proxy.host}:${c.proxy.port}` : `SOCKS5: ${c.proxy.host}:${c.proxy.port}`)
-      : (resolvedExitIp ? `IP Gốc: ${resolvedExitIp}` : `IP Gốc (Không Proxy)`);
-    const proxyClass = isProxyOn ? 'active' : 'inactive';
+    const proxyText = isPerDevSocks
+      ? `Mỗi máy 1 SOCKS5 riêng (${c.deviceDetails.length} máy)`
+      : (isProxyOn
+          ? (resolvedExitIp ? `IP ${resolvedExitIp} • ${c.proxy.host}:${c.proxy.port}` : `SOCKS5: ${c.proxy.host}:${c.proxy.port}`)
+          : (resolvedExitIp ? `IP Gốc: ${resolvedExitIp}` : `IP Gốc (Không Proxy)`));
+    const proxyClass = (isProxyOn || isPerDevSocks) ? 'active' : 'inactive';
     const cap = c.ipCapacity || { count: c.deviceDetails.length, max: 5, isFull: false, isOverLimit: false };
-    const capColor = cap.isOverLimit ? '#ef4444' : (cap.isFull ? '#f59e0b' : '#10b981');
-    const capText = cap.isOverLimit
-      ? `⛔ ${cap.count}/${cap.max} Acc (QUÁ GIỚI HẠN)`
-      : (cap.isFull ? `⚠️ ${cap.count}/${cap.max} Acc (Đầy)` : `✅ ${cap.count}/${cap.max} Acc`);
+    const capColor = isPerDevSocks ? '#38bdf8' : (cap.isOverLimit ? '#ef4444' : (cap.isFull ? '#f59e0b' : '#10b981'));
+    const capText = isPerDevSocks
+      ? `🛡️ ${c.deviceDetails.length} Máy (SOCKS Riêng)`
+      : (cap.isOverLimit
+          ? `⛔ ${cap.count}/${cap.max} Acc (QUÁ GIỚI HẠN)`
+          : (cap.isFull ? `⚠️ ${cap.count}/${cap.max} Acc (Đầy)` : `✅ ${cap.count}/${cap.max} Acc`));
     const onlineDevs = c.deviceDetails.filter(d => d.online);
     const tradeReadyCount = onlineDevs.filter(d => d.data && (d.data.level || 0) >= 150 && d.data.quest_trade && d.data.quest_trade.q150_evolved).length;
     const cColor = c.ipGroupColor || '#38bdf8';
     const cColorText = isBrightHexColor(cColor) ? '#090d16' : '#ffffff';
-    const isClusterBeaconOn = beacon.active && (beacon.mode === 'all' || (c.ipGroupKey && beacon.ipGroupKey === c.ipGroupKey));
-    const isClusterBeaconSingle = beacon.active && beacon.mode === 'group' && c.ipGroupKey && beacon.ipGroupKey === c.ipGroupKey;
-    const isClusterMuted = beacon.active && beacon.mode === 'group' && c.ipGroupKey && beacon.ipGroupKey !== c.ipGroupKey;
+    const isClusterBeaconOn = !isPerDevSocks && beacon.active && (beacon.mode === 'all' || (c.ipGroupKey && beacon.ipGroupKey === c.ipGroupKey));
+    const isClusterBeaconSingle = !isPerDevSocks && beacon.active && beacon.mode === 'group' && c.ipGroupKey && beacon.ipGroupKey === c.ipGroupKey;
+    const isClusterMuted = !isPerDevSocks && beacon.active && beacon.mode === 'group' && c.ipGroupKey && beacon.ipGroupKey !== c.ipGroupKey;
 
     html += `
       <div class="cluster-block ${isClusterBeaconOn ? 'ip-cluster-selected' : ''} ${isClusterMuted ? 'ip-cluster-muted' : ''}" style="--beacon-color: ${cColor}; border-left: 5px solid ${cColor}; ${cap.isOverLimit ? 'border: 1.5px solid #ef4444; box-shadow: 0 0 20px rgba(239,68,68,0.18);' : ''}">
         <div class="cluster-header">
           <div class="cluster-title-wrap">
-            ${c.ipGroupCode ? `<span style="display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:800; background:${cColor}; color:${cColorText};">🎨 ${escDailyHtml(c.ipGroupCode)}${c.ipGroupColorName ? ' • ' + escDailyHtml(c.ipGroupColorName) : ''}</span>` : ''}
-            <h2 class="cluster-title" style="cursor:pointer;" title="Bấm để đổi tên cụm này" onclick="renameClusterPrompt('${c.id}', '${escJsAttr(c.name)}')">${escDailyHtml(c.name)} ✏️</h2>
-            <span class="proxy-pill ${proxyClass}">${isProxyOn ? '🛡️' : '⚠️'} ${escDailyHtml(proxyText)}</span>
+            ${c.ipGroupCode ? `<span style="display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:800; background:${cColor}; color:${cColorText};">🎨 ${escDailyHtml(c.ipGroupCode)}${(!isPerDevSocks && c.ipGroupColorName) ? ' • ' + escDailyHtml(c.ipGroupColorName) : ''}</span>` : ''}
+            <h2 class="cluster-title" style="cursor:pointer;" title="Bấm để đổi tên nhóm này" onclick="renameClusterPrompt('${c.id}', '${escJsAttr(c.name)}')">${escDailyHtml(c.name)} ✏️</h2>
+            <span class="proxy-pill ${proxyClass}">${(isProxyOn || isPerDevSocks) ? '🛡️' : '⚠️'} ${escDailyHtml(proxyText)}</span>
             <span style="padding:3px 9px; border-radius:999px; font-size:12px; font-weight:700; color:${capColor}; background:rgba(15,23,42,0.7); border:1px solid ${capColor};">${capText}</span>
             ${tradeReadyCount > 0 ? `<span style="padding:3px 9px; border-radius:999px; font-size:12px; font-weight:700; color:#6ee7b7; background:rgba(16,185,129,0.16); border:1px solid #10b981;">🎓 ${tradeReadyCount}/${onlineDevs.length} Trade OK</span>` : ''}
             <span style="font-size: 13px; color: #94a3b8;">(${onlineDevs.length} / ${c.deviceDetails.length} Online)</span>
           </div>
           <div class="cluster-controls" style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
-            ${c.ipGroupKey ? `<button class="btn btn-sm" style="background:${isClusterBeaconSingle ? '#ef4444' : cColor}; color:${isClusterBeaconSingle ? '#fff' : cColorText}; font-weight:800; border:none;" onclick="triggerIpBeacon('group', '${escJsAttr(c.ipGroupKey)}')" title="Đồng loạt hiện màu ${escDailyHtml(c.ipGroupColorName || '')} + địa chỉ IP trên tất cả máy thuộc cụm IP này">${isClusterBeaconSingle ? '⏹ Tắt Báo IP Cụm' : '🔦 Báo Màu Cụm IP'}</button>` : ''}
+            ${(!isPerDevSocks && c.ipGroupKey) ? `<button class="btn btn-sm" style="background:${isClusterBeaconSingle ? '#ef4444' : cColor}; color:${isClusterBeaconSingle ? '#fff' : cColorText}; font-weight:800; border:none;" onclick="triggerIpBeacon('group', '${escJsAttr(c.ipGroupKey)}')" title="Đồng loạt hiện màu ${escDailyHtml(c.ipGroupColorName || '')} + địa chỉ IP trên tất cả máy thuộc cụm IP này">${isClusterBeaconSingle ? '⏹ Tắt Báo IP Cụm' : '🔦 Báo Màu Cụm IP'}</button>` : ''}
             <button class="btn btn-secondary btn-sm" onclick="sendClusterCmd('${c.id}', 'start')">▶ Chạy All</button>
             <button class="btn btn-secondary btn-sm" onclick="sendClusterCmd('${c.id}', 'stop')">⏸ Dừng All</button>
             <button class="btn btn-secondary btn-sm" onclick="sendClusterCmd('${c.id}', 'deposit_zen')">🏦 Cất Zen All</button>
@@ -432,7 +437,7 @@ function renderClusters(clusters) {
             <button class="btn btn-secondary btn-sm" style="background:#0369a1; color:#fff;" onclick="syncClusterPreset('${c.id}')">🚀 Chuyển Bãi Cụm</button>
             <button class="btn btn-secondary btn-sm" style="background:#0d9488; color:#fff;" onclick="autoShareZenInCluster('${c.id}')">🤝 Chia Sẻ Zen & Trade</button>
             <button class="btn btn-secondary btn-sm" style="background:#7c3aed; color:#fff;" onclick="syncClusterDailyTrade('${c.id}')">💎 Gom Đồ Nhóm IP</button>
-            <button class="btn btn-accent btn-sm" onclick="openClusterProxyModal('${c.id}')">🌐 Proxy Cụm</button>
+            ${!isPerDevSocks ? `<button class="btn btn-accent btn-sm" onclick="openClusterProxyModal('${c.id}')">🌐 Proxy Cụm</button>` : ''}
             <button class="btn btn-primary btn-sm" onclick="openClusterConfigModal('${c.id}')">⚙️ Cấu Hình</button>
           </div>
         </div>
@@ -449,8 +454,8 @@ function renderClusters(clusters) {
       html += renderDeviceCard(d, c.id);
     });
 
-    // If cluster has less than 5 devices, fill with empty slots
-    const emptyCount = Math.max(0, 5 - c.deviceDetails.length);
+    // Only pad up to 5 empty slots on shared Direct IP cluster (not on per-device SOCKS5 list)
+    const emptyCount = isPerDevSocks ? 0 : Math.max(0, 5 - c.deviceDetails.length);
     for (let i = 0; i < emptyCount; i++) {
       html += `
         <div class="device-card empty-slot" style="border-style: dashed; justify-content: center; align-items: center; min-height: 240px; color: #64748b;">
@@ -475,7 +480,7 @@ function renderDeviceCard(dev, clusterId) {
   const allClusters = (currentSummaryData && currentSummaryData.clusters) || [];
   const clusterOptions = allClusters.map(c => `
     <option value="${c.id}" ${c.id === clusterId ? 'selected' : ''}>${c.name}</option>
-  `).join('') + '<option value="new">+ Tạo cụm mới...</option>';
+  `).join('');
 
   const devProxy = (dev.savedProxy) || (dev.data && dev.data.proxy) || (currentSummaryData && currentSummaryData.deviceProxies && currentSummaryData.deviceProxies[dev.ip]) || {};
   const isDevProxyOn = !!devProxy.enabled;

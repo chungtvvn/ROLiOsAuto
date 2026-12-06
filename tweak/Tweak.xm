@@ -24,6 +24,7 @@
 #import <sys/stat.h>
 #import <sys/utsname.h>
 #import <sys/sysctl.h>
+#import <mach/machine.h>
 #import <fcntl.h>
 #import <errno.h>
 #import <netdb.h>
@@ -718,11 +719,13 @@ static void ROL_Log(NSString *fmt, ...) {
 @property (nonatomic, assign) int customScreenHeightPx;
 @property (nonatomic, assign) float customScreenScale;
 @property (nonatomic, assign) int customScreenDpi;
+@property (nonatomic, assign) int customScreenMaxHz;
 @property (nonatomic, assign) uint32_t customCpuFamily;
 @property (nonatomic, assign) uint64_t customL1ICacheBytes;
 @property (nonatomic, assign) uint64_t customL1DCacheBytes;
 @property (nonatomic, assign) uint64_t customL2CacheBytes;
 @property (nonatomic, assign) int customBootTimeOffsetSec;
+@property (nonatomic, assign) int customDiskTotalGb;
 
 // --- SERVER FREE THÔNG MINH (Smart Free Server Auto-Select) ---
 // Danh sách server free: 1,2,4,6,8,10,12 (index 0-based: 0,1,3,5,7,9,11)
@@ -827,35 +830,52 @@ static NSString *getPersistentDeviceProfilePath() {
 
 static NSDictionary *generateRandomDeviceProfileDict(NSString *forcedDevId) {
     NSArray *hwTable = @[
-        @{ @"machine": @"iPhone11,8", @"hw_model": @"N841AP",  @"name": @"iPhone XR",     @"cpu": @6, @"ram_mb": @3072, @"gpu": @"Apple A12 GPU",     @"sw": @828,  @"sh": @1792, @"scale": @2.0, @"dpi": @326, @"cpufam": @0x573b5eecU, @"l1i": @131072, @"l1d": @131072, @"l2": @8388608 },
-        @{ @"machine": @"iPhone12,1", @"hw_model": @"N104AP",  @"name": @"iPhone 11",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A13 GPU",     @"sw": @828,  @"sh": @1792, @"scale": @2.0, @"dpi": @326, @"cpufam": @0x573b5eecU, @"l1i": @196608, @"l1d": @131072, @"l2": @8388608 },
-        @{ @"machine": @"iPhone12,5", @"hw_model": @"D431AP",  @"name": @"iPhone 11 Pro", @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A13 GPU",     @"sw": @1125, @"sh": @2436, @"scale": @3.0, @"dpi": @458, @"cpufam": @0x573b5eecU, @"l1i": @196608, @"l1d": @131072, @"l2": @8388608 },
-        @{ @"machine": @"iPhone12,8", @"hw_model": @"D79AP",   @"name": @"iPhone SE",     @"cpu": @6, @"ram_mb": @3072, @"gpu": @"Apple A13 GPU",     @"sw": @750,  @"sh": @1334, @"scale": @2.0, @"dpi": @326, @"cpufam": @0x573b5eecU, @"l1i": @196608, @"l1d": @131072, @"l2": @8388608 },
-        @{ @"machine": @"iPhone13,2", @"hw_model": @"D53gAP",  @"name": @"iPhone 12",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A14 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"cpufam": @0x1b588bb3U, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912 },
-        @{ @"machine": @"iPhone13,4", @"hw_model": @"D54pAP",  @"name": @"iPhone 12 Pro", @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A14 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"cpufam": @0x1b588bb3U, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912 },
-        @{ @"machine": @"iPhone14,5", @"hw_model": @"D17AP",   @"name": @"iPhone 13",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A15 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912 },
-        @{ @"machine": @"iPhone14,2", @"hw_model": @"D63AP",   @"name": @"iPhone 13 Pro", @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912 },
-        @{ @"machine": @"iPhone14,7", @"hw_model": @"D27AP",   @"name": @"iPhone 14",     @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912 },
-        @{ @"machine": @"iPhone15,2", @"hw_model": @"D73AP",   @"name": @"iPhone 14 Pro", @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU",     @"sw": @1179, @"sh": @2556, @"scale": @3.0, @"dpi": @460, @"cpufam": @0xfa33415eU, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216 },
-        @{ @"machine": @"iPhone15,4", @"hw_model": @"D37AP",   @"name": @"iPhone 15",     @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU",     @"sw": @1179, @"sh": @2556, @"scale": @3.0, @"dpi": @460, @"cpufam": @0xfa33415eU, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216 },
-        @{ @"machine": @"iPhone16,1", @"hw_model": @"D83AP",   @"name": @"iPhone 15 Pro", @"cpu": @6, @"ram_mb": @8192, @"gpu": @"Apple A17 Pro GPU", @"sw": @1179, @"sh": @2556, @"scale": @3.0, @"dpi": @460, @"cpufam": @0xfa33415eU, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216 }
+        @{ @"machine": @"iPhone11,2", @"hw_model": @"D321AP", @"name": @"iPhone XS",          @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A12 GPU",     @"sw": @1125, @"sh": @2436, @"scale": @3.0, @"dpi": @458, @"hz": @60,  @"cpufam": @0x07d34b9fU, @"l1i": @131072, @"l1d": @131072, @"l2": @8388608,  @"min_os": @15, @"disks": @[@64, @256] },
+        @{ @"machine": @"iPhone11,8", @"hw_model": @"N841AP", @"name": @"iPhone XR",          @"cpu": @6, @"ram_mb": @3072, @"gpu": @"Apple A12 GPU",     @"sw": @828,  @"sh": @1792, @"scale": @2.0, @"dpi": @326, @"hz": @60,  @"cpufam": @0x07d34b9fU, @"l1i": @131072, @"l1d": @131072, @"l2": @8388608,  @"min_os": @15, @"disks": @[@64, @128] },
+        @{ @"machine": @"iPhone12,1", @"hw_model": @"N104AP", @"name": @"iPhone 11",          @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A13 GPU",     @"sw": @828,  @"sh": @1792, @"scale": @2.0, @"dpi": @326, @"hz": @60,  @"cpufam": @0x462504d2U, @"l1i": @196608, @"l1d": @131072, @"l2": @8388608,  @"min_os": @15, @"disks": @[@64, @128, @256] },
+        @{ @"machine": @"iPhone12,5", @"hw_model": @"D431AP", @"name": @"iPhone 11 Pro",      @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A13 GPU",     @"sw": @1125, @"sh": @2436, @"scale": @3.0, @"dpi": @458, @"hz": @60,  @"cpufam": @0x462504d2U, @"l1i": @196608, @"l1d": @131072, @"l2": @8388608,  @"min_os": @15, @"disks": @[@64, @256] },
+        @{ @"machine": @"iPhone12,8", @"hw_model": @"D79AP",  @"name": @"iPhone SE",          @"cpu": @6, @"ram_mb": @3072, @"gpu": @"Apple A13 GPU",     @"sw": @750,  @"sh": @1334, @"scale": @2.0, @"dpi": @326, @"hz": @60,  @"cpufam": @0x462504d2U, @"l1i": @196608, @"l1d": @131072, @"l2": @8388608,  @"min_os": @15, @"disks": @[@64, @128] },
+        @{ @"machine": @"iPhone13,2", @"hw_model": @"D53gAP", @"name": @"iPhone 12",          @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A14 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"hz": @60,  @"cpufam": @0x1b588bb3U, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @15, @"disks": @[@64, @128, @256] },
+        @{ @"machine": @"iPhone13,4", @"hw_model": @"D54pAP", @"name": @"iPhone 12 Pro",      @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A14 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"hz": @60,  @"cpufam": @0x1b588bb3U, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @15, @"disks": @[@128, @256] },
+        @{ @"machine": @"iPhone14,4", @"hw_model": @"D16AP",  @"name": @"iPhone 13 mini",     @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A15 GPU",     @"sw": @1080, @"sh": @2340, @"scale": @3.0, @"dpi": @476, @"hz": @60,  @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @15, @"disks": @[@128, @256] },
+        @{ @"machine": @"iPhone14,5", @"hw_model": @"D17AP",  @"name": @"iPhone 13",          @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A15 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"hz": @60,  @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @15, @"disks": @[@128, @256] },
+        @{ @"machine": @"iPhone14,2", @"hw_model": @"D63AP",  @"name": @"iPhone 13 Pro",      @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"hz": @120, @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @15, @"disks": @[@128, @256, @512] },
+        @{ @"machine": @"iPhone14,6", @"hw_model": @"D49AP",  @"name": @"iPhone SE",          @"cpu": @6, @"ram_mb": @4096, @"gpu": @"Apple A15 GPU",     @"sw": @750,  @"sh": @1334, @"scale": @2.0, @"dpi": @326, @"hz": @60,  @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @15, @"disks": @[@64, @128] },
+        @{ @"machine": @"iPhone14,7", @"hw_model": @"D27AP",  @"name": @"iPhone 14",          @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU",     @"sw": @1170, @"sh": @2532, @"scale": @3.0, @"dpi": @460, @"hz": @60,  @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @16, @"disks": @[@128, @256] },
+        @{ @"machine": @"iPhone14,8", @"hw_model": @"D28AP",  @"name": @"iPhone 14 Plus",     @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A15 GPU",     @"sw": @1284, @"sh": @2778, @"scale": @3.0, @"dpi": @458, @"hz": @60,  @"cpufam": @0xda33d83dU, @"l1i": @196608, @"l1d": @131072, @"l2": @12582912, @"min_os": @16, @"disks": @[@128, @256] },
+        @{ @"machine": @"iPhone15,2", @"hw_model": @"D73AP",  @"name": @"iPhone 14 Pro",      @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU",     @"sw": @1179, @"sh": @2556, @"scale": @3.0, @"dpi": @460, @"hz": @120, @"cpufam": @0x8765edeaU, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216, @"min_os": @16, @"disks": @[@128, @256, @512] },
+        @{ @"machine": @"iPhone15,3", @"hw_model": @"D74AP",  @"name": @"iPhone 14 Pro Max",  @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU",     @"sw": @1290, @"sh": @2796, @"scale": @3.0, @"dpi": @460, @"hz": @120, @"cpufam": @0x8765edeaU, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216, @"min_os": @16, @"disks": @[@128, @256, @512] },
+        @{ @"machine": @"iPhone15,4", @"hw_model": @"D37AP",  @"name": @"iPhone 15",          @"cpu": @6, @"ram_mb": @6144, @"gpu": @"Apple A16 GPU",     @"sw": @1179, @"sh": @2556, @"scale": @3.0, @"dpi": @460, @"hz": @60,  @"cpufam": @0x8765edeaU, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216, @"min_os": @17, @"disks": @[@128, @256] },
+        @{ @"machine": @"iPhone16,1", @"hw_model": @"D83AP",  @"name": @"iPhone 15 Pro",      @"cpu": @6, @"ram_mb": @8192, @"gpu": @"Apple A17 Pro GPU", @"sw": @1179, @"sh": @2556, @"scale": @3.0, @"dpi": @460, @"hz": @120, @"cpufam": @0x2876f5b5U, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216, @"min_os": @17, @"disks": @[@128, @256, @512] },
+        @{ @"machine": @"iPhone16,2", @"hw_model": @"D84AP",  @"name": @"iPhone 15 Pro Max",  @"cpu": @6, @"ram_mb": @8192, @"gpu": @"Apple A17 Pro GPU", @"sw": @1290, @"sh": @2796, @"scale": @3.0, @"dpi": @460, @"hz": @120, @"cpufam": @0x2876f5b5U, @"l1i": @196608, @"l1d": @131072, @"l2": @16777216, @"min_os": @17, @"disks": @[@256, @512] }
     ];
     NSArray *osTable = @[
-        @{ @"ver": @"15.6.1", @"build": @"19G82",  @"krel": @"21.6.0" },
-        @{ @"ver": @"15.7.1", @"build": @"19H117", @"krel": @"21.6.0" },
-        @{ @"ver": @"15.8.2", @"build": @"19H384", @"krel": @"21.6.0" },
-        @{ @"ver": @"15.8.3", @"build": @"19H386", @"krel": @"21.6.0" },
-        @{ @"ver": @"16.1.2", @"build": @"20B110", @"krel": @"22.1.0" },
-        @{ @"ver": @"16.3.1", @"build": @"20D67",  @"krel": @"22.3.0" },
-        @{ @"ver": @"16.5.1", @"build": @"20F75",  @"krel": @"22.5.0" },
-        @{ @"ver": @"16.7.2", @"build": @"20H115", @"krel": @"22.6.0" },
-        @{ @"ver": @"17.2.1", @"build": @"21C66",  @"krel": @"23.2.0" },
-        @{ @"ver": @"17.4.1", @"build": @"21E236", @"krel": @"23.4.0" }
+        @{ @"ver": @"15.6.1", @"build": @"19G82",  @"krel": @"21.6.0", @"major": @15 },
+        @{ @"ver": @"15.7.1", @"build": @"19H117", @"krel": @"21.6.0", @"major": @15 },
+        @{ @"ver": @"15.8.2", @"build": @"19H384", @"krel": @"21.6.0", @"major": @15 },
+        @{ @"ver": @"15.8.3", @"build": @"19H386", @"krel": @"21.6.0", @"major": @15 },
+        @{ @"ver": @"16.1.2", @"build": @"20B110", @"krel": @"22.1.0", @"major": @16 },
+        @{ @"ver": @"16.3.1", @"build": @"20D67",  @"krel": @"22.3.0", @"major": @16 },
+        @{ @"ver": @"16.5.1", @"build": @"20F75",  @"krel": @"22.5.0", @"major": @16 },
+        @{ @"ver": @"16.7.2", @"build": @"20H115", @"krel": @"22.6.0", @"major": @16 },
+        @{ @"ver": @"17.2.1", @"build": @"21C66",  @"krel": @"23.2.0", @"major": @17 },
+        @{ @"ver": @"17.4.1", @"build": @"21E236", @"krel": @"23.4.0", @"major": @17 },
+        @{ @"ver": @"17.5.1", @"build": @"21F90",  @"krel": @"23.5.0", @"major": @17 },
+        @{ @"ver": @"17.6.1", @"build": @"21G93",  @"krel": @"23.6.0", @"major": @17 },
+        @{ @"ver": @"18.0.1", @"build": @"22A3370",@"krel": @"24.0.0", @"major": @18 },
+        @{ @"ver": @"18.1.1", @"build": @"22B91",  @"krel": @"24.1.0", @"major": @18 }
     ];
     NSArray *locales = @[@"vi_VN", @"en_US", @"en_VN", @"en_GB"];
     NSArray *timezones = @[@"Asia/Ho_Chi_Minh", @"Asia/Bangkok", @"Asia/Singapore"];
     NSDictionary *hw = hwTable[arc4random_uniform((uint32_t)hwTable.count)];
-    NSDictionary *os = osTable[arc4random_uniform((uint32_t)osTable.count)];
+    int minOs = [hw[@"min_os"] intValue];
+    NSMutableArray *compatOs = [NSMutableArray array];
+    for (NSDictionary *o in osTable) {
+        if ([o[@"major"] intValue] >= minOs) [compatOs addObject:o];
+    }
+    NSDictionary *os = compatOs.count > 0
+        ? compatOs[arc4random_uniform((uint32_t)compatOs.count)]
+        : osTable.lastObject;
     NSString *devId = (forcedDevId && forcedDevId.length >= 16)
         ? [[forcedDevId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] uppercaseString]
         : [[[NSUUID UUID] UUIDString] uppercaseString];
@@ -864,6 +884,8 @@ static NSDictionary *generateRandomDeviceProfileDict(NSString *forcedDevId) {
     NSString *devName = [NSString stringWithFormat:@"%@%@", hw[@"name"], suffixes[arc4random_uniform((uint32_t)suffixes.count)]];
     NSString *hostSlug = [[NSString stringWithFormat:@"iPhone-%04X", arc4random_uniform(0xFFFF)] lowercaseString];
     int ramMb = [hw[@"ram_mb"] intValue];
+    NSArray *diskChoices = hw[@"disks"] ?: @[@128, @256];
+    int diskGb = [diskChoices[arc4random_uniform((uint32_t)diskChoices.count)] intValue];
     float batLevel = (float)(52 + arc4random_uniform(44)) / 100.0f;
     int bootOff = -(1800 + (int)arc4random_uniform(172800));
 
@@ -881,11 +903,13 @@ static NSDictionary *generateRandomDeviceProfileDict(NSString *forcedDevId) {
         @"cpu_count": hw[@"cpu"],
         @"ram_mb": @(ramMb),
         @"mem_bytes": @((unsigned long long)ramMb * 1024ULL * 1024ULL),
+        @"disk_gb": @(diskGb),
         @"gpu_name": hw[@"gpu"],
         @"screen_w": hw[@"sw"],
         @"screen_h": hw[@"sh"],
         @"screen_scale": hw[@"scale"],
         @"screen_dpi": hw[@"dpi"],
+        @"screen_hz": hw[@"hz"],
         @"cpu_family": hw[@"cpufam"],
         @"l1i_cache": hw[@"l1i"],
         @"l1d_cache": hw[@"l1d"],
@@ -937,6 +961,8 @@ static void applyDeviceProfileToSettings(NSDictionary *prof, ROLSettings *cfg) {
     if (prof[@"screen_h"]) cfg.customScreenHeightPx = [prof[@"screen_h"] intValue];
     if (prof[@"screen_scale"]) cfg.customScreenScale = [prof[@"screen_scale"] floatValue];
     if (prof[@"screen_dpi"]) cfg.customScreenDpi = [prof[@"screen_dpi"] intValue];
+    if (prof[@"screen_hz"]) cfg.customScreenMaxHz = [prof[@"screen_hz"] intValue];
+    if (prof[@"disk_gb"]) cfg.customDiskTotalGb = [prof[@"disk_gb"] intValue];
     if (prof[@"cpu_family"]) cfg.customCpuFamily = [prof[@"cpu_family"] unsignedIntValue];
     if (prof[@"l1i_cache"]) cfg.customL1ICacheBytes = [prof[@"l1i_cache"] unsignedLongLongValue];
     if (prof[@"l1d_cache"]) cfg.customL1DCacheBytes = [prof[@"l1d_cache"] unsignedLongLongValue];
@@ -1989,11 +2015,63 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     if (self.customScreenHeightPx <= 0) self.customScreenHeightPx = 2532;
     if (self.customScreenScale < 1.5f) self.customScreenScale = 3.0f;
     if (self.customScreenDpi <= 0) self.customScreenDpi = 460;
-    if (self.customCpuFamily == 0) self.customCpuFamily = 0x1b588bb3U;
-    if (self.customL1ICacheBytes == 0) self.customL1ICacheBytes = 196608;
-    if (self.customL1DCacheBytes == 0) self.customL1DCacheBytes = 131072;
-    if (self.customL2CacheBytes == 0) self.customL2CacheBytes = 12582912;
+    if (self.customScreenMaxHz != 60 && self.customScreenMaxHz != 120) {
+        self.customScreenMaxHz = ([self.customMachine isEqualToString:@"iPhone14,2"] ||
+                                  [self.customMachine isEqualToString:@"iPhone14,3"] ||
+                                  [self.customMachine isEqualToString:@"iPhone15,2"] ||
+                                  [self.customMachine isEqualToString:@"iPhone15,3"] ||
+                                  [self.customMachine isEqualToString:@"iPhone16,1"] ||
+                                  [self.customMachine isEqualToString:@"iPhone16,2"]) ? 120 : 60;
+    }
+    if (self.customDiskTotalGb <= 0) self.customDiskTotalGb = 128;
+    // Tự vá inconsistency của hồ sơ cũ: luôn đồng bộ đúng CPU family & cache Apple theo model máy + OS hợp lệ
+    bool profRepaired = false;
+    uint32_t expectedCpuFam = 0x1b588bb3U;
+    uint64_t expectedL1I = 196608, expectedL1D = 131072, expectedL2 = 12582912;
+    if ([self.customMachine hasPrefix:@"iPhone11,"]) {
+        expectedCpuFam = 0x07d34b9fU; expectedL1I = 131072; expectedL1D = 131072; expectedL2 = 8388608;
+    } else if ([self.customMachine hasPrefix:@"iPhone12,"]) {
+        expectedCpuFam = 0x462504d2U; expectedL1I = 196608; expectedL1D = 131072; expectedL2 = 8388608;
+    } else if ([self.customMachine hasPrefix:@"iPhone13,"]) {
+        expectedCpuFam = 0x1b588bb3U; expectedL1I = 196608; expectedL1D = 131072; expectedL2 = 12582912;
+    } else if ([self.customMachine hasPrefix:@"iPhone14,"]) {
+        expectedCpuFam = 0xda33d83dU; expectedL1I = 196608; expectedL1D = 131072; expectedL2 = 12582912;
+    } else if ([self.customMachine hasPrefix:@"iPhone15,"]) {
+        expectedCpuFam = 0x8765edeaU; expectedL1I = 196608; expectedL1D = 131072; expectedL2 = 16777216;
+    } else if ([self.customMachine hasPrefix:@"iPhone16,"]) {
+        expectedCpuFam = 0x2876f5b5U; expectedL1I = 196608; expectedL1D = 131072; expectedL2 = 16777216;
+    }
+    if (self.customCpuFamily != expectedCpuFam) { self.customCpuFamily = expectedCpuFam; profRepaired = true; }
+    if (self.customL1ICacheBytes != expectedL1I) { self.customL1ICacheBytes = expectedL1I; profRepaired = true; }
+    if (self.customL1DCacheBytes != expectedL1D) { self.customL1DCacheBytes = expectedL1D; profRepaired = true; }
+    if (self.customL2CacheBytes != expectedL2) { self.customL2CacheBytes = expectedL2; profRepaired = true; }
+
+    int osMaj = [[self.customOsVersion componentsSeparatedByString:@"."].firstObject intValue];
+    if (([self.customMachine hasPrefix:@"iPhone16,"] || [self.customMachine isEqualToString:@"iPhone15,4"] || [self.customMachine isEqualToString:@"iPhone15,5"]) && osMaj < 17) {
+        self.customOsVersion = @"17.4.1";
+        self.customOsBuild = @"21E236";
+        self.customOsRelease = @"23.4.0";
+        profRepaired = true;
+    } else if (([self.customMachine hasPrefix:@"iPhone15,"] || [self.customMachine isEqualToString:@"iPhone14,7"] || [self.customMachine isEqualToString:@"iPhone14,8"]) && osMaj < 16) {
+        self.customOsVersion = @"16.7.2";
+        self.customOsBuild = @"20H115";
+        self.customOsRelease = @"22.6.0";
+        profRepaired = true;
+    }
     if (self.customBootTimeOffsetSec == 0) self.customBootTimeOffsetSec = -14400;
+    if (profRepaired && devProf) {
+        NSMutableDictionary *patched = [devProf mutableCopy];
+        patched[@"cpu_family"] = @(self.customCpuFamily);
+        patched[@"l1i_cache"] = @(self.customL1ICacheBytes);
+        patched[@"l1d_cache"] = @(self.customL1DCacheBytes);
+        patched[@"l2_cache"] = @(self.customL2CacheBytes);
+        patched[@"os_version"] = self.customOsVersion;
+        patched[@"os_build"] = self.customOsBuild;
+        patched[@"os_release"] = self.customOsRelease;
+        patched[@"screen_hz"] = @(self.customScreenMaxHz);
+        patched[@"disk_gb"] = @(self.customDiskTotalGb);
+        savePersistentDeviceProfileDict(patched);
+    }
 
     // Nạp cấu hình PK Tự Vệ & Bảo Vệ Bãi (Chữ Trắng - Mặc định TẮT chống KS để không bị đỏ tên)
     self.pkAntiKsEnabled = [defaults objectForKey:@"ROL_PkAntiKs"] ? [defaults boolForKey:@"ROL_PkAntiKs"] : NO;
@@ -2342,6 +2420,8 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
             @"screen_h": @(self.customScreenHeightPx > 0 ? self.customScreenHeightPx : 2532),
             @"screen_scale": @(self.customScreenScale >= 1.5f ? self.customScreenScale : 3.0f),
             @"screen_dpi": @(self.customScreenDpi > 0 ? self.customScreenDpi : 460),
+            @"screen_hz": @(self.customScreenMaxHz == 120 ? 120 : 60),
+            @"disk_gb": @(self.customDiskTotalGb > 0 ? self.customDiskTotalGb : 128),
             @"cpu_family": @(self.customCpuFamily != 0 ? self.customCpuFamily : 0x1b588bb3U),
             @"l1i_cache": @(self.customL1ICacheBytes > 0 ? self.customL1ICacheBytes : 196608),
             @"l1d_cache": @(self.customL1DCacheBytes > 0 ? self.customL1DCacheBytes : 131072),
@@ -2782,6 +2862,8 @@ static void hook_MuLoginClient_OnNotice(void *client, uint64_t msgHeader, void *
     if (orig_MuLoginClient_OnNotice) orig_MuLoginClient_OnNotice(client, msgHeader, rawBytes, methodInfo);
 }
 
+static void rolResetSpotScoutSession(const char *reason);
+
 static void hook_MuLoginClient_OnLogOut(void *client, uint64_t msgHeader, void *rawBytes, void *methodInfo) {
     uint8_t b0 = 0xff, b1 = 0xff, b2 = 0xff, b3 = 0xff;
     uint32_t bLen = 0;
@@ -2794,6 +2876,7 @@ static void hook_MuLoginClient_OnLogOut(void *client, uint64_t msgHeader, void *
         if (bLen > 3) b3 = p[3];
     }
     ROL_Log(@"[ROLAuto HOOK] >>> MuLoginClient.OnLogOut CALLED! client=%p len=%u bytes=[%02X %02X %02X %02X] <<<", client, bLen, b0, b1, b2, b3);
+    rolResetSpotScoutSession("logout");
     if (orig_MuLoginClient_OnLogOut) orig_MuLoginClient_OnLogOut(client, msgHeader, rawBytes, methodInfo);
 }
 
@@ -6206,6 +6289,7 @@ static void hook_MuLoginClient_OnRevival(void *client, uint64_t msgHeader, void 
     if (client) s_currentLoginClient = client;
     s_lastBuff220Time = 0;
     s_heroJustRevivedInTown = true;
+    rolResetSpotScoutSession("revival");
     NSTimeInterval nowRev = [NSDate timeIntervalSinceReferenceDate];
     s_heroRevivalTime = nowRev;
     s_statsDeaths++;
@@ -13393,6 +13477,34 @@ static NSTimeInterval s_farmingStartTime = 0;
 static bool s_batterySaverAutoEntered = false;
 static NSTimeInterval s_lastBatterySaverPeriodicCheck = 0;
 
+// Cửa sổ chọn bãi 10-15 phút đầu sau khi rời Safezone / đăng nhập -> khóa cố định bãi đông quái nhất & trống người
+static NSTimeInterval s_spotScoutWindowStart = 0;
+static NSTimeInterval s_spotScoutWindowSec = 0;
+static bool s_spotLockedForSession = false;
+static TileCoord s_bestScoutSpot = {0, 0};
+static int s_bestScoutMapIdx = -1;
+static int s_bestScoutMonCount = -1;
+static double s_bestScoutScore = -1.0;
+static NSTimeInterval s_lastScoutSampleAt = 0;
+static int s_spotLockReturnAttempted = 0;
+static NSTimeInterval s_scoutSafezoneDwellSince = 0;
+
+static void rolResetSpotScoutSession(const char *reason) {
+    bool hadState = (s_spotScoutWindowStart > 0 || s_spotLockedForSession || s_bestScoutSpot.x > 0);
+    s_spotScoutWindowStart = 0;
+    s_spotScoutWindowSec = 0;
+    s_spotLockedForSession = false;
+    s_bestScoutSpot = {0, 0};
+    s_bestScoutMapIdx = -1;
+    s_bestScoutMonCount = -1;
+    s_bestScoutScore = -1.0;
+    s_lastScoutSampleAt = 0;
+    s_spotLockReturnAttempted = 0;
+    if (hadState && reason) {
+        ROL_Log(@"[ROLAuto SpotScout] 🔄 Reset phiên chọn bãi (%s)", reason);
+    }
+}
+
 // ==============================================================================
 // 1.2 SOCKS5 PROXY REDIRECTION & SOCKET TUNNEL + OUTBOUND LEAK GUARDS
 // ==============================================================================
@@ -14452,6 +14564,11 @@ static NSString *hook_UIDevice_systemVersion(id self, SEL _cmd) {
     return orig_UIDevice_systemVersion ? orig_UIDevice_systemVersion(self, _cmd) : @"15.8.3";
 }
 
+static NSString *(*orig_UIDevice_systemName)(id self, SEL _cmd) = NULL;
+static NSString *hook_UIDevice_systemName(id self, SEL _cmd) {
+    return @"iOS";
+}
+
 static float (*orig_UIDevice_batteryLevel)(id self, SEL _cmd) = NULL;
 static float hook_UIDevice_batteryLevel(id self, SEL _cmd) {
     ROLSettings *cfg = [ROLSettings shared];
@@ -14524,6 +14641,30 @@ static BOOL hook_NSProcessInfo_isLowPowerModeEnabled(id self, SEL _cmd) {
     return NO;
 }
 
+static NSOperatingSystemVersion (*orig_NSProcessInfo_operatingSystemVersion)(id self, SEL _cmd) = NULL;
+static NSOperatingSystemVersion hook_NSProcessInfo_operatingSystemVersion(id self, SEL _cmd) {
+    NSString *osVer = (s_globalSettings ? s_globalSettings.customOsVersion : [ROLSettings shared].customOsVersion);
+    if (osVer.length > 0) {
+        NSArray<NSString *> *parts = [osVer componentsSeparatedByString:@"."];
+        NSOperatingSystemVersion v = {
+            parts.count > 0 ? [parts[0] integerValue] : 16,
+            parts.count > 1 ? [parts[1] integerValue] : 0,
+            parts.count > 2 ? [parts[2] integerValue] : 0
+        };
+        if (v.majorVersion >= 12 && v.majorVersion <= 20) return v;
+    }
+    return orig_NSProcessInfo_operatingSystemVersion ? orig_NSProcessInfo_operatingSystemVersion(self, _cmd) : (NSOperatingSystemVersion){16, 7, 2};
+}
+
+static NSString *(*orig_NSProcessInfo_operatingSystemVersionString)(id self, SEL _cmd) = NULL;
+static NSString *hook_NSProcessInfo_operatingSystemVersionString(id self, SEL _cmd) {
+    ROLSettings *cfg = s_globalSettings ?: [ROLSettings shared];
+    if (cfg.customOsVersion.length > 0 && cfg.customOsBuild.length > 0) {
+        return [NSString stringWithFormat:@"Version %@ (Build %@)", cfg.customOsVersion, cfg.customOsBuild];
+    }
+    return orig_NSProcessInfo_operatingSystemVersionString ? orig_NSProcessInfo_operatingSystemVersionString(self, _cmd) : @"Version 16.7.2 (Build 20H115)";
+}
+
 static uintptr_t s_ufTextStart = 0;
 static uintptr_t s_ufTextEnd = 0;
 static uintptr_t s_myImageStart = 0;
@@ -14582,6 +14723,51 @@ static NSLocale *hook_NSLocale_autoupdatingCurrentLocale(id self, SEL _cmd) {
     return orig_NSLocale_autoupdatingCurrentLocale ? orig_NSLocale_autoupdatingCurrentLocale(self, _cmd) : nil;
 }
 
+static NSArray<NSString *> *rolPreferredLangsForLocale(NSString *locId) {
+    if ([locId isEqualToString:@"vi_VN"]) return @[@"vi-VN", @"en-VN", @"en"];
+    if ([locId isEqualToString:@"en_VN"]) return @[@"en-VN", @"vi-VN", @"en"];
+    if ([locId isEqualToString:@"en_GB"]) return @[@"en-GB", @"en"];
+    return @[@"en-US", @"en"];
+}
+
+static NSArray<NSString *> *(*orig_NSLocale_preferredLanguages)(id self, SEL _cmd) = NULL;
+static NSArray<NSString *> *hook_NSLocale_preferredLanguages(id self, SEL _cmd) {
+    if (!isCallerInOwnDylib(__builtin_return_address(0))) {
+        NSString *locId = s_globalSettings ? s_globalSettings.customLocale : nil;
+        if (locId.length >= 2) {
+            return rolPreferredLangsForLocale(locId);
+        }
+    }
+    return orig_NSLocale_preferredLanguages ? orig_NSLocale_preferredLanguages(self, _cmd) : @[@"en-US"];
+}
+
+static CFArrayRef (*orig_CFLocaleCopyPreferredLanguages)(void) = NULL;
+static CFArrayRef hook_CFLocaleCopyPreferredLanguages(void) {
+    if (!isCallerInOwnDylib(__builtin_return_address(0))) {
+        NSString *locId = s_globalSettings ? s_globalSettings.customLocale : nil;
+        if (locId.length >= 2) {
+            NSArray<NSString *> *langs = rolPreferredLangsForLocale(locId);
+            return (CFArrayRef)CFRetain((__bridge CFArrayRef)langs);
+        }
+    }
+    return orig_CFLocaleCopyPreferredLanguages ? orig_CFLocaleCopyPreferredLanguages() : (CFArrayRef)CFRetain((__bridge CFArrayRef)@[@"en-US"]);
+}
+
+static int (*orig_gethostname)(char *name, size_t namelen) = NULL;
+static int hook_gethostname(char *name, size_t namelen) {
+    if (name && namelen > 0 && !isCallerInOwnDylib(__builtin_return_address(0))) {
+        NSString *hn = s_globalSettings ? s_globalSettings.customHostName : nil;
+        if (hn.length > 0) {
+            const char *utf = [hn UTF8String];
+            if (utf) {
+                snprintf(name, namelen, "%s", utf);
+                return 0;
+            }
+        }
+    }
+    return orig_gethostname ? orig_gethostname(name, namelen) : -1;
+}
+
 static NSTimeZone *(*orig_NSTimeZone_localTimeZone)(id self, SEL _cmd) = NULL;
 static NSTimeZone *hook_NSTimeZone_localTimeZone(id self, SEL _cmd) {
     static __thread BOOL t_inTzHook = NO;
@@ -14628,6 +14814,18 @@ static CGRect hook_UIScreen_nativeBounds(id self, SEL _cmd) {
         return CGRectMake(0, 0, (CGFloat)cfg.customScreenWidthPx, (CGFloat)cfg.customScreenHeightPx);
     }
     return realRect;
+}
+
+static NSInteger (*orig_UIScreen_maximumFramesPerSecond)(id self, SEL _cmd) = NULL;
+static NSInteger hook_UIScreen_maximumFramesPerSecond(id self, SEL _cmd) {
+    NSInteger realHz = orig_UIScreen_maximumFramesPerSecond ? orig_UIScreen_maximumFramesPerSecond(self, _cmd) : 60;
+    if (!isCallerInOwnDylib(__builtin_return_address(0)) && isCallerInUnityFramework(__builtin_return_address(0))) {
+        ROLSettings *cfg = s_globalSettings;
+        if (cfg && (cfg.customScreenMaxHz == 60 || cfg.customScreenMaxHz == 120)) {
+            return (NSInteger)cfg.customScreenMaxHz;
+        }
+    }
+    return realHz;
 }
 
 // Hook ASIdentifierManager advertisingIdentifier (IDFA ngẫu nhiên riêng biệt)
@@ -14681,12 +14879,14 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
     if (name && !newp && oldlenp && !isCallerInOwnDylib(__builtin_return_address(0))) {
         ROLSettings *cfg = s_globalSettings ?: [ROLSettings shared];
         const char *strOverride = NULL;
-        if (strcmp(name, "hw.machine") == 0 && cfg.customMachine.length > 0) {
+        if ((strcmp(name, "hw.machine") == 0 || strcmp(name, "hw.product") == 0) && cfg.customMachine.length > 0) {
             strOverride = [cfg.customMachine UTF8String];
-        } else if (strcmp(name, "hw.model") == 0 && cfg.customHwModel.length > 0) {
+        } else if ((strcmp(name, "hw.model") == 0 || strcmp(name, "hw.target") == 0) && cfg.customHwModel.length > 0) {
             strOverride = [cfg.customHwModel UTF8String];
         } else if (strcmp(name, "kern.osversion") == 0 && cfg.customOsBuild.length > 0) {
             strOverride = [cfg.customOsBuild UTF8String];
+        } else if (strcmp(name, "kern.osproductversion") == 0 && cfg.customOsVersion.length > 0) {
+            strOverride = [cfg.customOsVersion UTF8String];
         } else if (strcmp(name, "kern.osrelease") == 0 && cfg.customOsRelease.length > 0) {
             strOverride = [cfg.customOsRelease UTF8String];
         } else if (strcmp(name, "kern.hostname") == 0 && cfg.customHostName.length > 0) {
@@ -14735,23 +14935,47 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
                 return rolSysctlWriteBytes(&u32, sizeof(uint32_t), oldp, oldlenp);
             }
         }
-        if (!g_isLegacyLowRamDevice && strcmp(name, "hw.cpufamily") == 0 && cfg.customCpuFamily != 0) {
+        bool callerUF = isCallerInUnityFramework(__builtin_return_address(0));
+        if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "hw.cputype") == 0) {
+            int val = CPU_TYPE_ARM64;
+            return rolSysctlWriteBytes(&val, sizeof(int), oldp, oldlenp);
+        }
+        if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "hw.cpusubtype") == 0) {
+            int sub = ([cfg.customMachine hasPrefix:@"iPhone"] && ![cfg.customMachine hasPrefix:@"iPhone8,"] &&
+                       ![cfg.customMachine hasPrefix:@"iPhone9,"] && ![cfg.customMachine hasPrefix:@"iPhone10,"]) ? 2 : 1;
+            return rolSysctlWriteBytes(&sub, sizeof(int), oldp, oldlenp);
+        }
+        if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "sysctl.proc_native") == 0) {
+            int nat = 1;
+            return rolSysctlWriteBytes(&nat, sizeof(int), oldp, oldlenp);
+        }
+        if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "hw.packages") == 0) {
+            int pkg = 1;
+            return rolSysctlWriteBytes(&pkg, sizeof(int), oldp, oldlenp);
+        }
+        if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "hw.cachelinesize") == 0) {
+            uint64_t cls = 128;
+            size_t sz = (!oldp || *oldlenp >= sizeof(uint64_t)) ? sizeof(uint64_t) : sizeof(uint32_t);
+            uint32_t cls32 = 128;
+            return rolSysctlWriteBytes((sz == sizeof(uint64_t)) ? (const void *)&cls : (const void *)&cls32, sz, oldp, oldlenp);
+        }
+        if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "hw.cpufamily") == 0 && cfg.customCpuFamily != 0) {
             uint32_t fam = cfg.customCpuFamily;
             return rolSysctlWriteBytes(&fam, sizeof(uint32_t), oldp, oldlenp);
         }
-        if (!g_isLegacyLowRamDevice && strcmp(name, "hw.l1icachesize") == 0 && cfg.customL1ICacheBytes > 0) {
+        if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "hw.l1icachesize") == 0 && cfg.customL1ICacheBytes > 0) {
             uint64_t c = cfg.customL1ICacheBytes;
             size_t sz = (*oldlenp >= sizeof(uint64_t) || !oldp) ? sizeof(uint64_t) : sizeof(uint32_t);
             uint32_t c32 = (uint32_t)c;
             return rolSysctlWriteBytes((sz == sizeof(uint64_t)) ? (const void *)&c : (const void *)&c32, sz, oldp, oldlenp);
         }
-        if (!g_isLegacyLowRamDevice && strcmp(name, "hw.l1dcachesize") == 0 && cfg.customL1DCacheBytes > 0) {
+        if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "hw.l1dcachesize") == 0 && cfg.customL1DCacheBytes > 0) {
             uint64_t c = cfg.customL1DCacheBytes;
             size_t sz = (*oldlenp >= sizeof(uint64_t) || !oldp) ? sizeof(uint64_t) : sizeof(uint32_t);
             uint32_t c32 = (uint32_t)c;
             return rolSysctlWriteBytes((sz == sizeof(uint64_t)) ? (const void *)&c : (const void *)&c32, sz, oldp, oldlenp);
         }
-        if (!g_isLegacyLowRamDevice && strcmp(name, "hw.l2cachesize") == 0 && cfg.customL2CacheBytes > 0) {
+        if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "hw.l2cachesize") == 0 && cfg.customL2CacheBytes > 0) {
             uint64_t c = cfg.customL2CacheBytes;
             size_t sz = (*oldlenp >= sizeof(uint64_t) || !oldp) ? sizeof(uint64_t) : sizeof(uint32_t);
             uint32_t c32 = (uint32_t)c;
@@ -15245,11 +15469,18 @@ static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, vo
                 }
 #endif
 #ifdef HW_L2CACHESIZE
-                if (!g_isLegacyLowRamDevice && name[1] == HW_L2CACHESIZE && cfg.customL2CacheBytes > 0) {
+                if ((!g_isLegacyLowRamDevice || isCallerInUnityFramework(__builtin_return_address(0))) &&
+                    name[1] == HW_L2CACHESIZE && cfg.customL2CacheBytes > 0) {
                     uint64_t l2 = cfg.customL2CacheBytes;
                     size_t sz = (!oldp || *oldlenp >= sizeof(uint64_t)) ? sizeof(uint64_t) : sizeof(uint32_t);
                     uint32_t l2_32 = (uint32_t)l2;
                     return rolSysctlWriteBytes((sz == sizeof(uint64_t)) ? (const void *)&l2 : (const void *)&l2_32, sz, oldp, oldlenp);
+                }
+#endif
+#ifdef HW_CACHELINE
+                if ((!g_isLegacyLowRamDevice || isCallerInUnityFramework(__builtin_return_address(0))) && name[1] == HW_CACHELINE) {
+                    int cl = 128;
+                    return rolSysctlWriteBytes(&cl, sizeof(int), oldp, oldlenp);
                 }
 #endif
             } else if (name[0] == CTL_KERN) {
@@ -15558,6 +15789,44 @@ static void* hook_SystemInfo_get_processorType(void) {
         return p_il2cpp_string_new("arm64e");
     }
     return orig_SystemInfo_get_processorType ? orig_SystemInfo_get_processorType() : NULL;
+}
+
+static float (*orig_SystemInfo_get_batteryLevel)(void) = NULL;
+static float hook_SystemInfo_get_batteryLevel(void) {
+    return hook_UIDevice_batteryLevel([UIDevice currentDevice], @selector(batteryLevel));
+}
+
+static int (*orig_SystemInfo_get_batteryStatus)(void) = NULL;
+static int hook_SystemInfo_get_batteryStatus(void) {
+    // Unity BatteryStatus: Unknown=0, Charging=1, Discharging=2, NotCharging=3, Full=4
+    UIDeviceBatteryState st = hook_UIDevice_batteryState([UIDevice currentDevice], @selector(batteryState));
+    if (st == UIDeviceBatteryStateCharging) return 1;
+    if (st == UIDeviceBatteryStateFull) return 4;
+    if (st == UIDeviceBatteryStateUnplugged) return 2;
+    return orig_SystemInfo_get_batteryStatus ? orig_SystemInfo_get_batteryStatus() : 2;
+}
+
+static void* (*orig_SystemInfo_get_graphicsDeviceVendor)(void) = NULL;
+static void* hook_SystemInfo_get_graphicsDeviceVendor(void) {
+    if (p_il2cpp_string_new) return p_il2cpp_string_new("Apple");
+    return orig_SystemInfo_get_graphicsDeviceVendor ? orig_SystemInfo_get_graphicsDeviceVendor() : NULL;
+}
+
+static void* (*orig_SystemInfo_get_graphicsDeviceVersion)(void) = NULL;
+static void* hook_SystemInfo_get_graphicsDeviceVersion(void) {
+    if (p_il2cpp_string_new) return p_il2cpp_string_new("Metal");
+    return orig_SystemInfo_get_graphicsDeviceVersion ? orig_SystemInfo_get_graphicsDeviceVersion() : NULL;
+}
+
+static int (*orig_SystemInfo_get_graphicsMemorySize)(void) = NULL;
+static int hook_SystemInfo_get_graphicsMemorySize(void) {
+    if (g_isLegacyLowRamDevice && orig_SystemInfo_get_graphicsMemorySize) {
+        return orig_SystemInfo_get_graphicsMemorySize();
+    }
+    uint64_t memMb = [ROLSettings shared].customMemBytes / (1024ULL * 1024ULL);
+    if (memMb >= 6000) return 2048;
+    if (memMb >= 3000) return 1024;
+    return orig_SystemInfo_get_graphicsMemorySize ? orig_SystemInfo_get_graphicsMemorySize() : 1024;
 }
 
 // ==============================================================================
@@ -17395,6 +17664,7 @@ static void *telemetry_server_worker(void *arg) {
                 s_stationReachTime = 0;
                 s_stationMinDist = 9999.0f;
                 s_lastMicroStepTime = 0;
+                rolResetSpotScoutSession("route_sync");
                 
                 cfg.activeSavedRouteId = @"";
                 [cfg save];
@@ -18765,6 +19035,8 @@ static void *telemetry_server_worker(void *arg) {
             @"screen_height": @(cfg.customScreenHeightPx),
             @"screen_scale": @(cfg.customScreenScale),
             @"screen_dpi": @(cfg.customScreenDpi),
+            @"screen_hz": @(cfg.customScreenMaxHz == 120 ? 120 : 60),
+            @"disk_gb": @(cfg.customDiskTotalGb > 0 ? cfg.customDiskTotalGb : 128),
             @"cpu_family": [NSString stringWithFormat:@"0x%08x", cfg.customCpuFamily],
             @"l2_cache_mb": @((int)(cfg.customL2CacheBytes / (1024ULL * 1024ULL))),
             @"locale": cfg.customLocale ?: @"vi_VN",
@@ -18797,6 +19069,14 @@ static void *telemetry_server_worker(void *arg) {
                     @"last_action": s_humanSimLastAction ?: @"init"
                 };
             }),
+            @"spot_scout": @{
+                @"active": @(s_spotScoutWindowStart > 0 && !s_spotLockedForSession),
+                @"locked": @(s_spotLockedForSession),
+                @"elapsed_sec": @(s_spotScoutWindowStart > 0 ? (int)MAX(0.0, [NSDate timeIntervalSinceReferenceDate] - s_spotScoutWindowStart) : 0),
+                @"window_sec": @((int)s_spotScoutWindowSec),
+                @"best_spot": @{ @"x": @(s_bestScoutSpot.x), @"y": @(s_bestScoutSpot.y) },
+                @"best_mon_count": @(s_bestScoutMonCount)
+            },
             @"packet_guard": snapshotPacketGuardForStatus(),
             @"break_schedule": @{
                 @"next_break_unix": @((long long)s_nextScheduledBreakUnix),
@@ -35526,6 +35806,15 @@ static void hook_GameBootstrap_Update(void *self) {
     if (s_cachedMonstersNear > 0 || s_cachedAttackersNear > 0) {
         inTownSafe = false;
     }
+    if ((inTownSafe || inSafeZone) && s_cachedMonstersNear == 0 && s_cachedAttackersNear == 0) {
+        if (s_scoutSafezoneDwellSince == 0) s_scoutSafezoneDwellSince = now;
+        if ((now - s_scoutSafezoneDwellSince >= 2.0) &&
+            (s_spotScoutWindowStart > 0 || s_spotLockedForSession || s_bestScoutSpot.x > 0)) {
+            rolResetSpotScoutSession("safezone");
+        }
+    } else {
+        s_scoutSafezoneDwellSince = 0;
+    }
     
     // ==============================================================================
     // GIẢI CÂU HỎI & PHÉP TÍNH HỒI SINH (RESPAWN CONFIRM MATH CAPTCHA) & TỰ ĐỘNG CHẠY LẠI BÃI
@@ -36730,12 +37019,18 @@ run_main_fsm:
             float distToFinalDest = hypotf((float)(cfg.currentCoord.x - effectiveSpot.x), (float)(cfg.currentCoord.y - effectiveSpot.y));
             float arriveEuclid = (cfg.combatMode == 0) ? 2.5f : 4.5f;
 
-            // Khi Farmer tiến tới gần bãi Devias 3+ (<= 32 ô ngoài thành): quét động vị trí có 2-3+ quái tụ & KHÔNG có người đánh!
+            // Khi Farmer tiến tới gần bãi Devias 3+ (<= 32 ô ngoài thành): trong 10-15 phút chọn bãi, quét động vị trí có 2-3+ quái tụ & KHÔNG có người đánh!
             static TileCoord s_refinedForAnchor = {0, 0};
             static NSTimeInterval s_refinedAt = 0;
-            if (!s_manualGotoActive && cfg.isFarmer && cfg.combatMode == 0 && samePhysicalMap && !inTownSafe &&
+            if (!s_spotLockedForSession && !s_manualGotoActive && cfg.isFarmer && cfg.combatMode == 0 && samePhysicalMap && !inTownSafe && !inSafeZone &&
                 isMapAtOrAboveDevias3(cfg.targetMapName, cfg.selectedLevelPreset) && distToFinalDest <= 36.0f &&
                 ((s_refinedForAnchor.x != effectiveSpot.x || s_refinedForAnchor.y != effectiveSpot.y) || (now - s_refinedAt >= 18.0))) {
+                if (s_spotScoutWindowStart == 0) {
+                    s_spotScoutWindowStart = now;
+                    s_spotScoutWindowSec = 600.0 + (double)arc4random_uniform(301);
+                    ROL_Log(@"[ROLAuto SpotScout] 🧭 Bắt đầu cửa sổ chọn bãi %.1f phút tại map %d (khóa cố định bãi đông quái nhất & trống người sau khi chọn)!",
+                            s_spotScoutWindowSec / 60.0, curMapIdx);
+                }
                 s_refinedForAnchor = effectiveSpot;
                 s_refinedAt = now;
                 int liveMonCnt = 0;
@@ -37597,6 +37892,9 @@ run_main_fsm:
                     static int s_cachedAnchorMonCount = 0;
                     static NSTimeInterval s_spotCompetitorPresentSince = 0;
                     static TileCoord s_lastPureSpotAnchor = {0, 0};
+                    static int s_curAnchorSampleCnt = 0;
+                    static int s_curAnchorMonSum = 0;
+                    static int s_curAnchorPeakMon = 0;
                     if (s_pureHelperLastMonSeen == 0 || s_lastPureSpotAnchor.x != validAnchor.x || s_lastPureSpotAnchor.y != validAnchor.y) {
                         s_pureHelperLastMonSeen = now;
                         s_pureHelperLastMultiMonSeen = now;
@@ -37604,6 +37902,9 @@ run_main_fsm:
                         s_cachedAnchorMonCount = 0;
                         s_spotCompetitorPresentSince = 0;
                         s_lastPureSpotAnchor = validAnchor;
+                        s_curAnchorSampleCnt = 0;
+                        s_curAnchorMonSum = 0;
+                        s_curAnchorPeakMon = 0;
                     }
 
                     // Kiểm tra mật độ quái liên tục quanh bãi (phân biệt bãi 2-3+ quái ra đều với góc cụt chỉ 0-1 con!)
@@ -37629,52 +37930,136 @@ run_main_fsm:
                         s_pureHelperLastMultiMonSeen = now;
                     }
 
-                    // Với Farmer Devias 3+: kiểm tra nếu có người chơi khác tới tranh bãi (>= 8s), hết quái (>= 12s),
-                    // HOẶC bãi ra quá thưa (quá 28s không lúc nào có >= 2 quái quanh bãi) -> Tự đổi sang bãi nhiều quái liên tục!
-                    if (isDevias3PlusSpotFarmer && !inTownSafe && curMapIdx == targetMapIdx) {
-                        static NSTimeInterval s_lastSpotCompScan = 0;
-                        static int s_cachedSpotCompCount = 0;
-                        if (now - s_lastSpotCompScan >= 2.0) {
-                            s_lastSpotCompScan = now;
-                            s_cachedSpotCompCount = countCompetingPlayersInArea(self, 10, false, NULL, NULL);
+                    // Với Farmer Devias 3+: chỉ chọn/đổi bãi trong 10-15 phút đầu sau khi rời Safezone / đăng nhập,
+                    // sau đó chốt & khóa cố định bãi đông quái nhất không có người (không tự đổi bãi nữa cho tới lần về Safezone hoặc đăng nhập lại)!
+                    if (isDevias3PlusSpotFarmer && !inTownSafe && !inSafeZone && curMapIdx == targetMapIdx) {
+                        if (s_bestScoutMapIdx >= 0 && s_bestScoutMapIdx != curMapIdx && !s_spotLockedForSession) {
+                            rolResetSpotScoutSession("map_changed");
                         }
-                        if (s_cachedSpotCompCount > 0) {
-                            if (s_spotCompetitorPresentSince == 0) s_spotCompetitorPresentSince = now;
-                        } else {
-                            s_spotCompetitorPresentSince = 0;
+                        if (s_spotScoutWindowStart == 0 && !s_spotLockedForSession) {
+                            s_spotScoutWindowStart = now;
+                            s_spotScoutWindowSec = 600.0 + (double)arc4random_uniform(301);
+                            ROL_Log(@"[ROLAuto SpotScout] 🧭 Bắt đầu cửa sổ chọn bãi %.1f phút tại map %d (tự chốt bãi đông quái & trống người nhất)!",
+                                    s_spotScoutWindowSec / 60.0, curMapIdx);
                         }
-                        bool crowdedTooLong = (s_spotCompetitorPresentSince > 0 && (now - s_spotCompetitorPresentSince >= 8.0));
-                        bool emptyTooLong = (s_pureHelperLastMonSeen > 0 && (now - s_pureHelperLastMonSeen >= 16.0));
-                        bool sparseTooLong = (s_pureHelperLastMultiMonSeen > 0 && (now - s_pureHelperLastMultiMonSeen >= 38.0));
-                        if (crowdedTooLong || emptyTooLong || sparseTooLong) {
-                            markSpotRelocationCooldown(validAnchor, now + (crowdedTooLong ? 600.0 : 300.0));
-                            int nextMonCnt = 0;
-                            TileCoord nextSpot = pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapIdx, (int)cfg.selectedLevelPreset, validAnchor, 14.0f, true, &nextMonCnt);
-                            if (nextSpot.x == 0 || nextSpot.y == 0) {
-                                nextSpot = pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapIdx, (int)cfg.selectedLevelPreset, validAnchor, 14.0f, false, &nextMonCnt);
+
+                        if (!s_spotLockedForSession) {
+                            static NSTimeInterval s_lastSpotCompScan = 0;
+                            static int s_cachedSpotCompCount = 0;
+                            if (now - s_lastSpotCompScan >= 2.0) {
+                                s_lastSpotCompScan = now;
+                                s_cachedSpotCompCount = countCompetingPlayersInArea(self, 10, false, NULL, NULL);
                             }
-                            if (nextSpot.x > 0 && nextSpot.y > 0) {
-                                if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
-                                    BatterySaver_Exit();
-                                }
-                                ensureHelperStopped(self);
-                                s_batterySaverAutoEntered = false;
-                                s_farmingStartTime = 0;
+                            if (s_cachedSpotCompCount > 0) {
+                                if (s_spotCompetitorPresentSince == 0) s_spotCompetitorPresentSince = now;
+                            } else {
                                 s_spotCompetitorPresentSince = 0;
-                                s_pureHelperLastMonSeen = now;
-                                s_pureHelperLastMultiMonSeen = now;
-                                cfg.targetSpot = nextSpot;
-                                cfg.recentMarkedSpot = nextSpot;
-                                [cfg save];
-                                g_corridorStepIdx = -1;
-                                g_botState = ROLBotStateNavigatingToSpot;
-                                const char *relocReason = crowdedTooLong ? "tránh người" : (emptyTooLong ? "quá 16s hết quái" : "bãi ít quái <2 con");
-                                g_statusText = [NSString stringWithFormat:@"🧭 Đổi bãi (%s) -> (%d, %d)...",
-                                                relocReason, nextSpot.x, nextSpot.y];
-                                ROL_Log(@"[ROLAuto SpotReloc] 🧭 Bãi (%d,%d) %s -> Chuyển sang bãi mới (%d,%d, ~%d quái)!",
-                                        validAnchor.x, validAnchor.y, relocReason,
-                                        nextSpot.x, nextSpot.y, nextMonCnt);
-                                break;
+                            }
+
+                            if (s_cachedSpotCompCount == 0 && validAnchor.x > 0 && (now - s_lastScoutSampleAt >= 4.0)) {
+                                s_lastScoutSampleAt = now;
+                                if (effectiveMonCnt > 0) {
+                                    s_curAnchorSampleCnt++;
+                                    s_curAnchorMonSum += effectiveMonCnt;
+                                    if (effectiveMonCnt > s_curAnchorPeakMon) s_curAnchorPeakMon = effectiveMonCnt;
+                                }
+                                double curAvg = (s_curAnchorSampleCnt > 0) ? ((double)s_curAnchorMonSum / (double)s_curAnchorSampleCnt) : (double)effectiveMonCnt;
+                                double curScore = curAvg * 10.0 + (double)MAX(effectiveMonCnt, s_curAnchorPeakMon) * 2.5 + (s_curAnchorSampleCnt >= 3 ? 2.0 : 0.0);
+                                bool sameAsBest = (s_bestScoutSpot.x == validAnchor.x && s_bestScoutSpot.y == validAnchor.y && s_bestScoutMapIdx == curMapIdx);
+                                if (s_bestScoutSpot.x == 0 || s_bestScoutMapIdx != curMapIdx) {
+                                    s_bestScoutSpot = validAnchor;
+                                    s_bestScoutMapIdx = curMapIdx;
+                                    s_bestScoutMonCount = MAX(effectiveMonCnt, s_curAnchorPeakMon);
+                                    s_bestScoutScore = curScore;
+                                } else if (sameAsBest) {
+                                    s_bestScoutScore = curScore;
+                                    if (MAX(effectiveMonCnt, s_curAnchorPeakMon) > s_bestScoutMonCount) {
+                                        s_bestScoutMonCount = MAX(effectiveMonCnt, s_curAnchorPeakMon);
+                                    }
+                                } else if (s_curAnchorSampleCnt >= 2 && curScore > s_bestScoutScore + 1.5) {
+                                    s_bestScoutSpot = validAnchor;
+                                    s_bestScoutMapIdx = curMapIdx;
+                                    s_bestScoutMonCount = MAX(effectiveMonCnt, s_curAnchorPeakMon);
+                                    s_bestScoutScore = curScore;
+                                    double remSec = MAX(0.0, (s_spotScoutWindowStart + s_spotScoutWindowSec) - now);
+                                    ROL_Log(@"[ROLAuto SpotScout] ⭐ Ghi nhận bãi tốt hơn (%d,%d, ~%d quái, 0 người, còn %.0fs chọn bãi)!",
+                                            validAnchor.x, validAnchor.y, s_bestScoutMonCount, remSec);
+                                }
+                            }
+
+                            if (s_spotScoutWindowStart > 0 && (now - s_spotScoutWindowStart >= s_spotScoutWindowSec)) {
+                                s_spotLockedForSession = true;
+                                double curAvgNow = (s_curAnchorSampleCnt > 0) ? ((double)s_curAnchorMonSum / (double)s_curAnchorSampleCnt) : (double)effectiveMonCnt;
+                                double curScoreNow = curAvgNow * 10.0 + (double)MAX(effectiveMonCnt, s_curAnchorPeakMon) * 2.5;
+                                bool bestIsElsewhere = (s_bestScoutSpot.x > 0 && s_bestScoutMapIdx == curMapIdx &&
+                                                        (abs(s_bestScoutSpot.x - validAnchor.x) + abs(s_bestScoutSpot.y - validAnchor.y) > 8));
+                                bool shouldReturnToBest = bestIsElsewhere && s_spotLockReturnAttempted == 0 &&
+                                    (s_cachedSpotCompCount > 0 ||
+                                     (s_bestScoutMonCount >= MAX(effectiveMonCnt, s_curAnchorPeakMon) + 1 && s_bestScoutScore > curScoreNow + 4.0));
+                                if (shouldReturnToBest) {
+                                    s_spotLockReturnAttempted = 1;
+                                    if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
+                                        BatterySaver_Exit();
+                                    }
+                                    ensureHelperStopped(self);
+                                    s_batterySaverAutoEntered = false;
+                                    s_farmingStartTime = 0;
+                                    s_spotCompetitorPresentSince = 0;
+                                    s_pureHelperLastMonSeen = now;
+                                    s_pureHelperLastMultiMonSeen = now;
+                                    cfg.targetSpot = s_bestScoutSpot;
+                                    cfg.recentMarkedSpot = s_bestScoutSpot;
+                                    [cfg save];
+                                    g_corridorStepIdx = -1;
+                                    g_botState = ROLBotStateNavigatingToSpot;
+                                    g_statusText = [NSString stringWithFormat:@"🔒 Chốt bãi (%d, %d, ~%d quái)!", s_bestScoutSpot.x, s_bestScoutSpot.y, s_bestScoutMonCount];
+                                    ROL_Log(@"[ROLAuto SpotScout] 🔒 Hết %.1f phút chọn bãi -> Quay về chốt bãi đông quái & trống người nhất (%d,%d, ~%d quái) và khóa cố định tới khi về Safezone/Relogin!",
+                                            s_spotScoutWindowSec / 60.0, s_bestScoutSpot.x, s_bestScoutSpot.y, s_bestScoutMonCount);
+                                    break;
+                                } else {
+                                    s_bestScoutSpot = validAnchor;
+                                    s_bestScoutMapIdx = curMapIdx;
+                                    if (MAX(effectiveMonCnt, s_curAnchorPeakMon) > s_bestScoutMonCount) {
+                                        s_bestScoutMonCount = MAX(effectiveMonCnt, s_curAnchorPeakMon);
+                                    }
+                                    ROL_Log(@"[ROLAuto SpotScout] 🔒 Hết %.1f phút chọn bãi -> Khóa cố định tại bãi (%d,%d, ~%d quái, 0 người) dùng MU Helper tới khi về Safezone/Relogin!",
+                                            s_spotScoutWindowSec / 60.0, validAnchor.x, validAnchor.y, MAX(0, s_bestScoutMonCount));
+                                }
+                            } else {
+                                bool crowdedTooLong = (s_spotCompetitorPresentSince > 0 && (now - s_spotCompetitorPresentSince >= 8.0));
+                                bool emptyTooLong = (s_pureHelperLastMonSeen > 0 && (now - s_pureHelperLastMonSeen >= 16.0));
+                                bool sparseTooLong = (s_pureHelperLastMultiMonSeen > 0 && (now - s_pureHelperLastMultiMonSeen >= 38.0));
+                                if (crowdedTooLong || emptyTooLong || sparseTooLong) {
+                                    markSpotRelocationCooldown(validAnchor, now + (crowdedTooLong ? 600.0 : 300.0));
+                                    int nextMonCnt = 0;
+                                    TileCoord nextSpot = pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapIdx, (int)cfg.selectedLevelPreset, validAnchor, 14.0f, true, &nextMonCnt);
+                                    if (nextSpot.x == 0 || nextSpot.y == 0) {
+                                        nextSpot = pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapIdx, (int)cfg.selectedLevelPreset, validAnchor, 14.0f, false, &nextMonCnt);
+                                    }
+                                    if (nextSpot.x > 0 && nextSpot.y > 0) {
+                                        if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
+                                            BatterySaver_Exit();
+                                        }
+                                        ensureHelperStopped(self);
+                                        s_batterySaverAutoEntered = false;
+                                        s_farmingStartTime = 0;
+                                        s_spotCompetitorPresentSince = 0;
+                                        s_pureHelperLastMonSeen = now;
+                                        s_pureHelperLastMultiMonSeen = now;
+                                        cfg.targetSpot = nextSpot;
+                                        cfg.recentMarkedSpot = nextSpot;
+                                        [cfg save];
+                                        g_corridorStepIdx = -1;
+                                        g_botState = ROLBotStateNavigatingToSpot;
+                                        const char *relocReason = crowdedTooLong ? "tránh người" : (emptyTooLong ? "quá 16s hết quái" : "bãi ít quái <2 con");
+                                        g_statusText = [NSString stringWithFormat:@"🧭 Đổi bãi (%s) -> (%d, %d)...",
+                                                        relocReason, nextSpot.x, nextSpot.y];
+                                        ROL_Log(@"[ROLAuto SpotReloc] 🧭 Bãi (%d,%d) %s -> Chuyển sang bãi mới (%d,%d, ~%d quái)!",
+                                                validAnchor.x, validAnchor.y, relocReason,
+                                                nextSpot.x, nextSpot.y, nextMonCnt);
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
@@ -43476,6 +43861,26 @@ static BOOL setup_game_hooks() {
                 if (mCpuType && *(void **)mCpuType && !orig_SystemInfo_get_processorType) {
                     ROL_SafeHook(*(void **)mCpuType, (void *)hook_SystemInfo_get_processorType, (void **)&orig_SystemInfo_get_processorType, "SystemInfo.get_processorType");
                 }
+                const MethodInfo *mBatLvl = p_il2cpp_class_get_method_from_name(sysInfoCls, "get_batteryLevel", 0);
+                if (mBatLvl && *(void **)mBatLvl && !orig_SystemInfo_get_batteryLevel) {
+                    ROL_SafeHook(*(void **)mBatLvl, (void *)hook_SystemInfo_get_batteryLevel, (void **)&orig_SystemInfo_get_batteryLevel, "SystemInfo.get_batteryLevel");
+                }
+                const MethodInfo *mBatSt = p_il2cpp_class_get_method_from_name(sysInfoCls, "get_batteryStatus", 0);
+                if (mBatSt && *(void **)mBatSt && !orig_SystemInfo_get_batteryStatus) {
+                    ROL_SafeHook(*(void **)mBatSt, (void *)hook_SystemInfo_get_batteryStatus, (void **)&orig_SystemInfo_get_batteryStatus, "SystemInfo.get_batteryStatus");
+                }
+                const MethodInfo *mGpuVen = p_il2cpp_class_get_method_from_name(sysInfoCls, "get_graphicsDeviceVendor", 0);
+                if (mGpuVen && *(void **)mGpuVen && !orig_SystemInfo_get_graphicsDeviceVendor) {
+                    ROL_SafeHook(*(void **)mGpuVen, (void *)hook_SystemInfo_get_graphicsDeviceVendor, (void **)&orig_SystemInfo_get_graphicsDeviceVendor, "SystemInfo.get_graphicsDeviceVendor");
+                }
+                const MethodInfo *mGpuVer = p_il2cpp_class_get_method_from_name(sysInfoCls, "get_graphicsDeviceVersion", 0);
+                if (mGpuVer && *(void **)mGpuVer && !orig_SystemInfo_get_graphicsDeviceVersion) {
+                    ROL_SafeHook(*(void **)mGpuVer, (void *)hook_SystemInfo_get_graphicsDeviceVersion, (void **)&orig_SystemInfo_get_graphicsDeviceVersion, "SystemInfo.get_graphicsDeviceVersion");
+                }
+                const MethodInfo *mGpuMem = p_il2cpp_class_get_method_from_name(sysInfoCls, "get_graphicsMemorySize", 0);
+                if (mGpuMem && *(void **)mGpuMem && !orig_SystemInfo_get_graphicsMemorySize) {
+                    ROL_SafeHook(*(void **)mGpuMem, (void *)hook_SystemInfo_get_graphicsMemorySize, (void **)&orig_SystemInfo_get_graphicsMemorySize, "SystemInfo.get_graphicsMemorySize");
+                }
             }
             Il2CppClass *screenCls = p_il2cpp_class_from_name(img, "UnityEngine", "Screen");
             if (screenCls) {
@@ -45584,6 +45989,11 @@ static BOOL setup_game_hooks() {
         orig_UIDevice_systemVersion = (NSString *(*)(id, SEL))method_getImplementation(mDevSysVer);
         method_setImplementation(mDevSysVer, (IMP)hook_UIDevice_systemVersion);
     }
+    Method mDevSysName = class_getInstanceMethod([UIDevice class], @selector(systemName));
+    if (mDevSysName) {
+        orig_UIDevice_systemName = (NSString *(*)(id, SEL))method_getImplementation(mDevSysName);
+        method_setImplementation(mDevSysName, (IMP)hook_UIDevice_systemName);
+    }
     Method mDevBat = class_getInstanceMethod([UIDevice class], @selector(batteryLevel));
     if (mDevBat) {
         orig_UIDevice_batteryLevel = (float (*)(id, SEL))method_getImplementation(mDevBat);
@@ -45627,6 +46037,16 @@ static BOOL setup_game_hooks() {
             orig_NSProcessInfo_isLowPowerModeEnabled = (BOOL (*)(id, SEL))method_getImplementation(mLowPwr);
             method_setImplementation(mLowPwr, (IMP)hook_NSProcessInfo_isLowPowerModeEnabled);
         }
+        Method mOsVerObj = class_getInstanceMethod(clsProc, @selector(operatingSystemVersion));
+        if (mOsVerObj) {
+            orig_NSProcessInfo_operatingSystemVersion = (NSOperatingSystemVersion (*)(id, SEL))method_getImplementation(mOsVerObj);
+            method_setImplementation(mOsVerObj, (IMP)hook_NSProcessInfo_operatingSystemVersion);
+        }
+        Method mOsVerStr = class_getInstanceMethod(clsProc, @selector(operatingSystemVersionString));
+        if (mOsVerStr) {
+            orig_NSProcessInfo_operatingSystemVersionString = (NSString *(*)(id, SEL))method_getImplementation(mOsVerStr);
+            method_setImplementation(mOsVerStr, (IMP)hook_NSProcessInfo_operatingSystemVersionString);
+        }
     }
 
     // Hook ASIdentifierManager.advertisingIdentifier (IDFA riêng)
@@ -45652,6 +46072,15 @@ static BOOL setup_game_hooks() {
             orig_NSLocale_autoupdatingCurrentLocale = (NSLocale *(*)(id, SEL))method_getImplementation(mAutoLoc);
             method_setImplementation(mAutoLoc, (IMP)hook_NSLocale_autoupdatingCurrentLocale);
         }
+        Method mPrefLangs = class_getClassMethod(clsLocale, @selector(preferredLanguages));
+        if (mPrefLangs) {
+            orig_NSLocale_preferredLanguages = (NSArray<NSString *> *(*)(id, SEL))method_getImplementation(mPrefLangs);
+            method_setImplementation(mPrefLangs, (IMP)hook_NSLocale_preferredLanguages);
+        }
+    }
+    void *cfPrefLangsPtr = dlsym(RTLD_DEFAULT, "CFLocaleCopyPreferredLanguages");
+    if (cfPrefLangsPtr && !orig_CFLocaleCopyPreferredLanguages) {
+        MSHookFunction(cfPrefLangsPtr, (void *)hook_CFLocaleCopyPreferredLanguages, (void **)&orig_CFLocaleCopyPreferredLanguages);
     }
     Class clsTz = objc_getClass("NSTimeZone");
     if (clsTz) {
@@ -45673,6 +46102,11 @@ static BOOL setup_game_hooks() {
             orig_UIScreen_nativeBounds = (CGRect (*)(id, SEL))method_getImplementation(mNatB);
             method_setImplementation(mNatB, (IMP)hook_UIScreen_nativeBounds);
         }
+        Method mMaxFps = class_getInstanceMethod(clsScreen, @selector(maximumFramesPerSecond));
+        if (mMaxFps) {
+            orig_UIScreen_maximumFramesPerSecond = (NSInteger (*)(id, SEL))method_getImplementation(mMaxFps);
+            method_setImplementation(mMaxFps, (IMP)hook_UIScreen_maximumFramesPerSecond);
+        }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         s_allowNativeBoundsSpoof = YES;
@@ -45686,6 +46120,10 @@ static BOOL setup_game_hooks() {
     void *sysctl_ptr = dlsym(RTLD_DEFAULT, "sysctlbyname");
     if (sysctl_ptr && !orig_sysctlbyname) {
         MSHookFunction(sysctl_ptr, (void *)hook_sysctlbyname, (void **)&orig_sysctlbyname);
+    }
+    void *gethn_ptr = dlsym(RTLD_DEFAULT, "gethostname");
+    if (gethn_ptr && !orig_gethostname) {
+        MSHookFunction(gethn_ptr, (void *)hook_gethostname, (void **)&orig_gethostname);
     }
     ROL_Log(@"[ROLDeviceId] ✅ Full Hardware Spoof: %@ (%@) | iOS %@ (%@) | IDFA=%@",
             [ROLSettings shared].customMachine, [ROLSettings shared].customHwModel,
