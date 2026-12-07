@@ -408,28 +408,7 @@ static double s_lastPostSettleBatteryDelaySec = -100.0;
 static int s_postSettleActionsTarget = 0;
 static int s_postSettleActionsDone = 0;
 static NSTimeInterval s_postSettleNextActionAt = 0;
-static inline void resetPostSettleHumanSequence(NSTimeInterval now) {
-    ROLCircadianBioProfile bio = getCircadianBioProfile(nil);
-    double minS = (bio.settleMinSec > 10.0) ? bio.settleMinSec : 26.0;
-    double maxS = (bio.settleMaxSec > minS + 8.0) ? bio.settleMaxSec : (minS + 38.0);
-    double cand = (minS + maxS) * 0.5;
-    for (int k = 0; k < 14; k++) {
-        uint64_t mix = ((uint64_t)arc4random() << 32) ^ (uint64_t)arc4random() ^ mach_absolute_time();
-        double u1 = (double)(mix & 0xFFFFu) / 65535.0;
-        double u2 = (double)((mix >> 16) & 0xFFFFu) / 65535.0;
-        cand = minS + (0.56 * u1 + 0.44 * u2) * (maxS - minS);
-        if (fabs(cand - s_lastPostSettleBatteryDelaySec) >= 8.5) break;
-    }
-    s_lastPostSettleBatteryDelaySec = cand;
-    s_postSettleBatteryDelaySec = cand;
-    if (bio.phase == ROLCircDeepSleep || bio.phase == ROLCircPreSleepWindDown) {
-        s_postSettleActionsTarget = 1 + (int)arc4random_uniform(2); // Khuya buồn ngủ: 1..2 thao tác nhẹ rồi khóa tiết kiệm pin
-    } else {
-        s_postSettleActionsTarget = 2 + (int)arc4random_uniform(4); // Ban ngày/tối: 2..5 thao tác tự nhiên trước khi treo máy
-    }
-    s_postSettleActionsDone = 0;
-    s_postSettleNextActionAt = now + 2.4 + ((double)arc4random_uniform(580) / 100.0);
-}
+static void resetPostSettleHumanSequence(NSTimeInterval now);
 
 // Dynamically resolved IL2CPP field offsets (version-independent)
 static size_t g_offset_buyInFlight = 0;
@@ -5422,12 +5401,48 @@ static inline const char *rolArchetypeName(int arch) {
     }
 }
 
+typedef enum {
+    ROLGripRightThumb  = 0, // Cầm 1 tay phải: ngón cái phải vươn chéo, vuốt cam vòng cung từ mép phải
+    ROLGripLeftThumb   = 1, // Thuận tay trái: joystick sát mép trái, vuốt cam nửa trái sang phải
+    ROLGripTwoThumb    = 2, // Cầm 2 tay ngang: phản xạ nhanh, hay liếc cam 2 chiều & đổi góc nhìn đều
+    ROLGripIndexTable  = 3, // Đặt máy trên bàn gõ ngón trỏ: vuốt thẳng, tap dứt khoát rải khắp giữa màn hình
+    ROLGripRelaxedAFK  = 4, // Thói quen thư thả vừa treo vừa làm việc: ít chạm, giữ ngón lâu, nghỉ lâu
+    ROLGripEdgeFidget  = 5  // Hay bồn chồn chỉnh góc cam & nhích bước ngắn, thao tác tần suất cao
+} ROLControlGripStyle;
+
+static inline const char *rolGripStyleName(int grip) {
+    switch (grip) {
+        case ROLGripRightThumb: return "RightThumbSolo";
+        case ROLGripLeftThumb:  return "LeftThumbDominant";
+        case ROLGripTwoThumb:   return "TwoThumbLandscape";
+        case ROLGripIndexTable: return "TabletopIndexTapper";
+        case ROLGripRelaxedAFK: return "RelaxedMultitasker";
+        case ROLGripEdgeFidget: return "EdgeFidgetGamer";
+        default:                return "TwoThumbLandscape";
+    }
+}
+
 typedef struct {
     uint32_t seed;
     int archetype;               // 0..4 (kiểu người chơi riêng biệt của máy)
-    int handedness;              // +1 (thuận ngón cái phải, ~70%) hoặc -1 (thuận tay trái, ~30%)
-    float panCenterU;            // Vùng đặt ngón cái vuốt camera ưa thích (tránh HUD/Joystick/Skill)
+    int gripStyle;               // 0..5 (phong cách cầm máy & thao tác cảm ứng riêng từng thiết bị)
+    int handedness;              // +1 (thuận phải) hoặc -1 (thuận trái)
+    float panCenterU;            // Vùng đặt ngón vuốt camera ưa thích
     float panCenterV;
+    float joyCenterU;            // Tọa độ đặt ngón lên joystick riêng từng máy
+    float joyCenterV;
+    float atkZoneU;              // Tọa độ chạm ngón đánh/skill riêng từng máy
+    float atkZoneV;
+    float potZoneU;              // Tọa độ chạm vùng bình máu/mana riêng từng máy
+    float potZoneV;
+    float camSwipeSlope;         // -0.55 .. +0.55 độ nghiêng đường vuốt cam ưa thích của từng máy
+    uint8_t weightPan;           // Tỷ trọng loại thao tác màn hình riêng từng máy (pan/peek/tap/joy)
+    uint8_t weightPeek;
+    uint8_t weightTap;
+    uint8_t weightJoy;
+    uint8_t doubleTapPct;        // Xác suất gõ đúp (8..62%)
+    uint8_t postSettleMin;       // Số thao tác kiểm tra khi vừa ổn định bãi (0..3)
+    uint8_t postSettleMax;       // (1..6)
     float tempoScale;            // 0.80 .. 1.28 (nhanh tay vs thư thả)
     float arcCurvature;          // -0.16 .. +0.16 (độ cong vòng cung Bezier của ngón cái)
     float tremorAmpPt;           // 0.70 .. 2.45 pt (rung vi mô tự nhiên khi rê ngón)
@@ -5513,13 +5528,38 @@ static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
         uint32_t h6 = rolHashMix32(h5 ^ 0x85EBCA77u ^ (hDay >> 3));
 
         s_humanPersona.seed = h1;
-        s_humanPersona.archetype = (int)((hDay + (s_personaSessionSeq % 3u)) % 5u);
-        bool defaultRightHand = ((baseIdHash % 100u) < 72u);
-        bool switchedGripThisSession = ((sess % 100u) < 18u);
+        // Phân bổ đều 5 archetype & cố định phong cách cầm máy riêng cho từng thiết bị (baseIdHash đã khuếch tán qua rolHashMix32)
+        uint32_t devMix = rolHashMix32(baseIdHash ^ rolFnv1a32([devId UTF8String]));
+        s_humanPersona.archetype = (int)(rolHashMix32(hDay ^ (s_personaSessionSeq * 0x9E3779B1u)) % 5u);
+        s_humanPersona.gripStyle = (int)(devMix % 6u);
+
+        bool switchedGripThisSession = ((sess % 100u) < 12u);
+        bool defaultRightHand = (s_humanPersona.gripStyle == ROLGripLeftThumb)
+            ? false
+            : ((s_humanPersona.gripStyle == ROLGripRightThumb) ? true : ((devMix % 100u) < 76u));
         s_humanPersona.handedness = (defaultRightHand ^ switchedGripThisSession) ? 1 : -1;
 
         float uRand = rolHashUnit01(h2);
         float vRand = rolHashUnit01(h2 >> 16);
+        float jU = rolHashUnit01(devMix ^ 0x1357u);
+        float jV = rolHashUnit01(devMix >> 8);
+        float aU = rolHashUnit01(devMix >> 12);
+        float aV = rolHashUnit01(devMix >> 4);
+        s_humanPersona.joyCenterU = 0.132f + jU * 0.056f;
+        s_humanPersona.joyCenterV = 0.704f + jV * 0.072f;
+        s_humanPersona.atkZoneU   = 0.595f + aU * 0.195f;
+        s_humanPersona.atkZoneV   = 0.425f + aV * 0.185f;
+        s_humanPersona.potZoneU   = 0.365f + rolHashUnit01(devMix ^ 0x9B3Du) * 0.270f;
+        s_humanPersona.potZoneV   = 0.475f + rolHashUnit01(devMix ^ 0x4F1Au) * 0.120f;
+        s_humanPersona.camSwipeSlope = -0.48f + rolHashUnit01(devMix ^ 0x77C1u) * 0.96f;
+        s_humanPersona.doubleTapPct = (uint8_t)(10u + (rolHashMix32(devMix ^ h1) % 34u));
+        s_humanPersona.postSettleMin = 1u;
+        s_humanPersona.postSettleMax = 4u;
+        s_humanPersona.weightPan = 36u;
+        s_humanPersona.weightPeek = 24u;
+        s_humanPersona.weightTap = 24u;
+        s_humanPersona.weightJoy = 16u;
+
         if (s_humanPersona.handedness > 0) {
             s_humanPersona.panCenterU = 0.52f + uRand * 0.23f;
         } else {
@@ -5561,7 +5601,74 @@ static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
         s_humanPersona.microBreakMinSec = 155.0f + rolHashUnit01(h5 >> 8) * 115.0f;
         s_humanPersona.microBreakMaxSec = s_humanPersona.microBreakMinSec + 130.0f + rolHashUnit01(h6 >> 8) * 135.0f;
 
-        // Tinh chỉnh đặc trưng theo Archetype để mỗi nhóm máy có chữ ký hành vi hoàn toàn khác nhau
+        // Tinh chỉnh đặc trưng theo Phong Cách Cầm Máy (gripStyle) trước -> mỗi thiết bị 1 tay cầm & thói quen riêng biệt
+        switch (s_humanPersona.gripStyle) {
+            case ROLGripRightThumb:
+                s_humanPersona.panCenterU = fminf(0.76f, fmaxf(0.56f, s_humanPersona.panCenterU + 0.05f));
+                s_humanPersona.panCenterV = fminf(0.58f, fmaxf(0.40f, s_humanPersona.panCenterV + 0.06f));
+                s_humanPersona.joyCenterU = fminf(0.195f, s_humanPersona.joyCenterU + 0.015f);
+                s_humanPersona.joyCenterV = fmaxf(0.695f, s_humanPersona.joyCenterV - 0.018f);
+                s_humanPersona.arcCurvature = fabsf(s_humanPersona.arcCurvature) * 1.30f;
+                s_humanPersona.weightPan = 48u; s_humanPersona.weightPeek = 20u; s_humanPersona.weightTap = 20u; s_humanPersona.weightJoy = 12u;
+                s_humanPersona.doubleTapPct = 14u + (h2 % 16u);
+                s_humanPersona.postSettleMin = 1u; s_humanPersona.postSettleMax = 3u;
+                break;
+            case ROLGripLeftThumb:
+                s_humanPersona.panCenterU = fminf(0.45f, fmaxf(0.24f, s_humanPersona.panCenterU));
+                s_humanPersona.joyCenterU = fmaxf(0.125f, s_humanPersona.joyCenterU - 0.016f);
+                s_humanPersona.joyCenterV = fminf(0.785f, s_humanPersona.joyCenterV + 0.018f);
+                s_humanPersona.atkZoneU = fminf(0.80f, fmaxf(0.66f, s_humanPersona.atkZoneU + 0.04f));
+                s_humanPersona.arcCurvature = -fabsf(s_humanPersona.arcCurvature) * 1.25f;
+                s_humanPersona.weightPan = 36u; s_humanPersona.weightPeek = 22u; s_humanPersona.weightTap = 20u; s_humanPersona.weightJoy = 22u;
+                s_humanPersona.doubleTapPct = 18u + (h3 % 18u);
+                s_humanPersona.postSettleMin = 2u; s_humanPersona.postSettleMax = 4u;
+                break;
+            case ROLGripTwoThumb:
+                s_humanPersona.swipeSpeedPtPerSec = fminf(890.0f, s_humanPersona.swipeSpeedPtPerSec * 1.16f);
+                s_humanPersona.atkZoneV = fminf(0.62f, fmaxf(0.49f, s_humanPersona.atkZoneV + 0.04f));
+                s_humanPersona.weightPan = 30u; s_humanPersona.weightPeek = 38u; s_humanPersona.weightTap = 18u; s_humanPersona.weightJoy = 14u;
+                s_humanPersona.doubleTapPct = 22u + (h4 % 22u);
+                s_humanPersona.postSettleMin = 2u; s_humanPersona.postSettleMax = 5u;
+                break;
+            case ROLGripIndexTable:
+                // Đặt bàn gõ ngón trỏ: vuốt gần thẳng, đặt ngón trỏ khắp vùng giữa, giữ chạm ngắn, hay gõ đúp kiểm tra
+                s_humanPersona.panCenterU = 0.34f + rolHashUnit01(h2 >> 4) * 0.34f;
+                s_humanPersona.panCenterV = 0.29f + rolHashUnit01(h2 >> 12) * 0.25f;
+                s_humanPersona.arcCurvature *= 0.32f;
+                s_humanPersona.tremorAmpPt = fmaxf(0.55f, s_humanPersona.tremorAmpPt * 0.72f);
+                s_humanPersona.tapHoldBaseSec = fmaxf(0.041f, s_humanPersona.tapHoldBaseSec * 0.76f);
+                s_humanPersona.weightPan = 20u; s_humanPersona.weightPeek = 18u; s_humanPersona.weightTap = 50u; s_humanPersona.weightJoy = 12u;
+                s_humanPersona.doubleTapPct = 42u + (h5 % 24u);
+                s_humanPersona.postSettleMin = 2u; s_humanPersona.postSettleMax = 4u;
+                break;
+            case ROLGripRelaxedAFK:
+                // Thói quen lười chạm: khoảng nghỉ dài, giữ tay lâu, thưa cử chỉ, nhanh vào chế độ treo
+                baseTempo *= 1.12f;
+                s_humanPersona.tapHoldBaseSec = fminf(0.155f, s_humanPersona.tapHoldBaseSec * 1.28f);
+                s_humanPersona.touchDensityScale *= 0.64f;
+                s_humanPersona.ambientGapMinSec = fminf(46.0f, s_humanPersona.ambientGapMinSec * 1.45f);
+                s_humanPersona.ambientGapMaxSec = fminf(120.0f, s_humanPersona.ambientGapMaxSec * 1.48f);
+                s_humanPersona.microBreakMinSec *= 0.80f;
+                s_humanPersona.weightPan = 42u; s_humanPersona.weightPeek = 14u; s_humanPersona.weightTap = 34u; s_humanPersona.weightJoy = 10u;
+                s_humanPersona.doubleTapPct = 8u + (h6 % 12u);
+                s_humanPersona.postSettleMin = 0u; s_humanPersona.postSettleMax = 2u;
+                break;
+            case ROLGripEdgeFidget:
+            default:
+                // Bồn chồn hay xoay góc nhìn & nhích bước ngắn, thao tác tần suất cao
+                baseTempo *= 0.91f;
+                s_humanPersona.touchDensityScale *= 1.32f;
+                s_humanPersona.preferredMinStride = MAX(4, s_humanPersona.preferredMinStride - 1);
+                s_humanPersona.preferredMaxStride = MAX(s_humanPersona.preferredMinStride + 3, s_humanPersona.preferredMaxStride - 2);
+                s_humanPersona.ambientGapMinSec = fmaxf(12.0f, s_humanPersona.ambientGapMinSec * 0.72f);
+                s_humanPersona.ambientGapMaxSec = fmaxf(28.0f, s_humanPersona.ambientGapMaxSec * 0.74f);
+                s_humanPersona.weightPan = 32u; s_humanPersona.weightPeek = 34u; s_humanPersona.weightTap = 16u; s_humanPersona.weightJoy = 18u;
+                s_humanPersona.doubleTapPct = 28u + (h1 % 22u);
+                s_humanPersona.postSettleMin = 3u; s_humanPersona.postSettleMax = 6u;
+                break;
+        }
+
+        // Tinh chỉnh thêm theo Archetype ngày
         switch (s_humanPersona.archetype) {
             case ROLArchetypeAgileTapper:
                 baseTempo *= 0.90f;
@@ -5596,14 +5703,16 @@ static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
         static double s_lastPersonaDriftSec = 720.0;
         s_humanPersonaNextDriftAt = now + rolNextUniqueShortRange(310.0, 1280.0, &s_lastPersonaDriftSec, 75.0);
 
-        ROL_Log(@"[ROLHuman] 🧬 Cá tính ngày %@ (phiên #%u) seed=0x%08x arch=%s hand=%s pan=(%.2f,%.2f) tempo=%.2fx moveGap=%.2fs react=%.0fms hpPot=%.0f%% mpPot=%.0f%% stride=%d..%d",
+        ROL_Log(@"[ROLHuman] 🧬 Cá tính ngày %@ (phiên #%u) seed=0x%08x grip=%s arch=%s hand=%s pan=(%.2f,%.2f) joy=(%.2f,%.2f) atk=(%.2f,%.2f) tempo=%.2fx moveGap=%.2fs react=%.0fms stride=%d..%d",
                 dailyKey, s_personaSessionSeq, s_humanPersona.seed,
+                rolGripStyleName(s_humanPersona.gripStyle),
                 rolArchetypeName(s_humanPersona.archetype),
                 s_humanPersona.handedness > 0 ? "R" : "L",
                 s_humanPersona.panCenterU, s_humanPersona.panCenterV,
+                s_humanPersona.joyCenterU, s_humanPersona.joyCenterV,
+                s_humanPersona.atkZoneU, s_humanPersona.atkZoneV,
                 s_humanPersona.tempoScale, s_humanPersona.moveGapBaseSec,
                 s_humanPersona.targetReactBaseSec * 1000.0f,
-                s_humanPersona.hpPotionBasePct, s_humanPersona.mpPotionBasePct,
                 s_humanPersona.preferredMinStride, s_humanPersona.preferredMaxStride);
     } else if (s_humanPersonaNextDriftAt > 0 && now >= s_humanPersonaNextDriftAt) {
         // Trôi đa chiều tự nhiên theo từng giờ & chu kỳ ngẫu nhiên 5..21 phút (mỏi tay, đổi nhịp phản xạ, đổi ngưỡng uống bình, mật độ chạm)
@@ -5612,16 +5721,21 @@ static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
         s_humanPersonaEpoch++;
         uint32_t hourSalt = (uint32_t)((long long)[[NSDate date] timeIntervalSince1970] / 3600LL);
         s_humanPersona.seed = rolHashMix32(s_humanPersona.seed ^ arc4random() ^ (hourSalt * 0x9E3779B1u));
-        float minU = (s_humanPersona.handedness > 0) ? 0.50f : 0.22f;
-        float maxU = (s_humanPersona.handedness > 0) ? 0.77f : 0.48f;
+        float minU = (s_humanPersona.gripStyle == ROLGripIndexTable) ? 0.28f : ((s_humanPersona.handedness > 0) ? 0.50f : 0.22f);
+        float maxU = (s_humanPersona.gripStyle == ROLGripIndexTable) ? 0.72f : ((s_humanPersona.handedness > 0) ? 0.77f : 0.48f);
         s_humanPersona.panCenterU = fminf(maxU, fmaxf(minU, s_humanPersona.panCenterU + (float)rolHumanRand(-0.062, 0.062)));
         s_humanPersona.panCenterV = fminf(0.59f, fmaxf(0.29f, s_humanPersona.panCenterV + (float)rolHumanRand(-0.058, 0.058)));
+        s_humanPersona.joyCenterU = fminf(0.195f, fmaxf(0.125f, s_humanPersona.joyCenterU + (float)rolHumanRand(-0.012, 0.012)));
+        s_humanPersona.joyCenterV = fminf(0.785f, fmaxf(0.695f, s_humanPersona.joyCenterV + (float)rolHumanRand(-0.014, 0.014)));
+        s_humanPersona.atkZoneU = fminf(0.81f, fmaxf(0.57f, s_humanPersona.atkZoneU + (float)rolHumanRand(-0.028, 0.028)));
+        s_humanPersona.atkZoneV = fminf(0.64f, fmaxf(0.40f, s_humanPersona.atkZoneV + (float)rolHumanRand(-0.025, 0.025)));
+        s_humanPersona.camSwipeSlope = fminf(0.58f, fmaxf(-0.58f, s_humanPersona.camSwipeSlope + (float)rolHumanRand(-0.14, 0.14)));
         s_humanPersona.tempoScale = fminf(1.32f, fmaxf(0.77f, s_humanPersona.tempoScale + (float)rolHumanRand(-0.075, 0.075)));
-        s_humanPersona.touchDensityScale = fminf(1.45f, fmaxf(0.65f, s_humanPersona.touchDensityScale + (float)rolHumanRand(-0.14, 0.14)));
-        s_humanPersona.swipeSpeedPtPerSec = fminf(890.0f, fmaxf(335.0f, s_humanPersona.swipeSpeedPtPerSec + (float)rolHumanRand(-75.0, 75.0)));
-        s_humanPersona.tapHoldBaseSec = fminf(0.142f, fmaxf(0.044f, s_humanPersona.tapHoldBaseSec + (float)rolHumanRand(-0.015, 0.015)));
-        s_humanPersona.ambientGapMinSec = fminf(40.0f, fmaxf(14.0f, s_humanPersona.ambientGapMinSec + (float)rolHumanRand(-4.5, 4.5)));
-        s_humanPersona.ambientGapMaxSec = fmaxf(s_humanPersona.ambientGapMinSec + 18.0f, fminf(98.0f, s_humanPersona.ambientGapMaxSec + (float)rolHumanRand(-9.0, 9.0)));
+        s_humanPersona.touchDensityScale = fminf(1.45f, fmaxf(0.52f, s_humanPersona.touchDensityScale + (float)rolHumanRand(-0.14, 0.14)));
+        s_humanPersona.swipeSpeedPtPerSec = fminf(910.0f, fmaxf(330.0f, s_humanPersona.swipeSpeedPtPerSec + (float)rolHumanRand(-75.0, 75.0)));
+        s_humanPersona.tapHoldBaseSec = fminf(0.155f, fmaxf(0.041f, s_humanPersona.tapHoldBaseSec + (float)rolHumanRand(-0.015, 0.015)));
+        s_humanPersona.ambientGapMinSec = fminf(48.0f, fmaxf(12.0f, s_humanPersona.ambientGapMinSec + (float)rolHumanRand(-4.5, 4.5)));
+        s_humanPersona.ambientGapMaxSec = fmaxf(s_humanPersona.ambientGapMinSec + 18.0f, fminf(120.0f, s_humanPersona.ambientGapMaxSec + (float)rolHumanRand(-9.0, 9.0)));
         s_humanPersona.moveGapBaseSec = fminf(0.78f, fmaxf(0.40f, s_humanPersona.moveGapBaseSec + (float)rolHumanRand(-0.048, 0.048)));
         s_humanPersona.targetReactBaseSec = fminf(0.38f, fmaxf(0.14f, s_humanPersona.targetReactBaseSec + (float)rolHumanRand(-0.032, 0.032)));
         s_humanPersona.lootReactBaseSec = fminf(0.46f, fmaxf(0.19f, s_humanPersona.lootReactBaseSec + (float)rolHumanRand(-0.035, 0.035)));
@@ -5630,6 +5744,32 @@ static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
         s_humanPersona.approachAngleBiasDeg = fminf(26.0f, fmaxf(-26.0f, s_humanPersona.approachAngleBiasDeg + (float)rolHumanRand(-6.5, 6.5)));
     }
     return s_humanPersona;
+}
+
+static void resetPostSettleHumanSequence(NSTimeInterval now) {
+    ROLCircadianBioProfile bio = getCircadianBioProfile(nil);
+    ROLHumanPersona hpSettle = getHumanPersona(nil);
+    double minS = (bio.settleMinSec > 10.0) ? bio.settleMinSec : 24.0;
+    double maxS = (bio.settleMaxSec > minS + 8.0) ? bio.settleMaxSec : (minS + 38.0);
+    double cand = (minS + maxS) * 0.5;
+    for (int k = 0; k < 14; k++) {
+        uint64_t mix = ((uint64_t)arc4random() << 32) ^ (uint64_t)arc4random() ^ mach_absolute_time();
+        double u1 = (double)(mix & 0xFFFFu) / 65535.0;
+        double u2 = (double)((mix >> 16) & 0xFFFFu) / 65535.0;
+        cand = minS + (0.56 * u1 + 0.44 * u2) * (maxS - minS);
+        if (fabs(cand - s_lastPostSettleBatteryDelaySec) >= 8.5) break;
+    }
+    s_lastPostSettleBatteryDelaySec = cand;
+    s_postSettleBatteryDelaySec = cand;
+    if (bio.phase == ROLCircDeepSleep || bio.phase == ROLCircPreSleepWindDown || bio.phase == ROLCircMealOrFocus) {
+        s_postSettleActionsTarget = (hpSettle.postSettleMin == 0) ? (int)arc4random_uniform(2) : (1 + (int)arc4random_uniform(2));
+    } else {
+        int lo = (int)hpSettle.postSettleMin;
+        int hi = MAX(lo, (int)hpSettle.postSettleMax);
+        s_postSettleActionsTarget = lo + (int)arc4random_uniform((uint32_t)(hi - lo + 1));
+    }
+    s_postSettleActionsDone = 0;
+    s_postSettleNextActionAt = now + 2.1 + ((double)arc4random_uniform(640) / 100.0) * (double)hpSettle.tempoScale;
 }
 
 // ==============================================================================
@@ -17083,43 +17223,40 @@ static void emitCorrelatedHumanInput(int actionKind, float dirX, float dirY) {
         s_corrQuietUntil = now + rolHumanRand(3.8, 10.5) * bioTempo;
     }
     if (actionKind == 0) {
-        // Chạm nhẹ gần vùng ngón cái tay đánh/skill (vùng an toàn không bấm nhầm nút hệ thống)
-        float anchorU = (p.handedness > 0 ? 0.71f : 0.63f) + ((float)((p.seed >> 3) & 0x1Fu) - 16.0f) * 0.002f;
-        float anchorV = 0.54f + ((float)((p.seed >> 8) & 0x1Fu) - 16.0f) * 0.002f;
-        float u = fminf(0.82f, fmaxf(0.54f, anchorU + (float)rolHumanRand(-0.068, 0.068)));
-        float v = fminf(0.66f, fmaxf(0.38f, anchorV + (float)rolHumanRand(-0.075, 0.075)));
+        // Chạm nhẹ gần vùng ngón cái tay đánh/skill riêng của thiết bị
+        float u = fminf(0.83f, fmaxf(0.54f, p.atkZoneU + (float)rolHumanRand(-0.062, 0.062)));
+        float v = fminf(0.67f, fmaxf(0.38f, p.atkZoneV + (float)rolHumanRand(-0.068, 0.068)));
         injectHumanTouch(u, v, @"corr_combat_tap", false);
         s_humanSimActionCount++;
         s_humanCorrTouchCount++;
         s_humanSimLastAction = [NSString stringWithFormat:@"corr_atk(%.2f,%.2f)", u, v];
     } else if (actionKind == 1) {
-        // Kéo nhẹ joystick ảo theo đúng hướng di chuyển (dirX, dirY) với đường cong Bezier riêng từng máy
+        // Kéo nhẹ joystick ảo tại tọa độ cầm máy riêng theo đúng hướng di chuyển (dirX, dirY)
         float len = hypotf(dirX, dirY);
         float nx = (len > 0.01f) ? (dirX / len) : ((arc4random_uniform(2) == 0) ? 1.0f : -1.0f);
         float ny = (len > 0.01f) ? (-dirY / len) : ((arc4random_uniform(2) == 0) ? 0.6f : -0.6f);
-        float joyBaseU = (p.handedness > 0) ? 0.155f : 0.168f;
-        float joyBaseV = (p.handedness > 0) ? 0.742f : 0.730f;
-        float u1 = (float)rolHumanRand(joyBaseU - 0.020, joyBaseU + 0.022);
-        float v1 = (float)rolHumanRand(joyBaseV - 0.024, joyBaseV + 0.024);
-        float span = (float)rolHumanRand(0.028, 0.058);
-        float u2 = fminf(0.24f, fmaxf(0.08f, u1 + nx * span + (float)rolHumanRand(-0.009, 0.009)));
-        float v2 = fminf(0.84f, fmaxf(0.66f, v1 + ny * span + (float)rolHumanRand(-0.009, 0.009)));
+        float u1 = (float)rolHumanRand(p.joyCenterU - 0.018, p.joyCenterU + 0.020);
+        float v1 = (float)rolHumanRand(p.joyCenterV - 0.020, p.joyCenterV + 0.020);
+        float span = (p.gripStyle == ROLGripIndexTable) ? (float)rolHumanRand(0.024, 0.048) : (float)rolHumanRand(0.028, 0.062);
+        float u2 = fminf(0.245f, fmaxf(0.080f, u1 + nx * span + (float)rolHumanRand(-0.009, 0.009)));
+        float v2 = fminf(0.845f, fmaxf(0.655f, v1 + ny * span + (float)rolHumanRand(-0.009, 0.009)));
         injectHumanSwipe(u1, v1, u2, v2, @"corr_move_joy", false);
         s_humanSimActionCount++;
         s_humanCorrTouchCount++;
         s_humanSimLastAction = [NSString stringWithFormat:@"corr_move(%.2f,%.2f->%.2f,%.2f)", u1, v1, u2, v2];
     } else if (actionKind == 2) {
-        // Chạm nhặt đồ vùng trung tâm màn hình
-        float u = fminf(0.68f, fmaxf(0.32f, 0.50f + (float)rolHumanRand(-0.115, 0.115)));
-        float v = fminf(0.60f, fmaxf(0.36f, 0.48f + (float)rolHumanRand(-0.085, 0.085)));
+        // Chạm nhặt đồ (lệch theo vùng đặt tay của từng máy)
+        float biasCenter = (p.gripStyle == ROLGripRightThumb) ? 0.56f : ((p.gripStyle == ROLGripLeftThumb) ? 0.44f : 0.50f);
+        float u = fminf(0.70f, fmaxf(0.30f, biasCenter + (float)rolHumanRand(-0.115, 0.115)));
+        float v = fminf(0.60f, fmaxf(0.35f, 0.47f + (float)rolHumanRand(-0.085, 0.085)));
         injectHumanTouch(u, v, @"corr_loot_tap", false);
         s_humanSimActionCount++;
         s_humanCorrTouchCount++;
         s_humanSimLastAction = [NSString stringWithFormat:@"corr_loot(%.2f,%.2f)", u, v];
     } else if (actionKind == 3) {
-        // Chạm nhẹ gần khu vực bình máu/mana (vùng an toàn phía dưới-giữa, lệch theo thuận tay)
-        float u = fminf(0.66f, fmaxf(0.34f, (p.handedness > 0 ? 0.56f : 0.44f) + (float)rolHumanRand(-0.06, 0.06)));
-        float v = fminf(0.62f, fmaxf(0.46f, 0.55f + (float)rolHumanRand(-0.045, 0.045)));
+        // Chạm nhẹ gần khu vực bình máu/mana theo vùng đặt ngón riêng từng thiết bị
+        float u = fminf(0.66f, fmaxf(0.34f, p.potZoneU + (float)rolHumanRand(-0.055, 0.055)));
+        float v = fminf(0.63f, fmaxf(0.45f, p.potZoneV + (float)rolHumanRand(-0.042, 0.042)));
         injectHumanTouch(u, v, @"corr_potion_tap", false);
         s_humanSimActionCount++;
         s_humanCorrTouchCount++;
@@ -19757,9 +19894,15 @@ static void *telemetry_server_worker(void *arg) {
                     @"daily_key": s_cachedPersonaDailyKey ?: @"",
                     @"session_seq": @(s_personaSessionSeq),
                     @"drift_epoch": @(s_humanPersonaEpoch),
+                    @"grip_style": [NSString stringWithUTF8String:rolGripStyleName(hp.gripStyle)],
                     @"archetype": [NSString stringWithUTF8String:rolArchetypeName(hp.archetype)],
                     @"handedness": hp.handedness > 0 ? @"right" : @"left",
                     @"pan_zone": @{ @"u": @(roundf(hp.panCenterU * 1000.0f) / 1000.0f), @"v": @(roundf(hp.panCenterV * 1000.0f) / 1000.0f) },
+                    @"joy_zone": @{ @"u": @(roundf(hp.joyCenterU * 1000.0f) / 1000.0f), @"v": @(roundf(hp.joyCenterV * 1000.0f) / 1000.0f) },
+                    @"atk_zone": @{ @"u": @(roundf(hp.atkZoneU * 1000.0f) / 1000.0f), @"v": @(roundf(hp.atkZoneV * 1000.0f) / 1000.0f) },
+                    @"cam_slope": @(roundf(hp.camSwipeSlope * 100.0f) / 100.0f),
+                    @"double_tap_pct": @(hp.doubleTapPct),
+                    @"gesture_weights": [NSString stringWithFormat:@"pan=%u/peek=%u/tap=%u/joy=%u", hp.weightPan, hp.weightPeek, hp.weightTap, hp.weightJoy],
                     @"tempo_scale": @(roundf(hp.tempoScale * 1000.0f) / 1000.0f),
                     @"move_gap_s": @(roundf(hp.moveGapBaseSec * 1000.0f) / 1000.0f),
                     @"target_react_ms": @(roundf(hp.targetReactBaseSec * 1000.0f)),
@@ -34704,13 +34847,14 @@ static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
             else if (roll < 74) cand = 1;
             else cand = 2;
         } else {
-            uint32_t panCutoff = (persona.archetype == ROLArchetypeExplorerCam) ? 44u :
-                                 ((persona.archetype == ROLArchetypeAgileTapper) ? 28u : 36u);
-            uint32_t peekCutoff = panCutoff + ((persona.archetype == ROLArchetypeExplorerCam) ? 28u : 22u);
-            uint32_t tapCutoff = peekCutoff + ((persona.archetype == ROLArchetypeAgileTapper) ? 26u : 22u);
-            if (roll < panCutoff) cand = 0;
-            else if (roll < peekCutoff) cand = 1;
-            else if (roll < tapCutoff) cand = 2;
+            uint32_t totW = MAX(1u, (uint32_t)persona.weightPan + (uint32_t)persona.weightPeek + (uint32_t)persona.weightTap + (uint32_t)persona.weightJoy);
+            uint32_t wRoll = arc4random_uniform(totW);
+            uint32_t c1 = persona.weightPan;
+            uint32_t c2 = c1 + persona.weightPeek;
+            uint32_t c3 = c2 + persona.weightTap;
+            if (wRoll < c1) cand = 0;
+            else if (wRoll < c2) cand = 1;
+            else if (wRoll < c3) cand = 2;
             else cand = 3;
         }
         if (!(cand == lastG1 && cand == lastG2) && (tries >= 5 || cand != lastG1)) {
@@ -34725,9 +34869,9 @@ static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
     if (gKind == 0 || (helperDriving && gKind == 2)) {
         float u1 = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.075, 0.075));
         float v1 = clampSafeGroundV(persona.panCenterV + (float)rolHumanRand(-0.068, 0.068));
-        float dirX = (arc4random_uniform(100) < 60) ? (float)(-persona.handedness) : (float)persona.handedness;
+        float dirX = (arc4random_uniform(100) < 62) ? (float)(-persona.handedness) : (float)persona.handedness;
         float spanU = (float)rolHumanRand(0.055, 0.175);
-        float spanV = (float)rolHumanRand(-0.052, 0.052);
+        float spanV = dirX * spanU * persona.camSwipeSlope + (float)rolHumanRand(-0.036, 0.036);
         float u2 = clampSafeGroundU(u1 + dirX * spanU);
         float v2 = clampSafeGroundV(v1 + spanV);
         if (fabsf(u2 - u1) < 0.040f) u2 = clampSafeGroundU(u1 + ((u1 > 0.50f) ? -0.085f : 0.085f));
@@ -34737,7 +34881,7 @@ static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
         s_humanAmbientActionCount++;
         s_humanSimLastAction = [NSString stringWithFormat:@"bezier_pan(%.2f,%.2f->%.2f,%.2f)", u1, v1, u2, v2];
         ROL_Log(@"[ROLAuto HumanSim] 🖐️ [%s/%s] Bezier pan (%.2f,%.2f)->(%.2f,%.2f)",
-                rolArchetypeName(persona.archetype), persona.handedness > 0 ? "R" : "L", u1, v1, u2, v2);
+                rolGripStyleName(persona.gripStyle), persona.handedness > 0 ? "R" : "L", u1, v1, u2, v2);
     } else if (gKind == 1) {
         // Liếc nhanh xung quanh kiểm tra bãi/người rồi trượt nhẹ một phần trở lại không đối xứng
         float u1 = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.06, 0.06));
@@ -34745,7 +34889,7 @@ static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
         float dirX = (arc4random_uniform(2) == 0) ? 1.0f : -1.0f;
         float spanU = (float)rolHumanRand(0.095, 0.190);
         float u2 = clampSafeGroundU(u1 + dirX * spanU);
-        float v2 = clampSafeGroundV(v1 + (float)rolHumanRand(-0.042, 0.042));
+        float v2 = clampSafeGroundV(v1 + dirX * spanU * persona.camSwipeSlope * 0.7f + (float)rolHumanRand(-0.035, 0.035));
         injectHumanSwipe(u1, v1, u2, v2, @"human_peek_out", false);
         s_humanSimActionCount++;
         s_humanAmbientActionCount++;
@@ -34756,7 +34900,7 @@ static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
         float bu1 = clampSafeGroundU(u2 + (float)rolHumanRand(-0.032, 0.032));
         float bv1 = clampSafeGroundV(v2 + (float)rolHumanRand(-0.028, 0.028));
         float bu2 = clampSafeGroundU(bu1 - dirX * spanU * retRatio);
-        float bv2 = clampSafeGroundV(bv1 + (float)rolHumanRand(-0.028, 0.028));
+        float bv2 = clampSafeGroundV(bv1 - dirX * spanU * retRatio * persona.camSwipeSlope * 0.5f + (float)rolHumanRand(-0.026, 0.026));
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(glancePause * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (!isUserManuallyInteracting()) {
                 injectHumanSwipe(bu1, bv1, bu2, bv2, @"human_peek_back", false);
@@ -34769,10 +34913,10 @@ static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
         s_humanSimActionCount++;
         s_humanAmbientActionCount++;
         s_humanSimLastAction = [NSString stringWithFormat:@"tap(%.2f,%.2f)", u, v];
-        if (arc4random_uniform(100) < 28) {
-            double gap2 = rolHumanRand(0.16, 0.34) * (double)persona.tempoScale;
-            float uB = clampSafeGroundU(u + (float)rolHumanRand(-0.022, 0.022));
-            float vB = clampSafeGroundV(v + (float)rolHumanRand(-0.018, 0.018));
+        if (arc4random_uniform(100) < persona.doubleTapPct) {
+            double gap2 = rolHumanRand(0.15, 0.34) * (double)persona.tempoScale;
+            float uB = clampSafeGroundU(u + (float)rolHumanRand(-0.024, 0.024));
+            float vB = clampSafeGroundV(v + (float)rolHumanRand(-0.020, 0.020));
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gap2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (!isUserManuallyInteracting()) {
                     injectHumanTouch(uB, vB, @"human_sim_tap2", false);
@@ -34780,16 +34924,16 @@ static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
             });
         }
     } else {
-        float u1 = (float)rolHumanRand(0.130, 0.190);
-        float v1 = (float)rolHumanRand(0.710, 0.790);
-        float u2 = fminf(0.225f, fmaxf(0.095f, u1 + ((arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(0.024, 0.056))));
-        float v2 = fminf(0.835f, fmaxf(0.675f, v1 + ((arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(0.020, 0.048))));
+        float u1 = (float)rolHumanRand(persona.joyCenterU - 0.022, persona.joyCenterU + 0.022);
+        float v1 = (float)rolHumanRand(persona.joyCenterV - 0.026, persona.joyCenterV + 0.026);
+        float u2 = fminf(0.228f, fmaxf(0.092f, u1 + ((arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(0.024, 0.056))));
+        float v2 = fminf(0.838f, fmaxf(0.672f, v1 + ((arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(0.020, 0.048))));
         injectHumanSwipe(u1, v1, u2, v2, @"human_joy_nudge", false);
         s_humanSimActionCount++;
         s_humanAmbientActionCount++;
         s_humanSimLastAction = [NSString stringWithFormat:@"joy_bezier(%.2f,%.2f->%.2f,%.2f)", u1, v1, u2, v2];
         ROL_Log(@"[ROLAuto HumanSim] 🕹️ [%s] Kéo nhẹ joystick Bezier (%.2f,%.2f)->(%.2f,%.2f)",
-                rolArchetypeName(persona.archetype), u1, v1, u2, v2);
+                rolGripStyleName(persona.gripStyle), u1, v1, u2, v2);
     }
 }
 
