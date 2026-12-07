@@ -32473,6 +32473,51 @@ static inline float getNaturalAttackInterval(void *bootstrap) {
     return (total < 0.19f) ? 0.19f : total;
 }
 
+// ==============================================================================
+// ĐỒNG BỘ GÓC XOAY 3D CHUẨN ENGINE (PlayerController.Attack @ 0x147c820..0x147c884):
+// - Mesh 3D nhân vật MU trong PlayerController có _modelYawOffset tại +0xa0 = 180.0f (0x43340000)!
+// - Góc xoay hiển thị thật = *(float *)(player + 0xa0) + atan2f(dx, dz) * 57.29578f,
+//   ghi vào _targetYaw (+0x1bc), _currentYaw (+0x1b0), _renderYaw (+0x1b4) và cờ +0x1b8 = 1.
+// - Tuyệt đối KHÔNG ghi góc độ vào +0x64 (timer blend 0..1) và KHÔNG bỏ sót +0xa0 (gây quay lưng 180 độ về phía quái)!
+// ==============================================================================
+static inline float rolGetPlayerModelYawOffset(void *player) {
+    if (!player || (uintptr_t)player <= 0x100000000) return 180.0f;
+    float off = *(float *)((uintptr_t)player + 0xa0);
+    if (!isfinite(off) || fabsf(off) > 360.0f) off = 180.0f;
+    return off;
+}
+
+static inline float rolGetPlayerCurrentModelYaw(void *player) {
+    if (!player || (uintptr_t)player <= 0x100000000) return 0.0f;
+    float y = *(float *)((uintptr_t)player + 0x1b0);
+    if (!isfinite(y)) return 0.0f;
+    y = fmodf(y, 360.0f);
+    if (y < 0.0f) y += 360.0f;
+    return y;
+}
+
+static inline void rolApplyPlayerModelYaw(void *player, float modelYaw) {
+    if (!player || (uintptr_t)player <= 0x100000000 || !isfinite(modelYaw)) return;
+    float y = fmodf(modelYaw, 360.0f);
+    if (y < 0.0f) y += 360.0f;
+    *(float *)((uintptr_t)player + 0x1bc) = y;
+    *(float *)((uintptr_t)player + 0x1b0) = y;
+    *(float *)((uintptr_t)player + 0x1b4) = y;
+    *(uint8_t *)((uintptr_t)player + 0x1b8) = 1;
+}
+
+static inline float rolComputeModelYawTowards(void *player, UnityVector3 fromPos, UnityVector3 toPos, int *outAtkDir) {
+    float dx = toPos.x - fromPos.x;
+    float dz = toPos.z - fromPos.z;
+    float worldDeg = atan2f(dx, dz) * (180.0f / (float)M_PI);
+    if (worldDeg < 0.0f) worldDeg += 360.0f;
+    if (outAtkDir) *outAtkDir = ((int)lroundf(worldDeg / 45.0f)) & 7;
+    float modelYaw = rolGetPlayerModelYawOffset(player) + atan2f(dx, dz) * 57.29578f;
+    modelYaw = fmodf(modelYaw, 360.0f);
+    if (modelYaw < 0.0f) modelYaw += 360.0f;
+    return modelYaw;
+}
+
 static void playHeroVisualAttackAnim(void *bootstrap, void *player, int atkAction, int skillId, UnityVector3 targetWorldPos) {
     if (!player || (uintptr_t)player <= 0x100000000) return;
     bool alreadyAtk = (PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
@@ -32584,13 +32629,8 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
             float dx = mPos.x - hPos.x;
             float dz = mPos.z - hPos.z;
             if (fabsf(dx) > 0.001f || fabsf(dz) > 0.001f) {
-                float deg = atan2f(dx, dz) * (180.0f / (float)M_PI);
-                if (deg < 0.0f) deg += 360.0f;
-                atkDir = (int)roundf(deg / 45.0f) % 8;
-                *(float *)((uintptr_t)player + 0x64) = deg;
-                *(float *)((uintptr_t)player + 0x1b0) = deg;
-                *(float *)((uintptr_t)player + 0x1bc) = deg;
-                *(uint8_t *)((uintptr_t)player + 0x1b8) = 1;
+                float modelYaw = rolComputeModelYawTowards(player, hPos, mPos, &atkDir);
+                rolApplyPlayerModelYaw(player, modelYaw);
             }
         }
     }
@@ -33287,12 +33327,12 @@ static bool tryRunPatrolCombatOrLoot(
                                 !isInsideTownSafezone(curM, cfg.currentCoord));
     if (allowSmartHitAndRun && (isRangedOrMagicHero || fightingHigherLvlMon)) {
         static NSTimeInterval s_lastKiteStepTime = 0;
-        static double s_nextKiteCooldown = 1.2;
+        static double s_nextKiteCooldown = 0.85;
         static int s_hnrRequiredBurst = 2;
         static int s_hnrMeleeBurstReq = 1;
-        static int s_strafeRequiredBurst = 7;
+        static int s_strafeRequiredBurst = 4;
         static NSTimeInterval s_lastStrafeTime = 0;
-        static double s_nextStrafeCooldown = 7.0;
+        static double s_nextStrafeCooldown = 3.2;
 
         if (cfg.currentCoord.x != s_hnrLastShotCoord.x || cfg.currentCoord.y != s_hnrLastShotCoord.y) {
             s_hnrLastShotCoord = cfg.currentCoord;
@@ -33302,10 +33342,11 @@ static bool tryRunPatrolCombatOrLoot(
         if (s_kiteCommitUntil > now && s_kiteCommitTarget.x > 0) {
             float dToKite = hypotf((float)(cfg.currentCoord.x - s_kiteCommitTarget.x), (float)(cfg.currentCoord.y - s_kiteCommitTarget.y));
             if (dToKite > 1.15f) {
-                if (!isRangedOrMagicHero && curAutoTgt >= 0) {
-                    setAutoAttackTarget(self, -1, false);
-                    curAutoTgt = -1;
-                }
+                // PHẢI xoá _pendingTarget & tắt Helper trong suốt bước lùi Hit-and-Run cho CẢ ELF (usingBow)!
+                // Nếu để _pendingTarget >= 0, GameBootstrap.UpdatePendingAttack() mỗi frame sẽ gọi PlayerController.Halt() huỷ ngay bước lùi của Elf!
+                clearBootstrapTargetLock(self);
+                curAutoTgt = -1;
+                stopHelperOnlyIfActive(self);
                 stepTowardsTarget(self, cfg.currentCoord, s_kiteCommitTarget);
                 return true;
             }
@@ -33316,8 +33357,9 @@ static bool tryRunPatrolCombatOrLoot(
             ? fminf(monDist, s_lastScanDangerMon.dist) : monDist;
 
         bool needCrowdKite = isRangedOrMagicHero &&
-                             ((s_lastScanMeleeCrowdCount >= 3 && heroHpPctStart < 75.0f) ||
-                              (s_lastScanMeleeCrowdCount >= 2 && heroHpPctStart < 55.0f && cfg.heroLevel > 0 && cfg.heroLevel < 60));
+                             ((s_lastScanMeleeCrowdCount >= 2 && monDist <= 3.3f) ||
+                              (s_lastScanMeleeCrowdCount >= 3 && heroHpPctStart < 82.0f) ||
+                              (s_lastScanMeleeCrowdCount >= 2 && heroHpPctStart < 60.0f && cfg.heroLevel > 0 && cfg.heroLevel < 60));
 
         bool woundedRangedCaution = (isRangedOrMagicHero && heroHpPctStart > 0.0f && heroHpPctStart < 60.0f && nearestKey >= 0);
         bool needOverLvlRangedKite = (isRangedOrMagicHero && (fightingHigherLvlMon || woundedRangedCaution) &&
@@ -33330,19 +33372,28 @@ static bool tryRunPatrolCombatOrLoot(
                                       (s_overLvlMeleeCloseCount >= 2 && (s_hnrShotsFiredOnSpot >= 1 || heroHpPctStart < 78.0f)) ||
                                       (heroHpPctStart < 58.0f && (heroUnderAtk || atkNear > 0))));
 
-        bool needNormalRangedHitRun = (isRangedOrMagicHero && !fightingHigherLvlMon && !woundedRangedCaution && !needCrowdKite &&
-                                       nearestKey >= 0 && monDist <= 2.6f &&
-                                       s_hnrShotsFiredOnSpot >= s_hnrRequiredBurst &&
-                                       (heroHpPctStart < 72.0f || (cfg.heroLevel < 35 && heroHpPctStart < 85.0f)));
+        // CHIẾN THUẬT HIT-AND-RUN CHỦ ĐỘNG CHO ELF CẦM CUNG/NỎ (BẮN & DI CHUYỂN GIỮ KHOẢNG CÁCH BẤT KỂ ĐẦY MÁU HAY ÍT MÁU):
+        // - Khi quái áp sát <= 3.25 ô: bắn 1-2 phát (hoặc lùi ngay nếu quái đã dí sát <= 1.85 ô) rồi lách chéo/lùi ra 4.3..5.5 ô
+        // - Khi quái ở tầm trung 3.25..4.35 ô (đang đi vào): bắn 2-3 phát rồi lướt giữ cự ly xạ thủ
+        bool elfActiveHitAndRun = (usingBow && nearestKey >= 0 &&
+                                   ((monDist <= 1.85f && (s_hnrShotsFiredOnSpot >= 1 || heroUnderAtk || atkNear > 0)) ||
+                                    (monDist <= 3.25f && s_hnrShotsFiredOnSpot >= MIN(2, s_hnrRequiredBurst)) ||
+                                    (monDist <= 4.35f && cfg.combatMode != 0 && s_hnrShotsFiredOnSpot >= MAX(2, s_hnrRequiredBurst))));
 
+        bool needNormalRangedHitRun = (!fightingHigherLvlMon && !woundedRangedCaution && !needCrowdKite) &&
+                                      (elfActiveHitAndRun ||
+                                       (isRangedOrMagicHero && !usingBow && nearestKey >= 0 && monDist <= 2.6f &&
+                                        s_hnrShotsFiredOnSpot >= s_hnrRequiredBurst && heroHpPctStart < 75.0f));
+
+        // Khi quái đứng ở tầm xa 3.8..5.65 ô: Elf vẫn bắn 3-6 nhịp rồi bước lách ngang 1-2 ô trên cung tròn 4.3..5.5 ô (Hit & Move linh hoạt!)
         bool needOrganicStrafe = (isRangedOrMagicHero && cfg.combatMode != 0 &&
                                   !needCrowdKite && !needOverLvlRangedKite && !needNormalRangedHitRun &&
-                                  nearestKey >= 0 && monDist >= 3.5f && monDist <= 5.6f &&
+                                  nearestKey >= 0 && monDist >= 3.6f && monDist <= 5.65f &&
                                   s_hnrShotsFiredOnSpot >= s_strafeRequiredBurst &&
                                   (now - s_lastStrafeTime >= s_nextStrafeCooldown));
 
-        bool urgentCloseOverLvl = (needOverLvlRangedKite && closestOverLvlDist <= 3.85f);
-        double effKiteCd = urgentCloseOverLvl ? 0.35 : s_nextKiteCooldown;
+        bool urgentCloseKite = ((needOverLvlRangedKite && closestOverLvlDist <= 3.85f) || (usingBow && monDist <= 2.15f));
+        double effKiteCd = urgentCloseKite ? 0.36 : s_nextKiteCooldown;
 
         if ((needCrowdKite || needOverLvlRangedKite || needOverLvlMeleeKite || needNormalRangedHitRun) &&
             (now - s_lastKiteStepTime >= effKiteCd)) {
@@ -33357,15 +33408,17 @@ static bool tryRunPatrolCombatOrLoot(
 
                 float sidePref = (arc4random_uniform(2) == 0) ? 1.0f : -1.0f;
                 const float kKiteAngles[9] = {
-                    0.0f, 26.0f * sidePref, -26.0f * sidePref, 52.0f * sidePref, -52.0f * sidePref,
-                    78.0f * sidePref, -78.0f * sidePref, 105.0f * sidePref, -105.0f * sidePref
+                    0.0f, 28.0f * sidePref, -28.0f * sidePref, 54.0f * sidePref, -54.0f * sidePref,
+                    80.0f * sidePref, -80.0f * sidePref, 108.0f * sidePref, -108.0f * sidePref
                 };
                 TileCoord bestKite = { 0, 0 };
                 float bestKiteScore = -99999.0f;
-                int maxStepDist = (needOverLvlRangedKite || needCrowdKite) ? (4 + (int)arc4random_uniform(2)) : (3 + (int)arc4random_uniform(2));
-                int minStepDist = needOverLvlRangedKite ? 3 : 2;
-                float idealMinD = usingBow ? 4.4f : (isWizardHero ? 4.1f : 3.2f);
-                float idealMaxD = usingBow ? 5.55f : (isWizardHero ? 5.3f : 4.6f);
+                int maxStepDist = (needOverLvlRangedKite || needCrowdKite || (usingBow && monDist <= 2.3f))
+                    ? (3 + (int)arc4random_uniform(2))
+                    : (2 + (int)arc4random_uniform(2));
+                int minStepDist = 2;
+                float idealMinD = usingBow ? 4.25f : (isWizardHero ? 4.1f : 3.2f);
+                float idealMaxD = usingBow ? 5.50f : (isWizardHero ? 5.3f : 4.6f);
 
                 for (int ai = 0; ai < 9; ai++) {
                     float rad = kKiteAngles[ai] * (3.14159265f / 180.0f);
@@ -33379,15 +33432,17 @@ static bool tryRunPatrolCombatOrLoot(
                         if (!SafeAStar::isRawWalkable(self, kx, ky)) continue;
                         TileCoord cand = { kx, ky };
                         if (!SafeAStar::hasLineOfSight(self, cfg.currentCoord, cand, false)) continue;
+                        bool openTile = SafeAStar::isRawWalkable(self, kx + 1, ky) && SafeAStar::isRawWalkable(self, kx - 1, ky) &&
+                                        SafeAStar::isRawWalkable(self, kx, ky + 1) && SafeAStar::isRawWalkable(self, kx, ky - 1);
                         float dThreat = hypotf((float)(kx - refThreat.x), (float)(ky - refThreat.y));
                         float dTarget = (nearestMonCoord.x > 0)
                             ? hypotf((float)(kx - nearestMonCoord.x), (float)(ky - nearestMonCoord.y)) : dThreat;
                         bool losToMon = (nearestMonCoord.x > 0 && isRangedOrMagicHero)
                             ? SafeAStar::hasLineOfSight(self, cand, nearestMonCoord, false) : true;
-                        float idealRangeBonus = (dTarget >= idealMinD && dTarget <= idealMaxD && losToMon) ? 16.0f : (losToMon ? 4.0f : -6.0f);
-                        float sc = dThreat * 2.5f + idealRangeBonus - fabsf(kKiteAngles[ai]) * 0.03f;
-                        if (dTarget > idealMaxD + 0.8f && isRangedOrMagicHero && !needCrowdKite) {
-                            sc -= (dTarget - idealMaxD) * 4.5f; // Không lùi quá tầm bắn để vừa dừng chân là xả đạn ngay!
+                        float idealRangeBonus = (dTarget >= idealMinD && dTarget <= idealMaxD && losToMon) ? 18.0f : (losToMon ? 4.0f : -8.0f);
+                        float sc = dThreat * 2.4f + idealRangeBonus + (openTile ? 4.0f : 0.0f) - fabsf(kKiteAngles[ai]) * 0.025f;
+                        if (dTarget > idealMaxD + 0.35f && isRangedOrMagicHero && !needCrowdKite) {
+                            sc -= (dTarget - idealMaxD) * 6.0f; // Không lùi quá trần 5.88 ô của cung để dừng chân là bắn ngay lập tức!
                         }
                         float dAllDanger = rolMinDistToLiveDangerMonsters(cand, now, NULL);
                         float minSafeClear = isRangedOrMagicHero ? 4.1f : 3.0f;
@@ -33409,22 +33464,26 @@ static bool tryRunPatrolCombatOrLoot(
                     s_lastKiteStepTime = now;
                     if (needOverLvlRangedKite) {
                         s_nextKiteCooldown = rolHumanRand(0.46, 0.78);
-                        s_kiteCommitUntil = now + rolHumanRand(0.44, 0.65);
-                        s_hnrRequiredBurst = 1 + (int)arc4random_uniform(2); // Bắn 1-2 nhịp -> lùi chéo giữ tầm -> bắn tiếp!
+                        s_kiteCommitUntil = now + rolHumanRand(0.42, 0.62);
+                        s_hnrRequiredBurst = 1 + (int)arc4random_uniform(2);
                     } else if (needOverLvlMeleeKite) {
                         s_nextKiteCooldown = rolHumanRand(0.95, 1.55);
                         s_kiteCommitUntil = now + rolHumanRand(0.48, 0.72);
                         s_hnrMeleeBurstReq = (heroHpPctStart < 70.0f || s_overLvlMeleeCloseCount >= 2) ? 1 : (1 + (int)arc4random_uniform(2));
-                        if (curAutoTgt >= 0) {
-                            setAutoAttackTarget(self, -1, false);
-                            curAutoTgt = -1;
-                        }
-                        stopHelperOnlyIfActive(self);
+                    } else if (usingBow) {
+                        // Nhịp Hit-and-Run đặc trưng của Elf: bắn 1-3 phát -> lướt giữ tầm 0.40..0.60s -> xoay mặt bắn tiếp!
+                        s_nextKiteCooldown = needCrowdKite ? rolHumanRand(0.62, 1.05) : rolHumanRand(0.78, 1.48);
+                        s_kiteCommitUntil = now + rolHumanRand(0.40, 0.60);
+                        s_hnrRequiredBurst = 1 + (int)arc4random_uniform(3); // 1..3 phát biến thiên tự nhiên
                     } else {
                         s_nextKiteCooldown = needCrowdKite ? rolHumanRand(1.8, 2.9) : rolHumanRand(2.2, 3.8);
                         s_kiteCommitUntil = now + rolHumanRand(0.52, 0.75);
                         s_hnrRequiredBurst = 3 + (int)arc4random_uniform(3);
                     }
+                    // Huỷ khoá _pendingTarget trong lúc bước lùi để UpdatePendingAttack không gọi PlayerController.Halt() giữa chừng!
+                    clearBootstrapTargetLock(self);
+                    curAutoTgt = -1;
+                    stopHelperOnlyIfActive(self);
                     s_kiteCommitTarget = bestKite;
                     s_hnrShotsFiredOnSpot = 0;
                     s_statsKiteCount++;
@@ -33440,7 +33499,7 @@ static bool tryRunPatrolCombatOrLoot(
                         ROL_Log(@"[ROLAuto Kite] 🏹 Bị %d quái vây sát (HP=%.0f%%) -> Lùi chiến thuật sang (%d, %d) giữ tầm bắn!",
                                 s_lastScanMeleeCrowdCount, heroHpPctStart, bestKite.x, bestKite.y);
                     } else {
-                        g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run giữ tầm (quái %.1f ô) -> (%d,%d)",
+                        g_statusText = [NSString stringWithFormat:@"🏹 Elf Hit & Run giữ tầm (quái %.1f ô) -> (%d,%d)",
                                         monDist, bestKite.x, bestKite.y];
                     }
                     stepTowardsTarget(self, cfg.currentCoord, bestKite);
@@ -33448,35 +33507,41 @@ static bool tryRunPatrolCombatOrLoot(
                 }
             }
         } else if (needOrganicStrafe && nearestMonCoord.x > 0) {
-            // Bước lách ngang nhẹ 1-2 ô sau khi bắn nhiều phát ở cùng 1 ô (chống dáng đứng tượng robot!)
+            // Bước lách ngang Hit-and-Move 1-2 ô trên cung tròn 4.3..5.5 ô cho Elf sau mỗi loạt 3-6 phát tên!
             float toMonX = (float)(nearestMonCoord.x - cfg.currentCoord.x);
             float toMonY = (float)(nearestMonCoord.y - cfg.currentCoord.y);
             float mLen = hypotf(toMonX, toMonY);
             if (mLen > 0.5f) {
                 toMonX /= mLen; toMonY /= mLen;
                 float dirS = (arc4random_uniform(2) == 0) ? 1.0f : -1.0f;
-                // Vector vuông góc (±90 độ) hơi lùi nhẹ
-                float sx = (-toMonY * dirS) - (toMonX * 0.25f);
-                float sy = (toMonX * dirS) - (toMonY * 0.25f);
-                int stepD = 1 + (int)arc4random_uniform(2); // 1 hoặc 2 ô
+                float radialBias = (monDist < 4.5f) ? -0.32f : 0.08f;
+                float sx = (-toMonY * dirS) + (toMonX * radialBias);
+                float sy = (toMonX * dirS) + (toMonY * radialBias);
+                int stepD = 1 + (int)arc4random_uniform(2);
                 int kx = cfg.currentCoord.x + (int)roundf(sx * (float)stepD);
                 int ky = cfg.currentCoord.y + (int)roundf(sy * (float)stepD);
                 if (kx > 5 && kx < 250 && ky > 5 && ky < 250 && SafeAStar::isRawWalkable(self, kx, ky)) {
                     float newMonD = hypotf((float)(kx - nearestMonCoord.x), (float)(ky - nearestMonCoord.y));
-                    if (newMonD <= 5.5f && SafeAStar::hasLineOfSight(self, cfg.currentCoord, (TileCoord){kx, ky}, false)) {
+                    if (newMonD >= 3.8f && newMonD <= 5.55f &&
+                        SafeAStar::hasLineOfSight(self, cfg.currentCoord, (TileCoord){kx, ky}, false) &&
+                        SafeAStar::hasLineOfSight(self, (TileCoord){kx, ky}, nearestMonCoord, false)) {
+                        clearBootstrapTargetLock(self);
+                        curAutoTgt = -1;
+                        stopHelperOnlyIfActive(self);
                         s_lastStrafeTime = now;
-                        s_nextStrafeCooldown = rolHumanRand(14.0, 24.0);
-                        s_strafeRequiredBurst = 14 + (int)arc4random_uniform(8); // 14..21 phát
+                        s_nextStrafeCooldown = usingBow ? rolHumanRand(2.2, 4.6) : rolHumanRand(10.0, 18.0);
+                        s_strafeRequiredBurst = usingBow ? (3 + (int)arc4random_uniform(4)) : (10 + (int)arc4random_uniform(6));
                         s_hnrShotsFiredOnSpot = 0;
                         s_kiteCommitTarget = (TileCoord){ kx, ky };
-                        s_kiteCommitUntil = now + rolHumanRand(0.35, 0.52);
+                        s_kiteCommitUntil = now + rolHumanRand(0.34, 0.50);
+                        g_statusText = [NSString stringWithFormat:@"🏹 Elf lách ngang Hit & Run -> (%d,%d)", kx, ky];
                         stepTowardsTarget(self, cfg.currentCoord, s_kiteCommitTarget);
                         return true;
                     }
                 }
             }
             s_lastStrafeTime = now;
-            s_nextStrafeCooldown = rolHumanRand(5.0, 9.0);
+            s_nextStrafeCooldown = usingBow ? rolHumanRand(1.8, 3.4) : rolHumanRand(5.0, 9.0);
             s_hnrShotsFiredOnSpot = 0;
         }
     }
@@ -33807,7 +33872,7 @@ static bool tryRunPatrolCombatOrLoot(
         stopHelperOnlyIfActive(self);
     }
 
-    // BƯỚC 3: TÍNH GÓC QUAY HƯỚNG VỀ QUÁI & CHỈ CẬP NHẬT KHI ĐỔI MỤC TIÊU HOẶC CHỆCH GÓC RÕ RỆT (> 10 ĐỘ)
+    // BƯỚC 3: TÍNH GÓC QUAY HƯỚNG CHUẨN VỀ QUÁI (CÓ CỘNG _modelYawOffset +0xa0 = 180° ĐỂ KHÔNG BAO GIỜ QUAY NGƯỢC LƯNG!)
     bool targetChanged = (nearestKey >= 0 && curAutoTgt != nearestKey);
     int atkDir = 0;
     if (player && PlayerController_TileCenter && PlayerController_get_Position && nearestMonCoord.x > 0) {
@@ -33816,22 +33881,17 @@ static bool tryRunPatrolCombatOrLoot(
         float dx = mPos.x - hPos.x;
         float dz = mPos.z - hPos.z;
         if (fabsf(dx) > 0.001f || fabsf(dz) > 0.001f) {
-            float deg = atan2f(dx, dz) * (180.0f / (float)M_PI);
-            if (deg < 0.0f) deg += 360.0f;
-            atkDir = (int)roundf(deg / 45.0f) % 8;
-            float curRot = *(float *)((uintptr_t)player + 0x64);
-            float diffDeg = fabsf(deg - curRot);
+            float modelYaw = rolComputeModelYawTowards(player, hPos, mPos, &atkDir);
+            float curRot = rolGetPlayerCurrentModelYaw(player);
+            float diffDeg = fabsf(modelYaw - curRot);
             if (diffDeg > 180.0f) diffDeg = 360.0f - diffDeg;
-            if (targetChanged || stoppedJustNow || (usingBow && diffDeg > 7.0f) || (!isAttacking && diffDeg > 12.0f)) {
-                *(float *)((uintptr_t)player + 0x64) = deg;
-                *(float *)((uintptr_t)player + 0x1b0) = deg;
-                *(float *)((uintptr_t)player + 0x1bc) = deg;
-                *(uint8_t *)((uintptr_t)player + 0x1b8) = 1;
+            if (targetChanged || stoppedJustNow || (!isAttacking && diffDeg > (usingBow ? 7.0f : 12.0f))) {
+                rolApplyPlayerModelYaw(player, modelYaw);
             }
         }
     } else if (player) {
-        float rot = *(float *)((uintptr_t)player + 0x64);
-        atkDir = (int)roundf(rot / 45.0f) % 8;
+        float worldRot = fmodf(rolGetPlayerCurrentModelYaw(player) - rolGetPlayerModelYawOffset(player) + 720.0f, 360.0f);
+        atkDir = ((int)lroundf(worldRot / 45.0f)) & 7;
     }
 
     // BƯỚC 4: KHÓA MỤC TIÊU VÀO CƠ CHẾ AUTO ATTACK CỦA ENGINE (CHỈ KHÓA KHI ĐỔI MỤC TIÊU)
@@ -34111,11 +34171,9 @@ static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg
                 s_nextRestGlanceAt = now + rolHumanRand(9.0, 26.0);
                 void *pGlance = GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL;
                 if (pGlance && (uintptr_t)pGlance > 0x100000000 && arc4random_uniform(100) < 48) {
-                    float curYaw = *(float *)((uintptr_t)pGlance + 0x64);
+                    float curYaw = rolGetPlayerCurrentModelYaw(pGlance);
                     float dYaw = (arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(12.0, 48.0);
-                    float nextYaw = fmodf(curYaw + dYaw + 360.0f, 360.0f);
-                    *(float *)((uintptr_t)pGlance + 0x64) = nextYaw;
-                    *(float *)((uintptr_t)pGlance + 0x1b0) = nextYaw;
+                    rolApplyPlayerModelYaw(pGlance, curYaw + dYaw);
                 }
             }
             g_statusText = [NSString stringWithFormat:@"☕ Đang nghỉ tay tự nhiên tại chỗ (còn %ds, không thoát game)...", (int)ceil(s_inWorldRestUntil - now)];
@@ -34314,8 +34372,7 @@ static void maybeSimulateHumanScreenInteraction(void *bootstrap, ROLSettings *cf
                 float smoothT = rawT * rawT * (3.0f - 2.0f * rawT);
                 float microJitter = (s_camGlideStep < s_camGlideTotalSteps) ? (float)rolHumanRand(-0.22, 0.22) : 0.0f;
                 float yaw = fmodf(s_camGlideStartYaw + s_camGlideDeltaYaw * smoothT + microJitter + 360.0f, 360.0f);
-                *(float *)((uintptr_t)pCtrl + 0x64) = yaw;
-                *(float *)((uintptr_t)pCtrl + 0x1b0) = yaw;
+                rolApplyPlayerModelYaw(pCtrl, yaw);
                 if (s_camGlideStep >= s_camGlideTotalSteps) {
                     s_camGlideActive = false;
                 } else {
@@ -34369,7 +34426,7 @@ static void maybeSimulateHumanScreenInteraction(void *bootstrap, ROLSettings *cf
         if (!s_camGlideActive && !isHeroActivelyTakingDamage() && getHeroHpPercent() >= 78.0f && g_botState == ROLBotStateFarming) {
             void *pCtrl = GameBootstrap_get_Player ? GameBootstrap_get_Player(bootstrap) : NULL;
             if (pCtrl && (uintptr_t)pCtrl > 0x100000000) {
-                s_camGlideStartYaw = *(float *)((uintptr_t)pCtrl + 0x64);
+                s_camGlideStartYaw = rolGetPlayerCurrentModelYaw(pCtrl);
                 float dir = ((arc4random_uniform(100) < 62) ? (float)persona.handedness : (float)(-persona.handedness));
                 s_camGlideDeltaYaw = dir * (float)rolHumanRand(12.0, 44.0);
                 s_camGlideStep = 0;
@@ -38485,47 +38542,48 @@ run_main_fsm:
                         }
                     } @catch (id ex) {}
 
-                    // Hit-and-Run dọc đường khi đánh quái cấp cao hơn nhân vật
+                    // Hit-and-Run dọc đường cho Elf cầm cung (giữ cự ly 4.2..5.5 ô với mọi quái áp sát) & khi đánh quái vượt cấp
                     if (s_navKiteUntil > now && s_navKiteTarget.x > 0) {
                         if (hypotf((float)(cfg.currentCoord.x - s_navKiteTarget.x), (float)(cfg.currentCoord.y - s_navKiteTarget.y)) > 1.15f) {
-                            if (!navBow) setAutoAttackTarget(self, -1, false);
+                            clearBootstrapTargetLock(self);
                             stepTowardsTarget(self, cfg.currentCoord, s_navKiteTarget);
-                            g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run quái Lv%d trên đường -> (%d,%d)!", s_lastSelectedTargetMonLevel, s_navKiteTarget.x, s_navKiteTarget.y];
+                            g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run quái trên đường -> (%d,%d)!", s_navKiteTarget.x, s_navKiteTarget.y];
                             break;
                         }
                         s_navKiteUntil = 0;
                     }
-                    bool needNavHitRun = fightingOverLvlNav && (now - s_lastNavKiteAt >= 0.75) &&
-                                         (navBow ? (defDist <= 3.1f || (defDist <= 4.3f && s_navHnrShotsOnSpot >= 1))
-                                                 : ((defDist <= 2.5f && s_navHnrShotsOnSpot >= 1) || getHeroHpPercent() < 60.0f));
+                    bool needNavHitRun = (now - s_lastNavKiteAt >= 0.72) &&
+                                         (navBow ? ((defDist <= 3.15f && s_navHnrShotsOnSpot >= 1) || (fightingOverLvlNav && defDist <= 4.3f && s_navHnrShotsOnSpot >= 1))
+                                                 : (fightingOverLvlNav && ((defDist <= 2.5f && s_navHnrShotsOnSpot >= 1) || getHeroHpPercent() < 60.0f)));
                     if (needNavHitRun && navMonCoord.x > 0) {
                         float ax = (float)(cfg.currentCoord.x - navMonCoord.x);
                         float ay = (float)(cfg.currentCoord.y - navMonCoord.y);
                         float al = hypotf(ax, ay);
                         if (al < 0.01f) { ax = -1.0f; ay = 0.0f; } else { ax /= al; ay /= al; }
-                        const float kAng[5] = { 0.0f, 35.0f, -35.0f, 68.0f, -68.0f };
+                        const float kAng[7] = { 0.0f, 32.0f, -32.0f, 64.0f, -64.0f, 92.0f, -92.0f };
                         TileCoord picked = { 0, 0 };
                         float bestSc = -9999.0f;
-                        for (int ai = 0; ai < 5; ai++) {
+                        for (int ai = 0; ai < 7; ai++) {
                             float r = atan2f(ay, ax) + kAng[ai] * (3.14159265f / 180.0f);
-                            int kx = cfg.currentCoord.x + (int)roundf(cosf(r) * 4.0f);
-                            int ky = cfg.currentCoord.y + (int)roundf(sinf(r) * 4.0f);
+                            int kx = cfg.currentCoord.x + (int)roundf(cosf(r) * 3.0f);
+                            int ky = cfg.currentCoord.y + (int)roundf(sinf(r) * 3.0f);
                             if (kx <= 5 || kx >= 250 || ky <= 5 || ky >= 250) continue;
                             if (!SafeAStar::isRawWalkable(self, kx, ky)) continue;
                             TileCoord c = { kx, ky };
                             if (!SafeAStar::hasLineOfSight(self, cfg.currentCoord, c, false)) continue;
                             float dm = hypotf((float)(kx - navMonCoord.x), (float)(ky - navMonCoord.y));
-                            float sc = dm * 2.5f - hypotf((float)(kx - targetWp.x), (float)(ky - targetWp.y)) * 0.15f;
+                            bool inBowSweet = (!navBow || (dm >= 4.0f && dm <= 5.55f && SafeAStar::hasLineOfSight(self, c, navMonCoord, false)));
+                            float sc = dm * 2.3f + (inBowSweet ? 14.0f : 0.0f) - hypotf((float)(kx - targetWp.x), (float)(ky - targetWp.y)) * 0.15f;
                             if (sc > bestSc) { bestSc = sc; picked = c; }
                         }
                         if (picked.x > 0) {
                             s_lastNavKiteAt = now;
                             s_navKiteTarget = picked;
-                            s_navKiteUntil = now + 0.58;
+                            s_navKiteUntil = now + 0.50;
                             s_navHnrShotsOnSpot = 0;
-                            if (!navBow) setAutoAttackTarget(self, -1, false);
+                            clearBootstrapTargetLock(self);
                             stepTowardsTarget(self, cfg.currentCoord, picked);
-                            g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run quái Lv%d trên đường -> (%d,%d)!", s_lastSelectedTargetMonLevel, picked.x, picked.y];
+                            g_statusText = [NSString stringWithFormat:@"🏹 Hit & Run quái trên đường -> (%d,%d)!", picked.x, picked.y];
                             break;
                         }
                     }
@@ -38544,17 +38602,12 @@ run_main_fsm:
                             s_nextNavDefenseInterval = getNaturalAttackInterval(self);
                             s_navHnrShotsOnSpot++;
                             @try {
-                                setAutoAttackTarget(self, navMonKey, true);
                                 int defDir = 0;
                                 if (player && PlayerController_TileCenter && PlayerController_get_Position && defCoord.x > 0) {
                                     UnityVector3 hPos = PlayerController_get_Position(player);
                                     UnityVector3 mPos = PlayerController_TileCenter(player, defCoord.x, defCoord.y);
-                                    float dx = mPos.x - hPos.x, dz = mPos.z - hPos.z;
-                                    float deg = atan2f(dx, dz) * (180.0f / (float)M_PI);
-                                    if (deg < 0.0f) deg += 360.0f;
-                                    *(float *)((uintptr_t)player + 0x64) = deg;
-                                    *(float *)((uintptr_t)player + 0x1b0) = deg;
-                                    defDir = (int)roundf(deg / 45.0f) % 8;
+                                    float modelYaw = rolComputeModelYawTowards(player, hPos, mPos, &defDir);
+                                    rolApplyPlayerModelYaw(player, modelYaw);
                                 }
                                 bool navFired = fireCombatSkillAttack(self, player, navMonKey, defCoord, defDir);
                                 if (!navFired && GameBootstrap_UpdatePendingAttack) GameBootstrap_UpdatePendingAttack(self);
@@ -39637,12 +39690,10 @@ run_main_fsm:
                         if (!isFastMazeSweep && !isLongCrossCorridor && s_cachedMonstersNear == 0 && arc4random_uniform(100) < 26 && getHeroHpPercent() >= 85.0f) {
                             // Thao tác tự nhiên giống người thật: khi tới trạm trống, đôi khi dừng quan sát bãi 0.5-1.35s trước khi chạy tiếp
                             s_patrolHumanPauseUntil = now + rolHumanRand(0.50, 1.35);
-                            if (player && *(float *)((uintptr_t)player + 0x64) >= 0.0f) {
-                                float curYaw = *(float *)((uintptr_t)player + 0x64);
+                            if (player && (uintptr_t)player > 0x100000000) {
+                                float curYaw = rolGetPlayerCurrentModelYaw(player);
                                 float turnDelta = (arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(35.0, 95.0);
-                                float newYaw = fmodf(curYaw + turnDelta + 360.0f, 360.0f);
-                                *(float *)((uintptr_t)player + 0x64) = newYaw;
-                                *(float *)((uintptr_t)player + 0x1b0) = newYaw;
+                                rolApplyPlayerModelYaw(player, curYaw + turnDelta);
                             }
                         }
                     }
