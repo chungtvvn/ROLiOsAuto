@@ -3701,12 +3701,12 @@ static void ensurePlaySessionBreakScheduleInitialized(void) {
                        arc4random();
         double u1 = (double)(mix & 0xFFFFu) / 65535.0;
         double u2 = (double)((mix >> 16) & 0xFFFFu) / 65535.0;
-        double minH = (bioInit.phase == ROLCircDeepSleep || bioInit.phase == ROLCircPreSleepWindDown) ? 6.5 : 2.4;
-        double maxH = (bioInit.phase == ROLCircDeepSleep || bioInit.phase == ROLCircPreSleepWindDown) ? 12.8 : 7.8;
+        double minH = (bioInit.phase == ROLCircDeepSleep || bioInit.phase == ROLCircPreSleepWindDown) ? 6.5 : 1.15;
+        double maxH = (bioInit.phase == ROLCircDeepSleep || bioInit.phase == ROLCircPreSleepWindDown) ? 12.8 : 3.95;
         double candSec = (minH + (0.52 * u1 + 0.48 * u2) * (maxH - minH)) * 3600.0 + (double)(arc4random_uniform(900)) - 450.0;
         playSeconds = (int)lround(candSec);
-        bool ok1 = (prevPlaySec <= 0 || abs(playSeconds - prevPlaySec) >= 2280);
-        bool ok2 = (prevPlaySec2 <= 0 || abs(playSeconds - prevPlaySec2) >= 1800);
+        bool ok1 = (prevPlaySec <= 0 || abs(playSeconds - prevPlaySec) >= 1320);
+        bool ok2 = (prevPlaySec2 <= 0 || abs(playSeconds - prevPlaySec2) >= 1020);
         if (ok1 && ok2) break;
     }
     [[NSUserDefaults standardUserDefaults] setInteger:prevPlaySec forKey:@"rol_prev2_play_target_sec"];
@@ -5319,53 +5319,53 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.settleMinSec = 14.0;
         prof.settleMaxSec = 28.0;
     } else if (inMealOrFocus) {
-        // ĂN UỐNG / NGHỈ TRƯA / BẬN VIỆC NGẮN: dạo nhanh 2..5p tìm bãi ổn định rồi cắm MU Helper 19..53 phút ít chạm màn hình
+        // ĂN UỐNG / NGHỈ TRƯA / BẬN VIỆC NGẮN: dạo nhanh 1.5..4p tìm bãi ổn định rồi cắm MU Helper 22..62 phút ít chạm màn hình
         prof.phase = ROLCircMealOrFocus;
-        prof.patrolMinSec = 110.0;
-        prof.patrolMaxSec = 310.0;
-        prof.helperMinSec = 1140.0 * hourHelperMult;
-        prof.helperMaxSec = 3180.0 * hourHelperMult;
+        prof.patrolMinSec = 90.0;
+        prof.patrolMaxSec = 250.0;
+        prof.helperMinSec = 1320.0 * hourHelperMult;
+        prof.helperMaxSec = 3720.0 * hourHelperMult;
         prof.touchDensityMult = 0.24f;
         prof.reactionMult = 1.12f;
         prof.extraRoamProbPct = 4u;
         prof.settleMinSec = 16.0;
         prof.settleMaxSec = 34.0;
     } else if (bioHour >= 6.25 && bioHour < 9.15) {
-        // SÁNG SỚM THỨC DẬY (06:15 .. 09:09): kiểm tra máy, đi tuần tra vừa phải rồi cắm Helper chuẩn bị đi làm/ăn sáng
+        // SÁNG SỚM THỨC DẬY (06:15 .. 09:09): kiểm tra máy, đi tuần tra vừa phải rồi cắm Helper 16..52 phút chuẩn bị đi làm/ăn sáng
         prof.phase = ROLCircMorningWake;
-        prof.patrolMinSec = 280.0 * hourPatrolMult;
-        prof.patrolMaxSec = 880.0 * hourPatrolMult;
-        prof.helperMinSec = 600.0 * hourHelperMult;
-        prof.helperMaxSec = 1980.0 * hourHelperMult;
+        prof.patrolMinSec = 150.0 * hourPatrolMult;
+        prof.patrolMaxSec = 460.0 * hourPatrolMult;
+        prof.helperMinSec = 960.0 * hourHelperMult;
+        prof.helperMaxSec = 3120.0 * hourHelperMult;
         prof.touchDensityMult = 1.02f;
         prof.reactionMult = 0.99f;
-        prof.extraRoamProbPct = 18u;
-        prof.settleMinSec = 21.0;
-        prof.settleMaxSec = 46.0;
+        prof.extraRoamProbPct = 14u;
+        prof.settleMinSec = 20.0;
+        prof.settleMaxSec = 44.0;
     } else if (bioHour >= 9.15 && bioHour < 18.00) {
-        // BAN NGÀY HOẠT ĐỘNG (09:09 .. 18:00): đi tuần tra & đảo bãi đa dạng từng giờ, xen kẽ bật Helper ngắn-vừa ngẫu nhiên
+        // BAN NGÀY HOẠT ĐỘNG (09:09 .. 18:00): dạo bãi vừa phải (3..10p), ưu tiên tăng mạnh thời gian cắm MU Helper random không lặp (19..70 phút)
         prof.phase = ROLCircDaytimeActive;
-        prof.patrolMinSec = 360.0 * hourPatrolMult;
-        prof.patrolMaxSec = 1380.0 * hourPatrolMult;
-        prof.helperMinSec = 300.0 * hourHelperMult;
-        prof.helperMaxSec = 1320.0 * hourHelperMult;
-        prof.touchDensityMult = 1.18f;
-        prof.reactionMult = 0.94f;
-        prof.extraRoamProbPct = (chrono == ROLChronoFlexWorker) ? 34u : 26u;
-        prof.settleMinSec = 22.0;
-        prof.settleMaxSec = 52.0;
+        prof.patrolMinSec = 180.0 * hourPatrolMult;
+        prof.patrolMaxSec = 590.0 * hourPatrolMult;
+        prof.helperMinSec = 1140.0 * hourHelperMult;
+        prof.helperMaxSec = 4200.0 * hourHelperMult;
+        prof.touchDensityMult = 1.16f;
+        prof.reactionMult = 0.95f;
+        prof.extraRoamProbPct = (chrono == ROLChronoFlexWorker) ? 20u : 13u;
+        prof.settleMinSec = 20.0;
+        prof.settleMaxSec = 48.0;
     } else if (bioHour >= 18.00 && bioHour < 22.65) {
-        // TỐI CAO ĐIỂM CHƠI TAY (18:00 .. 22:39): tuần tra săn quái chủ động nhất, Helper ngắn-vừa, thao tác tay sống động
+        // TỐI CAO ĐIỂM CHƠI TAY (18:00 .. 22:39): tuần tra săn quái chủ động xen kẽ MU Helper 12..44 phút tự nhiên
         prof.phase = ROLCircEveningPrime;
-        prof.patrolMinSec = 480.0 * hourPatrolMult;
-        prof.patrolMaxSec = 1620.0 * hourPatrolMult;
-        prof.helperMinSec = 260.0 * hourHelperMult;
-        prof.helperMaxSec = 1020.0 * hourHelperMult;
-        prof.touchDensityMult = 1.34f;
+        prof.patrolMinSec = 220.0 * hourPatrolMult;
+        prof.patrolMaxSec = 760.0 * hourPatrolMult;
+        prof.helperMinSec = 720.0 * hourHelperMult;
+        prof.helperMaxSec = 2640.0 * hourHelperMult;
+        prof.touchDensityMult = 1.32f;
         prof.reactionMult = 0.89f;
-        prof.extraRoamProbPct = 35u;
-        prof.settleMinSec = 24.0;
-        prof.settleMaxSec = 55.0;
+        prof.extraRoamProbPct = 20u;
+        prof.settleMinSec = 22.0;
+        prof.settleMaxSec = 50.0;
     } else {
         // KHUYA TRƯỚC GIỜ NGỦ (22:39 .. 00:21): dạo nhẹ 2.5..7.5p chọn bãi vắng đông quái rồi bật Helper dài 45..165p chuẩn bị ngủ
         prof.phase = ROLCircPreSleepWindDown;
@@ -5718,33 +5718,47 @@ static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
                 s_humanPersona.targetReactBaseSec * 1000.0f,
                 s_humanPersona.preferredMinStride, s_humanPersona.preferredMaxStride);
     } else if (s_humanPersonaNextDriftAt > 0 && now >= s_humanPersonaNextDriftAt) {
-        // Trôi đa chiều tự nhiên theo từng giờ & chu kỳ ngẫu nhiên 5..21 phút (mỏi tay, đổi nhịp phản xạ, đổi ngưỡng uống bình, mật độ chạm)
-        static double s_lastPersonaDriftLoopSec = 680.0;
-        s_humanPersonaNextDriftAt = now + rolNextUniqueShortRange(310.0, 1280.0, &s_lastPersonaDriftLoopSec, 80.0);
+        // Trôi đa chiều tự nhiên theo từng giờ & chu kỳ ngẫu nhiên 4..16 phút (mỏi tay, đổi thói quen tap/pan, đổi nhịp phản xạ, sải bước)
+        static double s_lastPersonaDriftLoopSec = 560.0;
+        s_humanPersonaNextDriftAt = now + rolNextUniqueShortRange(240.0, 960.0, &s_lastPersonaDriftLoopSec, 70.0);
         s_humanPersonaEpoch++;
         uint32_t hourSalt = (uint32_t)((long long)[[NSDate date] timeIntervalSince1970] / 3600LL);
         s_humanPersona.seed = rolHashMix32(s_humanPersona.seed ^ arc4random() ^ (hourSalt * 0x9E3779B1u));
         float minU = (s_humanPersona.gripStyle == ROLGripIndexTable) ? 0.28f : ((s_humanPersona.handedness > 0) ? 0.50f : 0.22f);
         float maxU = (s_humanPersona.gripStyle == ROLGripIndexTable) ? 0.72f : ((s_humanPersona.handedness > 0) ? 0.77f : 0.48f);
-        s_humanPersona.panCenterU = fminf(maxU, fmaxf(minU, s_humanPersona.panCenterU + (float)rolHumanRand(-0.062, 0.062)));
-        s_humanPersona.panCenterV = fminf(0.59f, fmaxf(0.29f, s_humanPersona.panCenterV + (float)rolHumanRand(-0.058, 0.058)));
-        s_humanPersona.joyCenterU = fminf(0.195f, fmaxf(0.125f, s_humanPersona.joyCenterU + (float)rolHumanRand(-0.012, 0.012)));
-        s_humanPersona.joyCenterV = fminf(0.785f, fmaxf(0.695f, s_humanPersona.joyCenterV + (float)rolHumanRand(-0.014, 0.014)));
-        s_humanPersona.atkZoneU = fminf(0.81f, fmaxf(0.57f, s_humanPersona.atkZoneU + (float)rolHumanRand(-0.028, 0.028)));
-        s_humanPersona.atkZoneV = fminf(0.64f, fmaxf(0.40f, s_humanPersona.atkZoneV + (float)rolHumanRand(-0.025, 0.025)));
-        s_humanPersona.camSwipeSlope = fminf(0.58f, fmaxf(-0.58f, s_humanPersona.camSwipeSlope + (float)rolHumanRand(-0.14, 0.14)));
-        s_humanPersona.tempoScale = fminf(1.32f, fmaxf(0.77f, s_humanPersona.tempoScale + (float)rolHumanRand(-0.075, 0.075)));
-        s_humanPersona.touchDensityScale = fminf(1.45f, fmaxf(0.52f, s_humanPersona.touchDensityScale + (float)rolHumanRand(-0.14, 0.14)));
-        s_humanPersona.swipeSpeedPtPerSec = fminf(910.0f, fmaxf(330.0f, s_humanPersona.swipeSpeedPtPerSec + (float)rolHumanRand(-75.0, 75.0)));
-        s_humanPersona.tapHoldBaseSec = fminf(0.155f, fmaxf(0.041f, s_humanPersona.tapHoldBaseSec + (float)rolHumanRand(-0.015, 0.015)));
-        s_humanPersona.ambientGapMinSec = fminf(48.0f, fmaxf(12.0f, s_humanPersona.ambientGapMinSec + (float)rolHumanRand(-4.5, 4.5)));
-        s_humanPersona.ambientGapMaxSec = fmaxf(s_humanPersona.ambientGapMinSec + 18.0f, fminf(120.0f, s_humanPersona.ambientGapMaxSec + (float)rolHumanRand(-9.0, 9.0)));
-        s_humanPersona.moveGapBaseSec = fminf(0.78f, fmaxf(0.40f, s_humanPersona.moveGapBaseSec + (float)rolHumanRand(-0.048, 0.048)));
-        s_humanPersona.targetReactBaseSec = fminf(0.38f, fmaxf(0.14f, s_humanPersona.targetReactBaseSec + (float)rolHumanRand(-0.032, 0.032)));
-        s_humanPersona.lootReactBaseSec = fminf(0.46f, fmaxf(0.19f, s_humanPersona.lootReactBaseSec + (float)rolHumanRand(-0.035, 0.035)));
-        s_humanPersona.hpPotionBasePct = fminf(83.0f, fmaxf(64.0f, s_humanPersona.hpPotionBasePct + (float)rolHumanRand(-2.8, 2.8)));
-        s_humanPersona.mpPotionBasePct = fminf(54.0f, fmaxf(31.0f, s_humanPersona.mpPotionBasePct + (float)rolHumanRand(-3.2, 3.2)));
-        s_humanPersona.approachAngleBiasDeg = fminf(26.0f, fmaxf(-26.0f, s_humanPersona.approachAngleBiasDeg + (float)rolHumanRand(-6.5, 6.5)));
+        s_humanPersona.panCenterU = fminf(maxU, fmaxf(minU, s_humanPersona.panCenterU + (float)rolHumanRand(-0.068, 0.068)));
+        s_humanPersona.panCenterV = fminf(0.59f, fmaxf(0.29f, s_humanPersona.panCenterV + (float)rolHumanRand(-0.062, 0.062)));
+        s_humanPersona.joyCenterU = fminf(0.195f, fmaxf(0.125f, s_humanPersona.joyCenterU + (float)rolHumanRand(-0.014, 0.014)));
+        s_humanPersona.joyCenterV = fminf(0.785f, fmaxf(0.695f, s_humanPersona.joyCenterV + (float)rolHumanRand(-0.016, 0.016)));
+        s_humanPersona.atkZoneU = fminf(0.81f, fmaxf(0.57f, s_humanPersona.atkZoneU + (float)rolHumanRand(-0.034, 0.034)));
+        s_humanPersona.atkZoneV = fminf(0.64f, fmaxf(0.40f, s_humanPersona.atkZoneV + (float)rolHumanRand(-0.030, 0.030)));
+        s_humanPersona.camSwipeSlope = fminf(0.58f, fmaxf(-0.58f, s_humanPersona.camSwipeSlope + (float)rolHumanRand(-0.18, 0.18)));
+        s_humanPersona.arcCurvature = fminf(0.22f, fmaxf(-0.22f, s_humanPersona.arcCurvature + (float)rolHumanRand(-0.045, 0.045)));
+        s_humanPersona.tempoScale = fminf(1.32f, fmaxf(0.77f, s_humanPersona.tempoScale + (float)rolHumanRand(-0.085, 0.085)));
+        s_humanPersona.touchDensityScale = fminf(1.48f, fmaxf(0.50f, s_humanPersona.touchDensityScale + (float)rolHumanRand(-0.18, 0.18)));
+        s_humanPersona.swipeSpeedPtPerSec = fminf(910.0f, fmaxf(330.0f, s_humanPersona.swipeSpeedPtPerSec + (float)rolHumanRand(-85.0, 85.0)));
+        s_humanPersona.tapHoldBaseSec = fminf(0.155f, fmaxf(0.041f, s_humanPersona.tapHoldBaseSec + (float)rolHumanRand(-0.016, 0.016)));
+        s_humanPersona.ambientGapMinSec = fminf(46.0f, fmaxf(12.0f, s_humanPersona.ambientGapMinSec + (float)rolHumanRand(-5.0, 5.0)));
+        s_humanPersona.ambientGapMaxSec = fmaxf(s_humanPersona.ambientGapMinSec + 18.0f, fminf(115.0f, s_humanPersona.ambientGapMaxSec + (float)rolHumanRand(-10.0, 10.0)));
+        s_humanPersona.moveGapBaseSec = fminf(0.78f, fmaxf(0.40f, s_humanPersona.moveGapBaseSec + (float)rolHumanRand(-0.052, 0.052)));
+        s_humanPersona.targetReactBaseSec = fminf(0.38f, fmaxf(0.14f, s_humanPersona.targetReactBaseSec + (float)rolHumanRand(-0.036, 0.036)));
+        s_humanPersona.lootReactBaseSec = fminf(0.46f, fmaxf(0.19f, s_humanPersona.lootReactBaseSec + (float)rolHumanRand(-0.038, 0.038)));
+        s_humanPersona.hpPotionBasePct = fminf(83.0f, fmaxf(64.0f, s_humanPersona.hpPotionBasePct + (float)rolHumanRand(-3.2, 3.2)));
+        s_humanPersona.mpPotionBasePct = fminf(54.0f, fmaxf(31.0f, s_humanPersona.mpPotionBasePct + (float)rolHumanRand(-3.5, 3.5)));
+        s_humanPersona.approachAngleBiasDeg = fminf(28.0f, fmaxf(-28.0f, s_humanPersona.approachAngleBiasDeg + (float)rolHumanRand(-8.5, 8.5)));
+        // Xoay chuyển nhẹ tỷ trọng cử chỉ & sải bước để mỗi giai đoạn trong ngày có nét thao tác khác nhau
+        int wPan = (int)s_humanPersona.weightPan + (int)arc4random_uniform(13) - 6;
+        int wPeek = (int)s_humanPersona.weightPeek + (int)arc4random_uniform(11) - 5;
+        int wTap = (int)s_humanPersona.weightTap + (int)arc4random_uniform(13) - 6;
+        int wJoy = (int)s_humanPersona.weightJoy + (int)arc4random_uniform(9) - 4;
+        s_humanPersona.weightPan = (uint8_t)MIN(60, MAX(14, wPan));
+        s_humanPersona.weightPeek = (uint8_t)MIN(46, MAX(10, wPeek));
+        s_humanPersona.weightTap = (uint8_t)MIN(58, MAX(10, wTap));
+        s_humanPersona.weightJoy = (uint8_t)MIN(32, MAX(8, wJoy));
+        int dtPct = (int)s_humanPersona.doubleTapPct + (int)arc4random_uniform(15) - 7;
+        s_humanPersona.doubleTapPct = (uint8_t)MIN(68, MAX(8, dtPct));
+        s_humanPersona.microPauseProb = fminf(0.16f, fmaxf(0.04f, s_humanPersona.microPauseProb + (float)rolHumanRand(-0.024, 0.024)));
+        s_humanPersona.breatherMinShots = (uint32_t)MIN(22, MAX(6, (int)s_humanPersona.breatherMinShots + (int)arc4random_uniform(5) - 2));
     }
     return s_humanPersona;
 }
@@ -14180,7 +14194,7 @@ static double rolNextUniqueHybridDuration(bool forHelperCamp, uint32_t charEntro
     const double minD = forHelperCamp ? bio.helperMinSec : bio.patrolMinSec;
     const double maxD = forHelperCamp ? bio.helperMaxSec : bio.patrolMaxSec;
     const double spanD = fmax(60.0, maxD - minD);
-    const double minGap = fmax(22.0, spanD * 0.085);
+    const double minGap = fmax(35.0, spanD * 0.11);
     double *ring = forHelperCamp ? s_recentHelperDurs : s_recentPatrolDurs;
     int *ringCnt = forHelperCamp ? &s_recentHelperDurCount : &s_recentPatrolDurCount;
 
@@ -14196,15 +14210,17 @@ static double rolNextUniqueHybridDuration(bool forHelperCamp, uint32_t charEntro
         double u1 = (double)(h1 & 0xFFFFFFULL) / (double)0xFFFFFFULL;
         double u2 = (double)((h1 >> 24) & 0xFFFFFFULL) / (double)0xFFFFFFULL;
         double u3 = (double)(h2 & 0xFFFFFFULL) / (double)0xFFFFFFULL;
-        // Pha trộn 3 chế độ tâm lý người chơi: dạo ngắn (28%), dạo vừa (49%), dạo kỹ/ngồi lâu (23%)
+        // Pha trộn 3 nhịp tâm lý khác nhau cho Cắm Helper (ngắn 18%, vừa 44%, dài 38%) vs Tuần tra (ngắn 38%, vừa 44%, dài 18%)
         double modePick = (double)((h2 >> 24) & 0xFFULL) / 255.0;
+        double shortCut = forHelperCamp ? 0.18 : 0.38;
+        double medCut   = forHelperCamp ? 0.62 : 0.82;
         double t = 0.0;
-        if (modePick < 0.28) {
-            t = 0.04 + 0.30 * (0.6 * u1 + 0.4 * u2);
-        } else if (modePick < 0.77) {
-            t = 0.31 + 0.41 * (0.5 * u1 + 0.3 * u2 + 0.2 * u3);
+        if (modePick < shortCut) {
+            t = 0.03 + 0.30 * (0.6 * u1 + 0.4 * u2);
+        } else if (modePick < medCut) {
+            t = 0.31 + 0.40 * (0.5 * u1 + 0.3 * u2 + 0.2 * u3);
         } else {
-            t = 0.68 + 0.31 * pow(0.55 * u1 + 0.45 * u3, 0.88);
+            t = 0.68 + 0.31 * pow(0.55 * u1 + 0.45 * u3, 0.85);
         }
         double jitter = ((double)((h2 >> 32) & 0xFFFFULL) / 65535.0 - 0.5) * 0.05;
         t = fmin(0.997, fmax(0.003, t + jitter));
@@ -17303,20 +17319,26 @@ static void emitCorrelatedHumanInput(int actionKind, float dirX, float dirY) {
     static NSTimeInterval s_lastAnyCorrAt = 0;
     static NSTimeInterval s_corrQuietUntil = 0;
     static uint32_t s_corrBurstCount = 0;
+    static float s_corrAttentionWave = 1.0f;
+    static NSTimeInterval s_corrWaveNextShiftAt = 0;
     if (actionKind < 0 || actionKind > 4) return;
     if (now < s_corrQuietUntil) return;
+    if (now >= s_corrWaveNextShiftAt) {
+        s_corrWaveNextShiftAt = now + rolHumanRand(75.0, 210.0);
+        s_corrAttentionWave = (float)rolHumanRand(0.68, 1.45);
+    }
     double bioTempo = (double)p.tempoScale * (double)bio.reactionMult;
-    if (now - s_lastAnyCorrAt < (0.42 * bioTempo * rolHumanRand(0.82, 1.48))) return;
+    if (now - s_lastAnyCorrAt < (0.42 * bioTempo * rolHumanRand(0.82, 1.54))) return;
     if (now < s_nextCorrAllowedAt[actionKind]) return;
 
     double baseGap = (actionKind == 0) ? 2.1 :
                      ((actionKind == 1) ? 2.9 :
                      ((actionKind == 2) ? 1.7 :
                      ((actionKind == 3) ? 2.5 : 2.0)));
-    float effTouchScale = fmaxf(0.14f, p.touchDensityScale * bio.touchDensityMult);
-    // Tạo sóng biến thiên theo giờ & từng chùm thao tác để khoảng cách chạm không bao giờ đều đặn cố định
-    double waveMult = rolHumanRand(0.68, 1.78);
-    double dynMinGap = (baseGap * waveMult * bioTempo) / (double)fmaxf(0.45f, effTouchScale);
+    float effTouchScale = fmaxf(0.14f, p.touchDensityScale * bio.touchDensityMult * s_corrAttentionWave);
+    // Tạo sóng biến thiên phi tuyến theo từng chùm thao tác để khoảng cách chạm không bao giờ đều đặn cố định
+    double waveMult = rolHumanRand(0.62, 1.92);
+    double dynMinGap = (baseGap * waveMult * bioTempo) / (double)fmaxf(0.42f, effTouchScale);
 
     // Xác suất phát cử chỉ biến thiên theo cả persona.seed, giờ trong ngày lẫn nhịp sinh học
     uint32_t hourBucket = (uint32_t)((long long)[[NSDate date] timeIntervalSince1970] / 3600LL);
@@ -24645,16 +24667,19 @@ static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
     ROLHumanPersona movePersona = getHumanPersona([ROLSettings shared]);
     if (s_currentSubTarget.x > 0 && s_currentSubTarget.y > 0) {
         float distToSub = hypotf((float)(s_currentSubTarget.x - from.x), (float)(s_currentSubTarget.y - from.y));
-        double chainMinGap = (double)movePersona.moveGapBaseSec * rolHumanAsymRand(0.76, 1.08, movePersona.seed);
-        if (chainMinGap < 0.36) chainMinGap = 0.36;
-        bool nearingSubWithMore = (distToFinal > 2.4f && (stepsLeft <= 3 || distToSub <= 2.3f) && (now - s_lastSendMoveTime >= chainMinGap));
+        double chainMinGap = (double)movePersona.moveGapBaseSec * rolHumanAsymRand(0.70, 1.12, movePersona.seed);
+        if (chainMinGap < 0.34) chainMinGap = 0.34;
+        float chainDistCutoff = (distToFinal > 18.0f) ? 2.65f : 2.30f;
+        bool nearingSubWithMore = (distToFinal > 2.4f && (stepsLeft <= 3 || distToSub <= chainDistCutoff) && (now - s_lastSendMoveTime >= chainMinGap));
         bool reachedSub = (distToSub <= 0.9f || (isMoving && stepsLeft == 0));
-        bool stoppedNaturally = (!isMoving && s_stepStartTime > 0 && (now - s_stepStartTime >= 0.72));
-        bool stalled = (s_lastPosChangeTime > 0 && (now - s_lastPosChangeTime >= 2.3));
+        bool stoppedNaturally = (!isMoving && s_stepStartTime > 0 && (now - s_stepStartTime >= 0.70));
+        static double s_dynStallWait = 2.15;
+        bool stalled = (s_lastPosChangeTime > 0 && (now - s_lastPosChangeTime >= s_dynStallWait));
         bool dangerBlockingSub = (!rolIsSegmentSafeFromDangerMonsters(from, s_currentSubTarget) && (now - s_lastSendMoveTime >= 0.42));
         
         static int s_consecutiveStalls = 0;
         if (nearingSubWithMore || reachedSub || stoppedNaturally || stalled || dangerBlockingSub) {
+            s_dynStallWait = rolHumanRand(1.85, 2.48);
             if (stalled) {
                 s_consecutiveStalls++;
                 ROL_Log(@"[ROLAuto Nav] Kẹt lần %d tại (%d, %d) khi bước tới (%d, %d). Dừng đồng bộ & né góc...",
@@ -24734,11 +24759,14 @@ static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
     int strideWave = (int)lroundf(1.15f * sinf(phiPhase) + 0.85f * cosf(rootPhase));
     int strideSpan = MAX(1, movePersona.preferredMaxStride - movePersona.preferredMinStride + 1);
     int rawStride = movePersona.preferredMinStride + (int)arc4random_uniform((uint32_t)strideSpan) + strideWave;
+    if (distToFinal > 18.0f) {
+        if (rawStride < 8) rawStride = 8 + (int)arc4random_uniform(3);
+    }
     if (rawStride < 5) rawStride = 5;
     if (rawStride > 13) rawStride = 13;
-    size_t naturalMaxSteps = (g_botState == ROLBotStateFarming)
+    size_t naturalMaxSteps = (g_botState == ROLBotStateFarming && distToFinal <= 18.0f)
         ? (size_t)rawStride
-        : (size_t)(7 + (int)arc4random_uniform(6));
+        : (size_t)(8 + (int)arc4random_uniform(6));
 
     if (path.size() >= 2) {
         size_t bestIdx = 1;
@@ -31815,6 +31843,7 @@ static void hook_GameBootstrap_OnDestroy(void *self) {
 // 1.4 SMART WHITE-NAME PK (SELF-DEFENSE & RETALIATION) & PARTY COORDINATOR
 // ==============================================================================
 static inline float getNaturalAttackInterval(void *bootstrap);
+static inline void stopHelperOnlyIfActive(void *self);
 
 static void runSmartPkAndPartyCoordinator(void *bootstrap) {
     if (!bootstrap) return;
@@ -31885,18 +31914,18 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
         double now = [NSDate timeIntervalSinceReferenceDate];
 
         ROLHumanPersona pkPersona = getHumanPersona(cfg);
+        static double s_lastCasualPkGapSec = 840.0;
         if (s_casualPkPersonaEpoch != s_humanPersonaEpoch || s_nextCasualPkAt == 0) {
             s_casualPkPersonaEpoch = s_humanPersonaEpoch;
             s_casualPkActiveKey = -1;
             s_casualPkEndAt = 0;
             s_casualPkSpotKey = -1;
-            s_nextCasualPkAt = now + rolHumanRand(1500.0, 3600.0) * (double)pkPersona.tempoScale;
+            s_nextCasualPkAt = now + rolNextUniqueShortRange(420.0, 1260.0, &s_lastCasualPkGapSec, 110.0) * (double)pkPersona.tempoScale;
         }
 
         int curMapForPk = getCurrentMapIndex(bootstrap);
         // KIỂM TRA QUÁI VẬT XUNG QUANH TRƯỚC TIÊN:
-        // Nếu đang có quái xung quanh / quái đang cắn nhân vật -> TUYỆT ĐỐI ưu tiên đánh quái 100%,
-        // KHÔNG ĐƯỢC nhầm mất máu do quái thành người chơi PK ("bỏ quái bắn skill vào vị trí người chơi khác")!
+        // Nếu đang bị quái đánh hoặc có nhiều quái quanh người -> ưu tiên dọn quái, tránh nhầm mất máu do quái thành PK!
         int pkMonNear = s_cachedMonstersNear;
         int pkAtkNear = 0;
         @try {
@@ -31907,15 +31936,16 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
             pkMonNear = scanMonstersNearHero(bootstrap, cfg.currentCoord, 8.5f, NULL, NULL);
         }
         bool hasLiveMonstersNear = (pkMonNear > 0 || pkAtkNear > 0);
+        bool heavyPveThreat = (pkAtkNear > 0 || pkMonNear >= 3 || (isHeroActivelyTakingDamage() && getHeroHpPercent() < 74.0f));
 
         bool allowCasualPkScan = (cfg.casualWhitePkEnabled && cfg.isFarmer && !isSuperVipAccount(cfg) &&
-                                  !hasLiveMonstersNear && !isHeroActivelyTakingDamage() &&
-                                  getHeroHpPercent() >= 80.0f &&
+                                  !heavyPveThreat && pkMonNear <= 1 && !isHeroActivelyTakingDamage() &&
+                                  getHeroHpPercent() >= 76.0f &&
                                   ((s_casualPkActiveKey >= 0 && now < s_casualPkEndAt) || (now >= s_nextCasualPkAt)));
-        if (s_casualPkActiveKey >= 0 && (hasLiveMonstersNear || now >= s_casualPkEndAt || getHeroHpPercent() < 55.0f)) {
+        if (s_casualPkActiveKey >= 0 && (heavyPveThreat || now >= s_casualPkEndAt || getHeroHpPercent() < 58.0f)) {
             s_casualPkActiveKey = -1;
             s_casualPkEndAt = 0;
-            s_nextCasualPkAt = now + rolHumanRand(1800.0, 4200.0) * (double)pkPersona.tempoScale;
+            s_nextCasualPkAt = now + rolNextUniqueShortRange(480.0, 1380.0, &s_lastCasualPkGapSec, 120.0) * (double)pkPersona.tempoScale;
         }
 
         NSArray *blacklist = (cfg.pkBlacklistNames.length > 0) ? [cfg.pkBlacklistNames componentsSeparatedByString:@","] : @[];
@@ -31930,6 +31960,7 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
         NSString *casualCandName = nil;
         TileCoord casualCandTile = {0, 0};
         float casualCandDist = 999.0f;
+        int casualCandPkLvl = 3;
 
         if (npcMgr && entries && count > 0 && count <= 3000) {
             float nearestDist = 999.0f;
@@ -32034,16 +32065,19 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                     }
                 }
 
-                // TRƯỜNG HỢP D: THI THOẢNG PK NGƯỜI CHƠI / FARMER KHÁC CHỈ KHI BÃI ĐANG TRỐNG QUÁI (!hasLiveMonstersNear)
-                if (allowCasualPkScan && distToHero <= (isHeroDarkKnightClass(cfg) ? 6.5f : 8.5f)) {
+                // TRƯỜNG HỢP D: THI THOẢNG CHỮ TRẮNG BẬT PK NGƯỜI CHƠI / FARMER KHÁC (ưu tiên người chữ Tím/Cam/Đỏ để giữ chữ trắng 100%)
+                if (allowCasualPkScan && distToHero <= (isHeroDarkKnightClass(cfg) ? 7.5f : 9.8f)) {
                     bool recentlyFoughtSame = (s_casualPkActiveKey != key && pName && s_lastCasualPkTargetName &&
                                                [pName localizedCaseInsensitiveCompare:s_lastCasualPkTargetName] == NSOrderedSame &&
-                                               (now - s_lastCasualPkTargetTime < 300.0));
-                    if (!recentlyFoughtSame && (s_casualPkActiveKey == key || distToHero < casualCandDist)) {
+                                               (now - s_lastCasualPkTargetTime < 210.0));
+                    bool betterOutlaw = (otherPkLvl >= 4 && casualCandPkLvl < 4);
+                    bool sameOutlawTier = ((otherPkLvl >= 4) == (casualCandPkLvl >= 4));
+                    if (!recentlyFoughtSame && (s_casualPkActiveKey == key || casualCandKey < 0 || betterOutlaw || (sameOutlawTier && distToHero < casualCandDist))) {
                         casualCandDist = distToHero;
                         casualCandKey = key;
                         casualCandName = pName ?: [NSString stringWithFormat:@"Player#%d", key];
                         casualCandTile = (TileCoord){tx, ty};
+                        casualCandPkLvl = otherPkLvl;
                         if (s_casualPkActiveKey == key) break;
                     }
                 }
@@ -32057,17 +32091,21 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                 chosenTargetTile = casualCandTile;
                 chosenDistToHero = casualCandDist;
                 chosenIsCasual = true;
-                chosenTargetReason = [NSString stringWithFormat:@"PK giải trí chữ trắng vs %@ (cách %.1f ô)", casualCandName, casualCandDist];
+                chosenTargetReason = [NSString stringWithFormat:@"PK chữ trắng%@ vs %@ (cách %.1f ô)",
+                                      (casualCandPkLvl >= 4) ? @" [Săn Outlaw]" : @"", casualCandName, casualCandDist];
             } else if (s_casualPkActiveKey < 0) {
-                // Giả lập phản xạ quan sát 2.0-5.0s trước khi ra đòn (tránh khóa ngay lập tức như bot)
+                // Giả lập phản xạ quan sát 1.4-3.6s trước khi bật PK (không khóa tức thì như bot)
                 if (s_casualPkSpotKey != casualCandKey) {
                     s_casualPkSpotKey = casualCandKey;
-                    s_casualPkNoticeUntil = now + rolHumanRand(2.0, 5.0);
+                    s_casualPkNoticeUntil = now + rolHumanRand(1.4, 3.6);
                 } else if (now >= s_casualPkNoticeUntil) {
                     s_casualPkSpotKey = -1;
-                    uint32_t rollProb = (pkPersona.archetype == ROLArchetypeCautiousKiter) ? 14u : 22u;
-                    if (!hasLiveMonstersNear && arc4random_uniform(100) < rollProb) {
-                        double clashDur = rolHumanRand(3.2, 5.5);
+                    uint32_t rollProb = (casualCandPkLvl >= 4)
+                        ? 74u
+                        : ((pkPersona.archetype == ROLArchetypeCautiousKiter || pkPersona.gripStyle == ROLGripRelaxedAFK) ? 34u
+                           : ((pkPersona.archetype == ROLArchetypeAgileTapper || pkPersona.gripStyle == ROLGripEdgeFidget) ? 58u : 46u));
+                    if (!heavyPveThreat && arc4random_uniform(100) < rollProb) {
+                        double clashDur = (casualCandPkLvl >= 4) ? rolHumanRand(5.0, 9.0) : rolHumanRand(2.5, 4.8);
                         s_casualPkActiveKey = casualCandKey;
                         s_casualPkEndAt = now + clashDur;
                         s_lastCasualPkTargetName = casualCandName;
@@ -32078,11 +32116,12 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                         chosenTargetTile = casualCandTile;
                         chosenDistToHero = casualCandDist;
                         chosenIsCasual = true;
-                        chosenTargetReason = [NSString stringWithFormat:@"PK chữ trắng %.0fs vs %@", clashDur, casualCandName];
+                        chosenTargetReason = [NSString stringWithFormat:@"PK chữ trắng %.0fs%@ vs %@",
+                                              clashDur, (casualCandPkLvl >= 4) ? @" [Săn Outlaw]" : @"", casualCandName];
                         recordRolFarmEvent([NSString stringWithFormat:@"⚔️ PK chữ trắng thử sức [%@]", casualCandName]);
                     } else {
-                        // Bỏ qua tự nhiên như người chơi thật, đợi 25-55 phút sau xét lại
-                        s_nextCasualPkAt = now + rolHumanRand(1500.0, 3300.0) * (double)pkPersona.tempoScale;
+                        // Bỏ qua tự nhiên như người chơi thật, đợi 7-19 phút sau xét lại
+                        s_nextCasualPkAt = now + rolNextUniqueShortRange(420.0, 1140.0, &s_lastCasualPkGapSec, 110.0) * (double)pkPersona.tempoScale;
                     }
                 }
             }
@@ -32095,14 +32134,15 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                 s_pkEngageStartTime = now;
                 s_nextPkSwingAt = 0;
             }
-            // Nếu có quái xuất hiện hoặc hết thời gian giao tranh -> nhả PK ngay lập tức để quay sang diệt quái!
+            // Nếu đang bị quái đánh đông hoặc hết thời gian giao tranh -> nhả PK ngay để quay lại farm quái an toàn!
             bool isExplicitRevengeOrBl = (chosenTargetReason && ([chosenTargetReason hasPrefix:@"Danh sách"] || [chosenTargetReason hasPrefix:@"Trả thù"]));
-            if ((!isExplicitRevengeOrBl && hasLiveMonstersNear) ||
+            if ((!isExplicitRevengeOrBl && heavyPveThreat) ||
                 (!chosenIsCasual && (now - s_pkEngageStartTime > 5.0) && !isHeroActivelyTakingDamage())) {
                 chosenTargetIdx = -1;
             }
         }
         if (chosenTargetIdx >= 0) {
+            stopHelperOnlyIfActive(bootstrap);
             g_pkEngaged = YES;
             g_currentPkTargetIdx = chosenTargetIdx;
             if (g_offset_cfgPkHold) *(bool *)((uintptr_t)bootstrap + g_offset_cfgPkHold) = true;
@@ -32132,7 +32172,7 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                 if (s_casualPkActiveKey >= 0) {
                     s_casualPkActiveKey = -1;
                     s_casualPkEndAt = 0;
-                    s_nextCasualPkAt = now + rolHumanRand(1080.0, 2700.0) * (double)pkPersona.tempoScale;
+                    s_nextCasualPkAt = now + rolNextUniqueShortRange(420.0, 1260.0, &s_lastCasualPkGapSec, 110.0) * (double)pkPersona.tempoScale;
                 }
                 g_pkEngaged = NO;
                 g_currentPkTargetIdx = -1;
@@ -33642,6 +33682,13 @@ static bool rolExecutePriorityDropWalk(
     bool hasRareItem = (bestItem->key >= 0 && bestItem->tier >= 2 && itemWithinBound);
     bool hasZenDrop = (bestMoney->key >= 0 && moneyWithinBound);
     bool hasNormalItemDrop = (bestItem->key >= 0 && bestItem->tier < 2 && itemWithinBound);
+    if (s_bagFullPickupCooldownUntil > now) {
+        hasRareItem = false;
+        hasNormalItemDrop = false; // Túi đầy -> không chạy bộ vô ích tới item, chỉ nhặt Zen
+    }
+    if (hasNormalItemDrop && bestItem->dist > 4.0f && (isHeroActivelyTakingDamage() || s_lastScanMeleeCrowdCount >= 2)) {
+        hasNormalItemDrop = false; // Đang giao tranh sát thân -> đánh gọn trước khi chạy >4 ô nhặt đồ trắng thường
+    }
 
     // BẢO VỆ NHÂN VẬT LEVEL THẤP (< Lv 80): KHÔNG LAO VÀO GẦN QUÁI VƯỢT CẤP CHỈ ĐỂ NHẶT ZEN / ĐỒ THƯỜNG!
     if (cfg.heroLevel > 0 && cfg.heroLevel < 80) {
@@ -33699,7 +33746,7 @@ static bool rolExecutePriorityDropWalk(
 
     // Nếu vật phẩm/Zen đã nằm gọn ngay dưới chân trong tầm nhặt tức thì (<= 2.15 ô với Zen/đồ thường, <= 1.75 ô với đồ quý):
     // để scanGroundDrops nhặt gọn trên đà đánh mà KHÔNG Halt ngắt nhịp xả skill diệt quái!
-    float walkCutoff = (chosenDrop->tier >= 3) ? 1.75f : 2.15f;
+    float walkCutoff = (chosenDrop->tier >= 3) ? 1.85f : 2.25f;
     if (chosenDrop->dist <= walkCutoff) {
         return false;
     }
@@ -34102,40 +34149,39 @@ static bool tryRunPatrolCombatOrLoot(
                               (s_lastScanMeleeCrowdCount >= 3 && heroHpPctStart < 82.0f) ||
                               (s_lastScanMeleeCrowdCount >= 2 && heroHpPctStart < 60.0f && cfg.heroLevel > 0 && cfg.heroLevel < 60));
 
-        bool woundedRangedCaution = (isRangedOrMagicHero && heroHpPctStart > 0.0f && heroHpPctStart < 60.0f && nearestKey >= 0);
-        bool needOverLvlRangedKite = (isRangedOrMagicHero && (fightingHigherLvlMon || woundedRangedCaution) &&
-                                      ((closestOverLvlDist <= 3.85f) ||
-                                       (closestOverLvlDist <= 4.85f && s_hnrShotsFiredOnSpot >= 1) ||
-                                       (closestOverLvlDist <= 5.40f && s_hnrShotsFiredOnSpot >= (1 + (int)(potPersona.seed & 1u)))));
-
         int meleeOverLvlGap = MAX(0, MAX(s_lastSelectedTargetMonLevel, s_lastScanDangerMon.monLevel) - (int)cfg.heroLevel);
+        bool woundedRangedCaution = (isRangedOrMagicHero && heroHpPctStart > 0.0f && heroHpPctStart < 62.0f && nearestKey >= 0);
+        bool needOverLvlRangedKite = (isRangedOrMagicHero && (fightingHigherLvlMon || woundedRangedCaution) &&
+                                      ((closestOverLvlDist <= 2.95f) ||
+                                       (closestOverLvlDist <= 4.35f && (heroHpPctStart < 82.0f || meleeOverLvlGap >= 6 || s_hnrShotsFiredOnSpot >= 2)) ||
+                                       (closestOverLvlDist <= 5.20f && s_hnrShotsFiredOnSpot >= (2 + (int)(potPersona.seed & 1u)))));
+
         bool needOverLvlMeleeKite = (!isRangedOrMagicHero && fightingHigherLvlMon &&
                                      ((heroHpPctStart < 54.0f && (heroUnderAtk || atkNear > 0)) ||
                                       (s_overLvlMeleeCloseCount >= 3 && heroHpPctStart < 72.0f) ||
                                       (meleeOverLvlGap >= 8 && heroHpPctStart < 82.0f && s_hnrShotsFiredOnSpot >= 2)));
 
-        // CHIẾN THUẬT HIT-AND-RUN CHỦ ĐỘNG CHO ELF CẦM CUNG/NỎ (BẮN & DI CHUYỂN GIỮ KHOẢNG CÁCH BẤT KỂ ĐẦY MÁU HAY ÍT MÁU):
-        // - Khi quái áp sát <= 3.25 ô: bắn 1-2 phát (hoặc lùi ngay nếu quái đã dí sát <= 1.85 ô) rồi lách chéo/lùi ra 4.3..5.5 ô
-        // - Khi quái ở tầm trung 3.25..4.35 ô (đang đi vào): bắn 2-3 phát rồi lướt giữ cự ly xạ thủ
+        // CHIẾN THUẬT HIT-AND-RUN CHỦ ĐỘNG CHO ELF CẦM CUNG/NỎ (MƯỢT MÀ, KHÔNG NHẢY NHÓT SPAM KHI FULL MÁU):
         bool elfActiveHitAndRun = (usingBow && nearestKey >= 0 &&
                                    ((monDist <= 1.85f && (s_hnrShotsFiredOnSpot >= 1 || heroUnderAtk || atkNear > 0)) ||
-                                    (monDist <= 3.25f && s_hnrShotsFiredOnSpot >= MIN(2, s_hnrRequiredBurst)) ||
-                                    (monDist <= 4.35f && cfg.combatMode != 0 && s_hnrShotsFiredOnSpot >= MAX(2, s_hnrRequiredBurst))));
+                                    (monDist <= 2.95f && s_hnrShotsFiredOnSpot >= MAX(2, s_hnrRequiredBurst)) ||
+                                    (monDist <= 4.10f && cfg.combatMode != 0 && (heroHpPctStart < 78.0f || s_hnrShotsFiredOnSpot >= 3))));
 
         bool needNormalRangedHitRun = (!fightingHigherLvlMon && !woundedRangedCaution && !needCrowdKite) &&
                                       (elfActiveHitAndRun ||
                                        (isRangedOrMagicHero && !usingBow && nearestKey >= 0 && monDist <= 2.6f &&
                                         s_hnrShotsFiredOnSpot >= s_hnrRequiredBurst && heroHpPctStart < 75.0f));
 
-        // Khi quái đứng ở tầm xa 3.8..5.65 ô: Elf vẫn bắn 3-6 nhịp rồi bước lách ngang 1-2 ô trên cung tròn 4.3..5.5 ô (Hit & Move linh hoạt!)
+        // Khi quái đứng ở tầm xa 3.8..5.65 ô: Elf vẫn bắn 4-7 nhịp rồi bước lách ngang 1-2 ô trên cung tròn 4.3..5.5 ô (Hit & Move linh hoạt!)
         bool needOrganicStrafe = (isRangedOrMagicHero && cfg.combatMode != 0 &&
                                   !needCrowdKite && !needOverLvlRangedKite && !needNormalRangedHitRun &&
                                   nearestKey >= 0 && monDist >= 3.6f && monDist <= 5.65f &&
                                   s_hnrShotsFiredOnSpot >= s_strafeRequiredBurst &&
                                   (now - s_lastStrafeTime >= s_nextStrafeCooldown));
 
-        bool urgentCloseKite = ((needOverLvlRangedKite && closestOverLvlDist <= 3.85f) || (usingBow && monDist <= 2.15f));
-        double effKiteCd = urgentCloseKite ? 0.36 : s_nextKiteCooldown;
+        bool urgentCloseKite = ((needOverLvlRangedKite && (closestOverLvlDist <= 2.95f || heroHpPctStart < 60.0f)) ||
+                                (usingBow && (monDist <= 1.95f || heroHpPctStart < 58.0f)));
+        double effKiteCd = urgentCloseKite ? 0.42 : MAX(0.90, s_nextKiteCooldown);
 
         if ((needCrowdKite || needOverLvlRangedKite || needOverLvlMeleeKite || needNormalRangedHitRun) &&
             (now - s_lastKiteStepTime >= effKiteCd)) {
@@ -34205,18 +34251,18 @@ static bool tryRunPatrolCombatOrLoot(
                 if (bestKite.x > 0 && bestKite.y > 0) {
                     s_lastKiteStepTime = now;
                     if (needOverLvlRangedKite) {
-                        s_nextKiteCooldown = rolHumanRand(0.46, 0.78);
+                        s_nextKiteCooldown = rolHumanRand(0.88, 1.48);
                         s_kiteCommitUntil = now + rolHumanRand(0.42, 0.62);
-                        s_hnrRequiredBurst = 1 + (int)arc4random_uniform(2);
+                        s_hnrRequiredBurst = 2 + (int)arc4random_uniform(2);
                     } else if (needOverLvlMeleeKite) {
                         s_nextKiteCooldown = rolHumanRand(1.80, 3.10);
                         s_kiteCommitUntil = now + rolHumanRand(0.45, 0.68);
                         s_hnrMeleeBurstReq = 2 + (int)arc4random_uniform(2);
                     } else if (usingBow) {
-                        // Nhịp Hit-and-Run đặc trưng của Elf: bắn 1-3 phát -> lướt giữ tầm 0.40..0.60s -> xoay mặt bắn tiếp!
-                        s_nextKiteCooldown = needCrowdKite ? rolHumanRand(0.62, 1.05) : rolHumanRand(0.78, 1.48);
-                        s_kiteCommitUntil = now + rolHumanRand(0.40, 0.60);
-                        s_hnrRequiredBurst = 1 + (int)arc4random_uniform(3); // 1..3 phát biến thiên tự nhiên
+                        // Nhịp Hit-and-Run đặc trưng của Elf: bắn 2-4 phát -> lướt giữ tầm 0.42..0.62s -> xoay mặt bắn tiếp!
+                        s_nextKiteCooldown = needCrowdKite ? rolHumanRand(0.75, 1.25) : rolHumanRand(1.05, 1.85);
+                        s_kiteCommitUntil = now + rolHumanRand(0.42, 0.62);
+                        s_hnrRequiredBurst = 2 + (int)arc4random_uniform(3); // 2..4 phát biến thiên tự nhiên
                     } else {
                         s_nextKiteCooldown = needCrowdKite ? rolHumanRand(1.8, 2.9) : rolHumanRand(2.2, 3.8);
                         s_kiteCommitUntil = now + rolHumanRand(0.52, 0.75);
@@ -34954,7 +35000,16 @@ static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg
 
     ensurePlaySessionBreakScheduleInitialized();
     NSTimeInterval nowUnix = [[NSDate date] timeIntervalSince1970];
-    if (s_nextScheduledBreakUnix <= 0 || nowUnix < s_nextScheduledBreakUnix) return false;
+    bool spontaneousMealBreak = false;
+    static double s_lastMealBreakCheckUnix = 0;
+    if (bioBrk.phase == ROLCircMealOrFocus && (nowUnix - s_playSessionStartUnix >= 2280.0) &&
+        (nowUnix - s_lastMealBreakCheckUnix >= 420.0)) {
+        s_lastMealBreakCheckUnix = nowUnix;
+        if (arc4random_uniform(100) < 28) {
+            spontaneousMealBreak = true;
+        }
+    }
+    if (!spontaneousMealBreak && (s_nextScheduledBreakUnix <= 0 || nowUnix < s_nextScheduledBreakUnix)) return false;
     if (isHeroActivelyTakingDamage()) return false;
 
     // Nếu tới hạn thoát nghỉ đúng lúc người chơi đang ngủ sâu (00:21..06:15 bio) và đang treo MU Helper êm:
@@ -35022,38 +35077,46 @@ static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
     ROLSettings *cfgG = [ROLSettings shared];
     bool helperDriving = (cfgG && cfgG.combatMode == 0 && cfgG.enableMuHelper);
 
-    // Chọn loại cử chỉ không lặp (0=bezier pan, 1=peek&return, 2=neutral tap/sky drift, 3=double-tap / joy nudge)
-    static int s_recentGestureKinds[4] = { -1, -1, -1, -1 };
+    // Chọn loại cử chỉ không lặp (0=bezier pan, 1=peek&return, 2=neutral tap/double-tap, 3=joy nudge, 4=two-step look, 5=edge focus glance)
+    static int s_recentGestureKinds[6] = { -1, -1, -1, -1, -1, -1 };
     static int s_recentGestureIdx = 0;
-    int lastG1 = s_recentGestureKinds[(s_recentGestureIdx + 3) % 4];
-    int lastG2 = s_recentGestureKinds[(s_recentGestureIdx + 2) % 4];
+    int lastG1 = s_recentGestureKinds[(s_recentGestureIdx + 5) % 6];
+    int lastG2 = s_recentGestureKinds[(s_recentGestureIdx + 4) % 6];
+    int lastG3 = s_recentGestureKinds[(s_recentGestureIdx + 3) % 6];
     int gKind = 0;
-    for (int tries = 0; tries < 10; tries++) {
+    for (int tries = 0; tries < 14; tries++) {
         uint32_t roll = arc4random_uniform(100);
         int cand = 0;
         if (helperDriving) {
-            // Khi Helper chạy tại chỗ: đa dạng xoay nhìn 1 phía (0), ngó sang rồi liếc lại (1), hoặc nhích nhẹ góc nhìn (2/3) mà tuyệt đối không tap ground/joystick!
-            if (roll < 42) cand = 0;
-            else if (roll < 74) cand = 1;
+            if (roll < 36) cand = 0;
+            else if (roll < 64) cand = 1;
+            else if (roll < 84) cand = 4;
             else cand = 2;
         } else {
-            uint32_t totW = MAX(1u, (uint32_t)persona.weightPan + (uint32_t)persona.weightPeek + (uint32_t)persona.weightTap + (uint32_t)persona.weightJoy);
+            uint32_t totW = MAX(1u, (uint32_t)persona.weightPan + (uint32_t)persona.weightPeek +
+                                    (uint32_t)persona.weightTap + (uint32_t)persona.weightJoy + 26u);
             uint32_t wRoll = arc4random_uniform(totW);
             uint32_t c1 = persona.weightPan;
             uint32_t c2 = c1 + persona.weightPeek;
             uint32_t c3 = c2 + persona.weightTap;
+            uint32_t c4 = c3 + persona.weightJoy;
+            uint32_t c5 = c4 + 16u;
             if (wRoll < c1) cand = 0;
             else if (wRoll < c2) cand = 1;
             else if (wRoll < c3) cand = 2;
-            else cand = 3;
+            else if (wRoll < c4) cand = 3;
+            else if (wRoll < c5) cand = 4;
+            else cand = 5;
         }
-        if (!(cand == lastG1 && cand == lastG2) && (tries >= 5 || cand != lastG1)) {
+        bool altPair = (cand == lastG2 && lastG1 != cand);
+        bool triRepeat = (cand == lastG3 && lastG1 != lastG2);
+        if (cand != lastG1 && (!altPair || tries >= 7) && (!triRepeat || tries >= 10)) {
             gKind = cand;
             break;
         }
         gKind = cand;
     }
-    s_recentGestureKinds[s_recentGestureIdx % 4] = gKind;
+    s_recentGestureKinds[s_recentGestureIdx % 6] = gKind;
     s_recentGestureIdx++;
 
     if (gKind == 0 || (helperDriving && gKind == 2)) {
@@ -35113,6 +35176,39 @@ static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
                 }
             });
         }
+    } else if (gKind == 4) {
+        // Hai nhịp vuốt xoay góc nhìn đổi hướng ngón cái liên tiếp không đều nhau
+        float u1 = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.07, 0.07));
+        float v1 = clampSafeGroundV(persona.panCenterV + (float)rolHumanRand(-0.06, 0.06));
+        float dir1 = (arc4random_uniform(2) == 0) ? 1.0f : -1.0f;
+        float u2 = clampSafeGroundU(u1 + dir1 * (float)rolHumanRand(0.065, 0.145));
+        float v2 = clampSafeGroundV(v1 + dir1 * 0.08f * persona.camSwipeSlope + (float)rolHumanRand(-0.045, 0.045));
+        injectHumanSwipe(u1, v1, u2, v2, @"human_two_seg_1", false);
+        s_humanSimActionCount++;
+        s_humanAmbientActionCount++;
+        s_humanSimLastAction = [NSString stringWithFormat:@"pan2seg(%.2f->%.2f)", u1, u2];
+        double pause2 = rolHumanRand(0.28, 0.82) * (double)persona.tempoScale;
+        float dir2 = (arc4random_uniform(100) < 65) ? dir1 : -dir1;
+        float bu1 = clampSafeGroundU(u2 + (float)rolHumanRand(-0.04, 0.04));
+        float bv1 = clampSafeGroundV(v2 + (float)rolHumanRand(-0.04, 0.04));
+        float bu2 = clampSafeGroundU(bu1 + dir2 * (float)rolHumanRand(0.055, 0.130));
+        float bv2 = clampSafeGroundV(bv1 + (float)rolHumanRand(-0.065, 0.065));
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(pause2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!isUserManuallyInteracting()) {
+                injectHumanSwipe(bu1, bv1, bu2, bv2, @"human_two_seg_2", false);
+            }
+        });
+    } else if (gKind == 5) {
+        // Chạm nhẹ kiểm tra vùng nút đánh/bình máu ở góc tự nhiên theo tay cầm từng máy
+        bool useAtkZone = (arc4random_uniform(100) < 58);
+        float u = useAtkZone ? fminf(0.83f, fmaxf(0.55f, persona.atkZoneU + (float)rolHumanRand(-0.05, 0.05)))
+                             : fminf(0.66f, fmaxf(0.35f, persona.potZoneU + (float)rolHumanRand(-0.05, 0.05)));
+        float v = useAtkZone ? fminf(0.66f, fmaxf(0.39f, persona.atkZoneV + (float)rolHumanRand(-0.05, 0.05)))
+                             : fminf(0.63f, fmaxf(0.45f, persona.potZoneV + (float)rolHumanRand(-0.04, 0.04)));
+        injectHumanTouch(u, v, @"human_edge_focus", false);
+        s_humanSimActionCount++;
+        s_humanAmbientActionCount++;
+        s_humanSimLastAction = [NSString stringWithFormat:@"edge_tap(%.2f,%.2f)", u, v];
     } else {
         float u1 = (float)rolHumanRand(persona.joyCenterU - 0.022, persona.joyCenterU + 0.022);
         float v1 = (float)rolHumanRand(persona.joyCenterV - 0.026, persona.joyCenterV + 0.026);
@@ -39690,7 +39786,7 @@ run_main_fsm:
 
                 // Từ Lv >= 35 hoặc map >= Devias 3 (hoặc SuperVip/non-farmer): Dùng thuần MU Helper đánh + nhặt đồ gốc của game!
                 bool isDevias3PlusSpotFarmer = (cfg.isFarmer && isMapAtOrAboveDevias3(cfg.targetMapName, cfg.selectedLevelPreset));
-                bool usePureHelperMode = (cfg.enableMuHelper && (cfg.heroLevel >= 35 || isDevias3PlusSpotFarmer || cfg.heroLevel == 0 || (!cfg.isFarmer && isSuperVipAccount(cfg))));
+                bool usePureHelperMode = (cfg.enableMuHelper && (cfg.heroLevel >= 28 || isDevias3PlusSpotFarmer || cfg.heroLevel == 0 || (!cfg.isFarmer && isSuperVipAccount(cfg))));
                 if (usePureHelperMode) {
                     static int s_spotLootKey = -1;
                     static NSTimeInterval s_spotLootSeenAt = 0;
@@ -39743,7 +39839,7 @@ run_main_fsm:
                     // CHU KỲ PHA 2 (CẮM MU HELPER TẠI BÃI QUÁI ĐÔNG):
                     // Đứng cắm MU Helper trong một khoảng thời gian random không lặp lại; hết giờ (hoặc bãi vắng quái / bị KS) -> bật sáng màn hình & chuyển sang đi Tuần Tra!
                     bool isHybridFarmerHere = (cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) &&
-                        (isDevias3PlusSpotFarmer || (cfg.heroLevel >= 35 && s_statsArmorPieces >= 4)));
+                        (isDevias3PlusSpotFarmer || (cfg.heroLevel >= 28 && s_statsArmorPieces >= 3)));
                     if (isHybridFarmerHere && !inTownSafe && !inSafeZone && curMapIdx == targetMapIdx) {
                         if (!s_hybridInHelperPhase || s_hybridPhaseStart == 0) {
                             s_hybridInHelperPhase = true;
@@ -40058,7 +40154,7 @@ run_main_fsm:
                 bool hybridPatrolEligible = (cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) &&
                     !inTownSafe && !inSafeZone && curMapPatrolH == tgtMapPatrolH &&
                     (isMapAtOrAboveDevias3(cfg.targetMapName, cfg.selectedLevelPreset) ||
-                     (cfg.heroLevel >= 35 && s_statsArmorPieces >= 4)));
+                     (cfg.heroLevel >= 28 && s_statsArmorPieces >= 3)));
                 if (hybridPatrolEligible) {
                     if (s_hybridInHelperPhase || s_hybridPhaseStart == 0) {
                         ROLHumanPersona hpInit = getHumanPersona(cfg);
@@ -40092,8 +40188,8 @@ run_main_fsm:
                             if ((int)cfg.selectedLevelPreset >= 0 && (int)cfg.selectedLevelPreset < g_levelPatrolPresetCount) {
                                 populateLevelPatrolPreset(cfg, (int)cfg.selectedLevelPreset);
                             }
-                            static double s_lastDayExtraRoamSec = 410.0;
-                            double extraRoamSec = rolNextUniqueShortRange(265.0, 690.0, &s_lastDayExtraRoamSec, 48.0);
+                            static double s_lastDayExtraRoamSec = 260.0;
+                            double extraRoamSec = rolNextUniqueShortRange(150.0, 390.0, &s_lastDayExtraRoamSec, 36.0);
                             s_hybridInHelperPhase = false;
                             s_hybridPhaseStart = now;
                             s_hybridPhaseDurationSec = extraRoamSec;
