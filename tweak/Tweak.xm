@@ -7387,20 +7387,27 @@ static inline bool isAutoSupplyFarmer(ROLSettings *cfg) {
 }
 
 static bool syncDkFarmerProfileIfNeeded(void *self, ROLSettings *cfg) {
-    if (!cfg || !cfg.isFarmer || !isHeroDarkKnightClass(cfg)) return false;
+    if (!cfg || !isHeroDarkKnightClass(cfg)) return false;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSString *heroKey = (cfg.characterName.length > 0) ? cfg.characterName : @"default";
-    NSString *initKey = [NSString stringWithFormat:@"ROL_DkFarmerStatDefaultV1_%@", heroKey];
+    NSString *initKey = [NSString stringWithFormat:@"ROL_DkFarmerStatDefaultV2_%@", heroKey];
     bool initializedBefore = [defaults boolForKey:initKey];
     bool changed = false;
 
-    // DK Farmer mặc định tăng Strength (0) khi lên level
+    // Mọi DK mặc định ưu tiên Strength (0) (chỉ đệm AGI đủ đeo đồ trong smartStats)
     if (!initializedBefore) {
         if (cfg.selectedStatType != 0) {
             cfg.selectedStatType = 0;
             changed = true;
         }
         [defaults setBool:YES forKey:initKey];
+    }
+    if (!cfg.isFarmer) {
+        if (changed || !initializedBefore) {
+            [defaults synchronize];
+            [cfg save];
+        }
+        return changed;
     }
     // DK Farmer không bao giờ cần mua cung tên
     if (cfg.buyArrows) {
@@ -10737,6 +10744,66 @@ static void getElfPendingCrossbowStatTargets(void *login, ROLSettings *cfg, int 
     if (outHasCrossbowSkillInBag) *outHasCrossbowSkillInBag = bagXbowSkill;
     if (outNeedStr) *outNeedStr = targetStr;
     if (outNeedAgi) *outNeedAgi = targetAgi;
+}
+
+static int getDkPendingGearAgiTarget(void *login, ROLSettings *cfg, int curStr, int curAgi) {
+    if (!login || (uintptr_t)login < 0x100000000 || g_offset_invSlots == 0) return 0;
+    void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
+    if (!invSlots || (uintptr_t)invSlots < 0x100000000) return 0;
+    uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
+    if (numSlots <= 12) return 0;
+    uint32_t maxUnlocked = getUnlockedInvSlotLimit(login, numSlots);
+
+    int equippedScore[12] = {0};
+    for (uint32_t es = 0; es < 12 && es < numSlots; es++) {
+        void *eObj = ((void **)((uintptr_t)invSlots + 0x20))[es];
+        if (!eObj || (uintptr_t)eObj < 0x100000000) continue;
+        int16_t et = getItemTypeFromByteObj(eObj);
+        if (et < 0 || isQuiverItem(et, eObj)) continue;
+        int ecat = et / 512, esub = et % 512;
+        uint8_t *eraw = (uint8_t *)((uintptr_t)eObj + 0x20);
+        int elvl = (eraw[1] >> 3) & 0x0F;
+        bool eluck = ((eraw[1] & 0x04) != 0);
+        int eopt3 = (eraw[1] & 0x03);
+        uint8_t eexc = eraw[3] & 0x3F;
+        bool eanc = ((eraw[4] & 0x0F) != 0);
+        equippedScore[es] = calculateClassItemQualityScore(ecat, esub, elvl, 0, 0, eexc, eluck, eopt3, eanc, @"Dark Knight");
+    }
+
+    int needAgi = 0;
+    int bestGapFound = 9999;
+    for (uint32_t s = 12; s < maxUnlocked; s++) {
+        void *bObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
+        if (!bObj || (uintptr_t)bObj < 0x100000000) continue;
+        int16_t bt = getItemTypeFromByteObj(bObj);
+        if (bt < 0 || isQuiverItem(bt, bObj)) continue;
+        int bcat = bt / 512, bsub = bt % 512;
+        int dstSlot = -1;
+        if (bcat >= 0 && bcat <= 3) dstSlot = (equippedScore[0] <= equippedScore[1]) ? 0 : 1;
+        else if (bcat >= 7 && bcat <= 11) dstSlot = bcat;
+        else continue;
+
+        uint8_t *braw = (uint8_t *)((uintptr_t)bObj + 0x20);
+        int blvl = (braw[1] >> 3) & 0x0F;
+        bool bluck = ((braw[1] & 0x04) != 0);
+        int bopt3 = (braw[1] & 0x03);
+        uint8_t bexc = braw[3] & 0x3F;
+        bool banc = ((braw[4] & 0x0F) != 0);
+        int sc = calculateClassItemQualityScore(bcat, bsub, blvl, 0, 0, bexc, bluck, bopt3, banc, @"Dark Knight");
+        if (sc <= equippedScore[dstSlot]) continue;
+
+        int rS = 0, rA = 0, rE = 0, rL = 0;
+        getByteObjItemRequirements(bObj, &rS, &rA, &rE, &rL, NULL);
+        if (rL > 0 && cfg && cfg.heroLevel > 0 && cfg.heroLevel < rL) continue;
+        if (rA > curAgi && rA <= 260 && (rS <= 0 || curStr >= rS)) {
+            int agiGap = rA - curAgi;
+            if (agiGap < bestGapFound) {
+                bestGapFound = agiGap;
+                needAgi = rA;
+            }
+        }
+    }
+    return needAgi;
 }
 
 static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, NSTimeInterval now) {
@@ -36732,28 +36799,26 @@ static void hook_GameBootstrap_Update(void *self) {
                             else if (curAgi < 80) sType = 1;
                             else sType = 3;
                         } else if ([hClass containsString:@"knight"] || [hClass containsString:@"chiến binh"] || [hClass containsString:@"blade"]) {
-                            if (cfg.isFarmer) {
-                                loadDkShopWeaponCacheIfNeeded(cfg);
-                                bool dualSerpent = false, dualFinal = false;
-                                getDkHeroWeaponBuildState(self, loginPtr, NULL, NULL, &dualSerpent, &dualFinal);
-                                if (!dualSerpent) {
-                                    // Đệm nhẹ AGI (32 rồi 44) ở giai đoạn tân thủ Lorencia để đủ điều kiện mặc đủ Giáp Bronze/Scale + Kiếm 1 tay tốc độ chém nhanh & tăng tỷ lệ đánh trúng!
-                                    if (curStr < 55) sType = 0;
-                                    else if (curAgi < 32) sType = 1;
-                                    else if (curStr < 95) sType = 0;
-                                    else if (curAgi < 44) sType = 1;
-                                    else sType = 0;
-                                } else if (!dualFinal) {
-                                    int targetFinalAgi = (s_dkTopShop1HReqAgi > 0) ? s_dkTopShop1HReqAgi : 74;
-                                    int targetFinalStr = (s_dkTopShop1HReqStr > 0) ? s_dkTopShop1HReqStr : 106;
-                                    if (curAgi < targetFinalAgi) sType = 1;
-                                    else if (curStr < targetFinalStr) sType = 0;
-                                    else sType = 0;
-                                } else {
-                                    sType = 0;
-                                }
+                            // MỌI DK (dù bật hay tắt isFarmer): CHỈ tăng AGI vừa đủ đeo vũ khí/giáp, toàn bộ điểm còn lại dồn 100% vào STR!
+                            loadDkShopWeaponCacheIfNeeded(cfg);
+                            bool dualSerpent = false, dualFinal = false;
+                            getDkHeroWeaponBuildState(self, loginPtr, NULL, NULL, &dualSerpent, &dualFinal);
+                            int pendingBagAgi = getDkPendingGearAgiTarget(loginPtr, cfg, curStr, curAgi);
+                            if (pendingBagAgi > curAgi && curStr >= 55) {
+                                sType = 1;
+                            } else if (!dualSerpent) {
+                                // Chỉ đệm đủ AGI đeo đồ shop tân thủ (32 rồi 44 khi STR đạt mốc 55/95), còn lại dồn thẳng STR!
+                                if (curStr < 55) sType = 0;
+                                else if (curAgi < 32) sType = 1;
+                                else if (curStr < 95) sType = 0;
+                                else if (curAgi < 44) sType = 1;
+                                else sType = 0;
+                            } else if (!dualFinal) {
+                                int targetFinalAgi = (s_dkTopShop1HReqAgi > 0) ? s_dkTopShop1HReqAgi : 74;
+                                if (curAgi < targetFinalAgi) sType = 1;
+                                else sType = 0;
                             } else {
-                                sType = (curStr < curAgi * 1.5) ? 0 : 1;
+                                sType = 0;
                             }
                         }
                     }
