@@ -7143,6 +7143,19 @@ static void markHotspotCrowded(int mapId, TileCoord coord, NSTimeInterval until)
     }
 }
 
+static bool rolHasVerifiedContinuousHotspotNear(int mapId, TileCoord coord, NSTimeInterval now) {
+    loadLearnedHotspotsIfNeeded();
+    for (int i = 0; i < s_learnedHotspotCount; i++) {
+        if (s_learnedHotspots[i].mapId == mapId && now >= s_learnedHotspots[i].crowdedUntil) {
+            float d = hypotf((float)(s_learnedHotspots[i].coord.x - coord.x), (float)(s_learnedHotspots[i].coord.y - coord.y));
+            if (d <= 8.5f && (s_learnedHotspots[i].waveCount >= 2 || s_learnedHotspots[i].densityScore >= 3.3f)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static int countRecentDeathsWithin(NSTimeInterval now, NSTimeInterval windowSec) {
     int cnt = 0;
     for (int i = 0; i < s_deathLoopCount && i < 8; i++) {
@@ -14600,7 +14613,28 @@ static double s_hybridDynKsTolSec = 14.5;
 static double s_hybridDynEmptyTolSec = 32.0;
 static double s_hybridDynSparseTolSec = 78.0;
 static bool s_nightSleepSpotLocked = false;
+static bool s_nightSleepVerifyPending = false;
+static NSTimeInterval s_nightSleepVerifyStartAt = 0;
+static double s_nightSleepVerifyDurSec = 26.0;
+static int s_nightSleepVerifyPeakMons = 0;
+static int s_nightSleepVerifyDenseHits = 0;
+static int s_nightSleepVerifySamples = 0;
+static int s_nightSleepVerifyCompHits = 0;
+static int s_nightSleepVerifyTries = 0;
+static TileCoord s_nightSleepVerifyAnchor = {0, 0};
 static NSTimeInterval s_lastHybridPatrolScanAt = 0;
+
+static void rolResetNightSleepVerification(TileCoord anchor) {
+    s_nightSleepSpotLocked = false;
+    s_nightSleepVerifyPending = true;
+    s_nightSleepVerifyStartAt = 0;
+    s_nightSleepVerifyDurSec = rolHumanRand(22.0, 35.0);
+    s_nightSleepVerifyPeakMons = 0;
+    s_nightSleepVerifyDenseHits = 0;
+    s_nightSleepVerifySamples = 0;
+    s_nightSleepVerifyCompHits = 0;
+    s_nightSleepVerifyAnchor = anchor;
+}
 
 static NSTimeInterval s_spotScoutWindowStart = 0;
 static NSTimeInterval s_spotScoutWindowSec = 0;
@@ -14787,6 +14821,8 @@ static void rolResetSpotScoutSession(const char *reason) {
     bool hadState = (s_hybridPhaseStart > 0 || s_spotScoutWindowStart > 0 || s_bestScoutSpot.x > 0);
     s_hybridInHelperPhase = false;
     s_nightSleepSpotLocked = false;
+    s_nightSleepVerifyPending = false;
+    s_nightSleepVerifyStartAt = 0;
     s_hybridPhaseStart = 0;
     s_hybridPhaseDurationSec = 0;
     s_hybridPatrolExtendCount = 0;
@@ -27136,6 +27172,8 @@ static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
     cfg.combatMode = 2;
     s_hybridInHelperPhase = false;
     s_nightSleepSpotLocked = false;
+    s_nightSleepVerifyPending = false;
+    s_nightSleepVerifyStartAt = 0;
     s_hybridPhaseStart = 0;
     s_hybridPhaseDurationSec = 0;
     s_hybridPatrolExtendCount = 0;
@@ -34649,13 +34687,15 @@ static bool tryRunPatrolCombatOrLoot(
     }
 
     // ==============================================================================
-    // GIAI ĐOẠN 2: CHIẾN THUẬT HIT-AND-RUN THÔNG MINH HẠ QUÁI VƯỢT CẤP KHÔNG CHẾT (CẢ ĐÁNH XA & CẬN CHIẾN!)
-    //  - Đánh xa / Phép (Elf, DW): Khi gặp quái cấp cao hơn nhân vật, chủ động giữ khoảng cách an toàn 4.8-6.2 ô ngay từ 100% HP:
-    //    bắn 1-2 nhịp rồi lùi chéo 3.5-5.0 ô trước khi quái chạm tầm cận chiến (<= 3.6..4.3 ô), quay lại bắn tiếp liên hoàn đến chết!
-    //  - Cận chiến (DK): Khi gặp quái cấp cao hơn nhân vật, chém 1-2 chiêu rồi lách chéo ra ngoài 3-4 ô (né nhịp vung đòn & tách bầy quái),
-    //    sau đó lao vào chém nhịp kế tiếp để hạ quái vượt cấp mà không đứng tank mất máu chết!
+    // GIAI ĐOẠN 2: CHIẾN THUẬT HIT-AND-RUN THÔNG MINH CHO ĐÁNH XA / PHÉP (ELF, DW)
+    // - Cận chiến DK áp sát trực tiếp mục tiêu, KHÔNG dùng Hit-and-Run lùi bước khi đang đánh!
     // ==============================================================================
-    bool allowSmartHitAndRun = ((cfg.combatMode != 0 || fightingHigherLvlMon) &&
+    if (isHeroDarkKnightClass(cfg)) {
+        s_kiteCommitUntil = 0;
+        s_kiteCommitTarget = (TileCoord){ 0, 0 };
+    }
+    bool allowSmartHitAndRun = (!isHeroDarkKnightClass(cfg) &&
+                                (cfg.combatMode != 0 || fightingHigherLvlMon) &&
                                 !isInsideTownSafezone(curM, cfg.currentCoord));
     if (allowSmartHitAndRun && (isRangedOrMagicHero || fightingHigherLvlMon)) {
         static NSTimeInterval s_lastKiteStepTime = 0;
@@ -40408,31 +40448,77 @@ run_main_fsm:
                             s_hybridPhaseDurationSec = rolNextUniqueHybridDuration(true, hpC.seed);
                             rolUpdateDynamicHelperTolerances(canNightSleepSpot);
                             if (canNightSleepSpot) {
-                                s_nightSleepSpotLocked = true;
-                                recordVietnamNightSleepCampSpot(cfg, validAnchor, curMapIdx);
+                                rolResetNightSleepVerification(validAnchor);
                             }
-                            ROL_Log(@"[ROLAuto HybridCycle] 🎯 Bắt đầu pha CẮM MU HELPER tại (%d,%d) trong %.2f phút (%.1fs, KS=%.1fs, empty=%.1fs, sparse=%.1fs, night=%d)!",
+                            ROL_Log(@"[ROLAuto HybridCycle] 🎯 Bắt đầu pha CẮM MU HELPER tại (%d,%d) trong %.2f phút (%.1fs, KS=%.1fs, empty=%.1fs, sparse=%.1fs, nightVerify=%d)!",
                                     validAnchor.x, validAnchor.y, s_hybridPhaseDurationSec / 60.0, s_hybridPhaseDurationSec,
                                     s_hybridDynKsTolSec, s_hybridDynEmptyTolSec, s_hybridDynSparseTolSec, canNightSleepSpot ? 1 : 0);
-                        } else if (canNightSleepSpot && !s_nightSleepSpotLocked) {
-                            // Mới chuyển sang khung giờ ngủ 4-8h trong khi đang cắm sẵn ở bãi -> gia hạn sang giấc ngủ đêm nếu bãi đủ đông, ngược lại đi tìm bãi đông hơn!
-                            s_nightSleepSpotLocked = true;
-                            s_hybridPhaseStart = now;
-                            s_hybridPhaseDurationSec = MAX(600.0, nightSpotSt.remainingSec);
+                        } else if (canNightSleepSpot && !s_nightSleepSpotLocked && !s_nightSleepVerifyPending) {
+                            // Mới bước vào khung giờ ngủ đêm 4-8h khi đang ở chế độ cắm bãi -> kiểm tra kỹ bãi hiện tại trước khi khóa giấc ngủ!
+                            rolResetNightSleepVerification(validAnchor);
                             rolUpdateDynamicHelperTolerances(true);
-                            recordVietnamNightSleepCampSpot(cfg, validAnchor, curMapIdx);
-                            ROL_Log(@"[ROLNightSleep] 🌙 Nâng pha Helper hiện tại tại (%d,%d) thành chế độ NGỦ ĐÊM [%s..%s VN] (còn %.1f phút)!",
-                                    validAnchor.x, validAnchor.y, nightSpotSt.sleepStartLabel, nightSpotSt.sleepEndLabel, s_hybridPhaseDurationSec / 60.0);
+                            ROL_Log(@"[ROLNightSleep] 🔍 Bắt đầu kiểm tra kỹ bãi (%d,%d) trong %.0fs trước khi khóa Helper ngủ đêm [%s..%s VN]!",
+                                    validAnchor.x, validAnchor.y, s_nightSleepVerifyDurSec, nightSpotSt.sleepStartLabel, nightSpotSt.sleepEndLabel);
                         }
 
                         static NSTimeInterval s_lastSpotCompScan = 0;
                         static int s_cachedSpotCompCount = 0;
+                        bool verifyFailedLeave = false;
+                        bool verifyCrowdedFail = false;
                         if (now - s_lastSpotCompScan >= 2.0) {
                             s_lastSpotCompScan = now;
                             s_cachedSpotCompCount = countCompetingPlayersInArea(self, 10, false, NULL, NULL);
                             if (s_cachedSpotCompCount == 0 && effectiveMonCnt >= 2) {
                                 rolRecordHybridSpotSample(curMapIdx, validAnchor, effectiveMonCnt, now);
                                 recordDenseMonsterObservation(curMapIdx, validAnchor, effectiveMonCnt, now);
+                            }
+                            if (canNightSleepSpot && !s_nightSleepSpotLocked && s_nightSleepVerifyPending && distFromAnchor <= 6.5f) {
+                                if (s_nightSleepVerifyAnchor.x != validAnchor.x || s_nightSleepVerifyAnchor.y != validAnchor.y) {
+                                    rolResetNightSleepVerification(validAnchor);
+                                }
+                                if (s_nightSleepVerifyStartAt == 0) {
+                                    s_nightSleepVerifyStartAt = now;
+                                    ROL_Log(@"[ROLNightSleep] 🔍 Đã tới bãi ứng viên (%d,%d) -> Đứng đánh kiểm tra kỹ mật độ & KS trong %.0fs...",
+                                            validAnchor.x, validAnchor.y, s_nightSleepVerifyDurSec);
+                                }
+                                s_nightSleepVerifySamples++;
+                                if (s_cachedSpotCompCount > 0) s_nightSleepVerifyCompHits++;
+                                if (effectiveMonCnt > s_nightSleepVerifyPeakMons) s_nightSleepVerifyPeakMons = effectiveMonCnt;
+                                if (effectiveMonCnt >= 2 || isPlrAtk || isHeroActivelyTakingDamage()) {
+                                    s_nightSleepVerifyDenseHits++;
+                                }
+                                if (s_nightSleepVerifyCompHits >= 2) {
+                                    verifyFailedLeave = true;
+                                    verifyCrowdedFail = true;
+                                    ROL_Log(@"[ROLNightSleep] ❌ Kiểm tra bãi (%d,%d) KHÔNG ĐẠT (có người KS %d lần) -> Đi tìm bãi khác!",
+                                            validAnchor.x, validAnchor.y, s_nightSleepVerifyCompHits);
+                                } else if (s_nightSleepVerifyStartAt > 0 && (now - s_nightSleepVerifyStartAt >= s_nightSleepVerifyDurSec)) {
+                                    int reqPeak = (s_nightSleepVerifyTries < 3) ? 3 : 2;
+                                    bool hasCont = rolHasVerifiedContinuousHotspotNear(curMapIdx, validAnchor, now);
+                                    bool passed = (s_nightSleepVerifyCompHits <= 1) &&
+                                                  (s_nightSleepVerifyPeakMons >= reqPeak ||
+                                                   (s_nightSleepVerifyPeakMons >= 2 && (s_nightSleepVerifyDenseHits >= 3 || hasCont)));
+                                    if (passed) {
+                                        s_nightSleepSpotLocked = true;
+                                        s_nightSleepVerifyPending = false;
+                                        s_nightSleepVerifyTries = 0;
+                                        s_hybridPhaseStart = now;
+                                        s_hybridPhaseDurationSec = MAX(600.0, nightSpotSt.remainingSec);
+                                        rolUpdateDynamicHelperTolerances(true);
+                                        recordVietnamNightSleepCampSpot(cfg, validAnchor, curMapIdx);
+                                        ROL_Log(@"[ROLNightSleep] ✅ Bãi (%d,%d) ĐẠT chuẩn (peak=%d quái, dense=%d/%d mẫu, KS=0) -> KHÓA NGỦ HELPER %.2fh [%s..%s VN] (giữ cắm chuột suốt giấc ngủ)!",
+                                                validAnchor.x, validAnchor.y, s_nightSleepVerifyPeakMons, s_nightSleepVerifyDenseHits, s_nightSleepVerifySamples,
+                                                s_hybridPhaseDurationSec / 3600.0, nightSpotSt.sleepStartLabel, nightSpotSt.sleepEndLabel);
+                                        recordRolFarmEvent([NSString stringWithFormat:@"🌙 Khóa Helper ngủ (%d,%d | peak=%d, %.1fh)",
+                                                            validAnchor.x, validAnchor.y, s_nightSleepVerifyPeakMons, s_hybridPhaseDurationSec / 3600.0]);
+                                    } else {
+                                        verifyFailedLeave = true;
+                                        s_nightSleepVerifyTries++;
+                                        ROL_Log(@"[ROLNightSleep] ❌ Kiểm tra bãi (%d,%d) chưa đủ đông (peak=%d < %d, dense=%d/%d) -> Chuyển đi tìm bãi đông hơn (lần #%d)!",
+                                                validAnchor.x, validAnchor.y, s_nightSleepVerifyPeakMons, reqPeak,
+                                                s_nightSleepVerifyDenseHits, s_nightSleepVerifySamples, s_nightSleepVerifyTries);
+                                    }
+                                }
                             }
                         }
                         if (s_cachedSpotCompCount > 0) {
@@ -40445,27 +40531,30 @@ run_main_fsm:
                         if (nightWokeUp) {
                             markVietnamNightSleepCompleted(cfg, validAnchor, curMapIdx);
                             s_nightSleepSpotLocked = false;
+                            s_nightSleepVerifyPending = false;
                             ROL_Log(@"[ROLNightSleep] 🌅 Kết thúc giấc ngủ MU Helper tại (%d,%d) -> Thức dậy chuyển sang nhịp ban ngày!",
                                     validAnchor.x, validAnchor.y);
                         }
 
                         bool helperTimerDone = nightWokeUp || (s_hybridPhaseStart > 0 && (now - s_hybridPhaseStart >= s_hybridPhaseDurationSec));
-                        bool crowdedTooLong = (s_spotCompetitorPresentSince > 0 && (now - s_spotCompetitorPresentSince >= s_hybridDynKsTolSec));
+                        bool crowdedTooLong = verifyCrowdedFail || (s_spotCompetitorPresentSince > 0 && (now - s_spotCompetitorPresentSince >= s_hybridDynKsTolSec));
                         bool emptyTooLong = (s_pureHelperLastMonSeen > 0 && (now - s_pureHelperLastMonSeen >= s_hybridDynEmptyTolSec));
-                        bool sparseTooLong = (s_pureHelperLastMultiMonSeen > 0 && (now - s_pureHelperLastMultiMonSeen >= s_hybridDynSparseTolSec));
-                        // Nếu vừa bước vào giờ ngủ đêm mà đứng nhầm góc thưa quái (<2 quái >32s) -> đi tuần tra chọn ổ quái đông hơn!
-                        if (canNightSleepSpot && !sparseTooLong && (now - s_hybridPhaseStart >= 32.0) &&
-                            s_pureHelperLastMultiMonSeen > 0 && (now - s_pureHelperLastMultiMonSeen >= 32.0) &&
-                            effectiveMonCnt < 2) {
-                            sparseTooLong = true;
-                        }
+                        bool sparseTooLong = verifyFailedLeave || (s_pureHelperLastMultiMonSeen > 0 && (now - s_pureHelperLastMultiMonSeen >= s_hybridDynSparseTolSec));
 
-                        if (helperTimerDone || crowdedTooLong || emptyTooLong || sparseTooLong) {
+                        // Khi đã kiểm tra kỹ & khóa ngủ đêm (s_nightSleepSpotLocked == true):
+                        // TUYỆT ĐỐI giữ Helper cắm chuột suốt giấc ngủ dài như người thật, KHÔNG thức dậy hay bỏ bãi vì hết/thưa quái!
+                        bool shouldLeaveSpotNow = s_nightSleepSpotLocked
+                            ? helperTimerDone
+                            : (s_nightSleepVerifyPending
+                                ? (helperTimerDone || verifyFailedLeave)
+                                : (helperTimerDone || crowdedTooLong || emptyTooLong || sparseTooLong));
+
+                        if (shouldLeaveSpotNow) {
                             if (helperTimerDone && s_nightSleepSpotLocked) {
                                 markVietnamNightSleepCompleted(cfg, validAnchor, curMapIdx);
                                 s_nightSleepSpotLocked = false;
                             }
-                            if (crowdedTooLong || emptyTooLong || sparseTooLong) {
+                            if (verifyFailedLeave || (!s_nightSleepSpotLocked && (crowdedTooLong || emptyTooLong || sparseTooLong))) {
                                 double cdSec = crowdedTooLong ? rolHumanRand(320.0, 620.0) : rolHumanRand(180.0, 380.0);
                                 markSpotRelocationCooldown(validAnchor, now + cdSec);
                                 rolMarkHybridSpotCrowdedOrSparse(curMapIdx, validAnchor, crowdedTooLong, now + cdSec);
@@ -40487,6 +40576,8 @@ run_main_fsm:
                             ROLCircadianBioProfile bioToPatrol = getCircadianBioProfile(cfg);
                             s_hybridInHelperPhase = false;
                             s_nightSleepSpotLocked = false;
+                            s_nightSleepVerifyPending = false;
+                            s_nightSleepVerifyStartAt = 0;
                             s_hybridPhaseStart = now;
                             s_hybridPhaseDurationSec = rolNextUniqueHybridDuration(false, hpP.seed);
                             s_hybridPatrolExtendCount = 0;
@@ -40499,8 +40590,10 @@ run_main_fsm:
                             updateSmartPatrolAndHelperScreenBrightness(cfg, now);
 
                             const char *switchWhy = helperTimerDone ? "hết phiên cắm Helper" :
+                                                    (verifyCrowdedFail ? "kiểm tra bãi bị KS" :
+                                                    (verifyFailedLeave ? "kiểm tra bãi thưa quái" :
                                                     (crowdedTooLong ? "có người KS" :
-                                                    (emptyTooLong ? "bãi vắng quái" : "bãi ít quái <2 con"));
+                                                    (emptyTooLong ? "bãi vắng quái" : "bãi ít quái <2 con"))));
                             g_statusText = [NSString stringWithFormat:@"🗺️ Tuần tra dạo bãi (%s, ~%.1fp)...", rolCircadianPhaseName(bioToPatrol.phase), s_hybridPhaseDurationSec / 60.0];
                             ROL_Log(@"[ROLAuto HybridCycle] 🔄 Rời bãi (%d,%d) [%s | %s] -> Chuyển sang pha TUẦN TRA %.2f phút (%.1fs, dir=%d, màn hình giảm sáng tối đa)!",
                                     validAnchor.x, validAnchor.y, switchWhy, rolCircadianPhaseName(bioToPatrol.phase),
@@ -40813,8 +40906,7 @@ run_main_fsm:
                                 s_hybridPhaseDurationSec = rolNextUniqueHybridDuration(true, hpCamp.seed);
                                 rolUpdateDynamicHelperTolerances(canNightSleepPatrol);
                                 if (canNightSleepPatrol) {
-                                    s_nightSleepSpotLocked = true;
-                                    recordVietnamNightSleepCampSpot(cfg, pickedSpot, curMapPatrolH);
+                                    rolResetNightSleepVerification(pickedSpot);
                                 }
                                 s_bestScoutSpot = pickedSpot;
                                 s_bestScoutMapIdx = curMapPatrolH;
@@ -40829,12 +40921,13 @@ run_main_fsm:
                                 s_farmingStartTime = 0;
                                 s_batterySaverAutoEntered = false;
                                 float dToCamp = hypotf((float)(pickedSpot.x - cfg.currentCoord.x), (float)(pickedSpot.y - cfg.currentCoord.y));
-                                ROL_Log(@"[ROLAuto HybridCycle] 🎯 [%s | %s | VN=%.2fh] Hết %.2fp tuần tra -> Chọn bãi quái đông (%d,%d, ~%d quái, cách %.1f ô) bật MU Helper trong %.2f phút!",
+                                ROL_Log(@"[ROLAuto HybridCycle] 🎯 [%s | %s | VN=%.2fh] Hết %.2fp tuần tra -> Chọn bãi (%d,%d, ~%d quái, cách %.1f ô) %@!",
                                         rolCircadianPhaseName(bioNow.phase), rolNightSleepStateName(nightPatSt.state), nightPatSt.vnHourFrac,
-                                        patrolElapsed / 60.0, pickedSpot.x, pickedSpot.y, MAX(pickedMons, 2), dToCamp, s_hybridPhaseDurationSec / 60.0);
-                                recordRolFarmEvent([NSString stringWithFormat:@"🎯 Cắm Helper (%d,%d, ~%d quái, ~%.1fp, %s)",
-                                                    pickedSpot.x, pickedSpot.y, MAX(pickedMons, 2), s_hybridPhaseDurationSec / 60.0,
-                                                    canNightSleepPatrol ? "ngủ đêm VN" : rolCircadianPhaseName(bioNow.phase)]);
+                                        patrolElapsed / 60.0, pickedSpot.x, pickedSpot.y, MAX(pickedMons, 2), dToCamp,
+                                        canNightSleepPatrol ? @"chạy tới kiểm tra kỹ trước khi khóa ngủ Helper" : [NSString stringWithFormat:@"bật MU Helper trong %.2f phút", s_hybridPhaseDurationSec / 60.0]);
+                                recordRolFarmEvent([NSString stringWithFormat:@"🎯 %@ (%d,%d, ~%d quái)",
+                                                    canNightSleepPatrol ? @"Kiểm tra bãi ngủ" : @"Cắm Helper",
+                                                    pickedSpot.x, pickedSpot.y, MAX(pickedMons, 2)]);
                                 if (dToCamp > 3.2f) {
                                     g_corridorStepIdx = -1;
                                     g_botState = ROLBotStateNavigatingToSpot;
