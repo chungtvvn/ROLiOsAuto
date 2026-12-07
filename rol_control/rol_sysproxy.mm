@@ -1262,32 +1262,101 @@ static bool isAutoDimActive() {
 }
 
 static bool s_hwBacklightDimmedByDaemon = false;
+static bool s_savedAutoBrightKnown = false;
+static bool s_savedAutoBrightWasOn = true;
+
+@interface BrightnessSystemClient : NSObject
+- (BOOL)setProperty:(id)property forKey:(NSString *)key;
+- (id)copyPropertyForKey:(NSString *)key;
+@end
 
 static void syncHardwareBrightnessState(bool inGameNow) {
     bool wantDim = (inGameNow && isAutoDimActive());
     @try {
         static void *bksHandle = NULL;
         static void (*BKSBright)(float, int) = NULL;
+        static void (*BKSBrightImplicit)(float, int) = NULL;
+        static CFTypeRef (*BKSTxCreate)(CFAllocatorRef) = NULL;
         static float (*BKSGetBright)(void) = NULL;
-        if (!bksHandle) {
+        static void (*BKSSetAutoBright)(bool) = NULL;
+        static bool (*BKSIsAutoBright)(void) = NULL;
+        static void *cbHandle = NULL;
+        static id cbClient = nil;
+        static bool s_inited = false;
+        if (!s_inited) {
+            s_inited = true;
             bksHandle = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
             if (bksHandle) {
                 BKSBright = (void (*)(float, int))dlsym(bksHandle, "BKSDisplayBrightnessSet");
+                BKSBrightImplicit = (void (*)(float, int))dlsym(bksHandle, "BKSDisplayBrightnessSetWithImplicitTransaction");
+                BKSTxCreate = (CFTypeRef (*)(CFAllocatorRef))dlsym(bksHandle, "BKSDisplayBrightnessTransactionCreate");
                 BKSGetBright = (float (*)(void))dlsym(bksHandle, "BKSDisplayBrightnessGetCurrent");
+                BKSSetAutoBright = (void (*)(bool))dlsym(bksHandle, "BKSDisplayBrightnessSetAutoBrightnessEnabled");
+                BKSIsAutoBright = (bool (*)(void))dlsym(bksHandle, "BKSDisplayBrightnessIsAutoBrightnessEnabled");
+            }
+            cbHandle = dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY);
+            if (cbHandle) {
+                Class bscCls = NSClassFromString(@"BrightnessSystemClient");
+                if (bscCls) {
+                    cbClient = [[bscCls alloc] init];
+                }
             }
         }
-        if (BKSBright) {
-            if (wantDim) {
-                float curHw = BKSGetBright ? BKSGetBright() : (s_hwBacklightDimmedByDaemon ? 0.0f : 0.5f);
-                if (!s_hwBacklightDimmedByDaemon || curHw > 0.015f) {
-                    BKSBright(0.0f, 1);
-                    s_hwBacklightDimmedByDaemon = true;
-                }
-            } else if (s_hwBacklightDimmedByDaemon) {
-                // Khôi phục đèn nền phần cứng ngay khi người dùng chạm tay / tạm dừng Auto / game văng ra ngoài
-                BKSBright(0.45f, 1);
-                s_hwBacklightDimmedByDaemon = false;
+        auto applyLevel = ^(float lvl) {
+            if (BKSBrightImplicit) {
+                BKSBrightImplicit(lvl, 1);
             }
+            if (BKSBright) {
+                CFTypeRef tx = BKSTxCreate ? BKSTxCreate(kCFAllocatorDefault) : NULL;
+                BKSBright(lvl, 1);
+                if (tx) CFRelease(tx);
+            }
+            if (cbClient) {
+                @try {
+                    [cbClient setProperty:@(lvl) forKey:@"DisplayBrightnessFactor"];
+                    [cbClient setProperty:@(lvl) forKey:@"DisplayBrightness"];
+                } @catch (id ex) {}
+            }
+        };
+
+        if (wantDim) {
+            float curHw = BKSGetBright ? BKSGetBright() : (s_hwBacklightDimmedByDaemon ? 0.0f : 0.5f);
+            if (!s_hwBacklightDimmedByDaemon || curHw > 0.015f) {
+                if (!s_hwBacklightDimmedByDaemon) {
+                    if (BKSIsAutoBright) {
+                        s_savedAutoBrightWasOn = BKSIsAutoBright();
+                        s_savedAutoBrightKnown = true;
+                    } else if (cbClient) {
+                        id v = [cbClient copyPropertyForKey:@"DisplayBrightnessAuto"];
+                        if ([v respondsToSelector:@selector(boolValue)]) {
+                            s_savedAutoBrightWasOn = [v boolValue];
+                            s_savedAutoBrightKnown = true;
+                        }
+                    }
+                }
+                if (BKSSetAutoBright) BKSSetAutoBright(false);
+                if (cbClient) {
+                    @try { [cbClient setProperty:@(NO) forKey:@"DisplayBrightnessAuto"]; } @catch (id ex) {}
+                }
+                applyLevel(0.0f);
+                bool firstDim = !s_hwBacklightDimmedByDaemon;
+                s_hwBacklightDimmedByDaemon = true;
+                if (firstDim) {
+                    float afterHw = BKSGetBright ? BKSGetBright() : -1.0f;
+                    NSLog(@"[rol_sysproxy] Dimmed HW brightness to 0.0 (before=%.3f after=%.3f)", curHw, afterHw);
+                }
+            }
+        } else if (s_hwBacklightDimmedByDaemon) {
+            // Khôi phục đèn nền phần cứng ngay khi người dùng chạm tay / tạm dừng Auto / game văng ra ngoài
+            applyLevel(0.45f);
+            if (s_savedAutoBrightKnown && s_savedAutoBrightWasOn) {
+                if (BKSSetAutoBright) BKSSetAutoBright(true);
+                if (cbClient) {
+                    @try { [cbClient setProperty:@(YES) forKey:@"DisplayBrightnessAuto"]; } @catch (id ex) {}
+                }
+            }
+            s_hwBacklightDimmedByDaemon = false;
+            NSLog(@"[rol_sysproxy] Restored HW brightness to 0.45");
         }
     } @catch (id ex) {}
 }
@@ -1405,9 +1474,8 @@ int main(int argc, char *argv[]) {
                     lastMtimeDimPref = stDimPref.st_mtime;
                     dimChanged = true;
                 }
-                if (dimChanged || (curInGame != lastInGameState) || (tick % 2 == 0)) {
-                    syncHardwareBrightnessState(curInGame);
-                }
+                (void)dimChanged;
+                syncHardwareBrightnessState(curInGame);
                 time_t curContainerMtime = 0;
                 findNewestFileMatching(@[], "rol_proxy_settings.json", &curContainerMtime);
                 bool c1 = (stat(kProxyConfigPath, &st1) == 0 && st1.st_mtime != lastMtimeTmp);

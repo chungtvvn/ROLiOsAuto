@@ -14,5 +14,13 @@
     <array>
         <string>preferences.plist</string>
     </array>
+    <key>com.apple.backboard.displaybrightness</key>
+    <true/>
+    <key>com.apple.backboardd.displaybrightness</key>
+    <true/>
+    <key>com.apple.private.bks.brightness</key>
+    <true/>
+    <key>com.apple.CoreBrightness.Client</key>
+    <true/>
 </dict>
 </plist>

@@ -4686,6 +4686,10 @@ static int (*PlayerController_AttackActionFor)(void *player, bool leftHand, cons
 static void *PlayerController_SkillActionFor = NULL;
 static uint32_t s_skillActionForParamCount = 0;
 static void (*PlayerController_Attack)(void *player, int action, UnityVector3 targetPos, const void *method) = NULL;
+static void (*orig_PlayerController_Attack)(void *player, int action, UnityVector3 targetPos, const void *method) = NULL;
+static void (*PlayerController_SetDirection)(void *player, UnityVector3 dir, const void *method) = NULL;
+static UnityVector3 s_botDesiredFaceTargetPos = { 0.0f, 0.0f, 0.0f };
+static NSTimeInterval s_botDesiredFaceValidUntil = 0.0;
 static void (*GameBootstrap_MeleeAttackAction)(void *bootstrap) = NULL;
 static uint32_t s_meleeAttackParamCount = 0;
 static void (*MuLoginClient_SendItemMove)(void *client, int srcSlot, int dstSlot) = NULL;
@@ -8040,16 +8044,47 @@ static inline void applyInProcessHardwareBrightness(float level) {
     @try {
         static void *s_bksHandle = NULL;
         static void (*s_BKSBright)(float, int) = NULL;
+        static void (*s_BKSBrightImplicit)(float, int) = NULL;
+        static CFTypeRef (*s_BKSTxCreate)(CFAllocatorRef) = NULL;
+        static void (*s_BKSSetAutoBright)(bool) = NULL;
+        static void *s_cbHandle = NULL;
+        static id s_cbClient = nil;
         static bool s_bksTried = false;
         if (!s_bksTried) {
             s_bksTried = true;
             s_bksHandle = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
             if (s_bksHandle) {
                 s_BKSBright = (void (*)(float, int))dlsym(s_bksHandle, "BKSDisplayBrightnessSet");
+                s_BKSBrightImplicit = (void (*)(float, int))dlsym(s_bksHandle, "BKSDisplayBrightnessSetWithImplicitTransaction");
+                s_BKSTxCreate = (CFTypeRef (*)(CFAllocatorRef))dlsym(s_bksHandle, "BKSDisplayBrightnessTransactionCreate");
+                s_BKSSetAutoBright = (void (*)(bool))dlsym(s_bksHandle, "BKSDisplayBrightnessSetAutoBrightnessEnabled");
+            }
+            s_cbHandle = dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY);
+            if (s_cbHandle) {
+                Class bscCls = NSClassFromString(@"BrightnessSystemClient");
+                if (bscCls) {
+                    s_cbClient = [[bscCls alloc] init];
+                }
             }
         }
+        if (s_BKSSetAutoBright) {
+            s_BKSSetAutoBright(level > 0.1f);
+        }
+        if (s_BKSBrightImplicit) {
+            s_BKSBrightImplicit(level, 1);
+        }
         if (s_BKSBright) {
+            CFTypeRef tx = s_BKSTxCreate ? s_BKSTxCreate(kCFAllocatorDefault) : NULL;
             s_BKSBright(level, 1);
+            if (tx) CFRelease(tx);
+        }
+        if (s_cbClient) {
+            SEL setPropSel = @selector(setProperty:forKey:);
+            if ([s_cbClient respondsToSelector:setPropSel]) {
+                ((void (*)(id, SEL, id, id))objc_msgSend)(s_cbClient, setPropSel, @(level > 0.1f), @"DisplayBrightnessAuto");
+                ((void (*)(id, SEL, id, id))objc_msgSend)(s_cbClient, setPropSel, @(level), @"DisplayBrightnessFactor");
+                ((void (*)(id, SEL, id, id))objc_msgSend)(s_cbClient, setPropSel, @(level), @"DisplayBrightness");
+            }
         }
     } @catch (id ex) {}
 }
@@ -8059,7 +8094,7 @@ static inline void writeAutoDimDaemonFlag(BOOL active) {
     static NSTimeInterval s_lastAutoDimWriteAt = 0;
     NSTimeInterval nowW = [NSDate timeIntervalSinceReferenceDate];
     int val = active ? 1 : 0;
-    if (s_lastAutoDimWritten == val && (nowW - s_lastAutoDimWriteAt < 10.0)) return;
+    if (s_lastAutoDimWritten == val && (nowW - s_lastAutoDimWriteAt < 3.0)) return;
     s_lastAutoDimWritten = val;
     s_lastAutoDimWriteAt = nowW;
     NSString *ns = val ? @"1\n" : @"0\n";
@@ -8110,7 +8145,17 @@ static void setScreenDimmed(bool dim) {
                 [UIApplication sharedApplication].idleTimerDisabled = YES;
             }
             applyInProcessHardwareBrightness(0.0f);
+            if ([UIScreen mainScreen].brightness > 0.015f) {
+                // Một số bản iOS bỏ qua gán trực tiếp 0.0 nếu giá trị hiện tại đang kẹt; đẩy nhẹ rồi kéo về 0.0f
+                [UIScreen mainScreen].brightness = 0.02f;
+            }
             [UIScreen mainScreen].brightness = 0.0f;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (s_patrolMinBrightnessActive && !isIpBeaconActiveNow() && [UIScreen mainScreen].brightness > 0.015f) {
+                    applyInProcessHardwareBrightness(0.0f);
+                    [UIScreen mainScreen].brightness = 0.0f;
+                }
+            });
         } else {
             applyInProcessHardwareBrightness(0.45f);
             if ([UIScreen mainScreen].brightness < 0.28f) {
@@ -32525,20 +32570,82 @@ static inline void rolApplyPlayerModelYaw(void *player, float modelYaw) {
     *(uint8_t *)((uintptr_t)player + 0x1b8) = 1;
 }
 
+static inline UnityVector3 rolGetPlayerLogicOrTransformPos(void *player) {
+    UnityVector3 pos = { 0.0f, 0.0f, 0.0f };
+    if (!player || (uintptr_t)player <= 0x100000000) return pos;
+    UnityVector3 lp = *(UnityVector3 *)((uintptr_t)player + 0x170);
+    if (isfinite(lp.x) && isfinite(lp.z) && (fabsf(lp.x) > 0.1f || fabsf(lp.z) > 0.1f)) {
+        return lp;
+    }
+    if (PlayerController_get_Position) {
+        @try { pos = PlayerController_get_Position(player); } @catch (id ex) {}
+    }
+    return pos;
+}
+
 static inline float rolComputeModelYawTowards(void *player, UnityVector3 fromPos, UnityVector3 toPos, int *outAtkDir) {
     float dx = toPos.x - fromPos.x;
     float dz = toPos.z - fromPos.z;
     float worldDeg = atan2f(dx, dz) * (180.0f / (float)M_PI);
     if (worldDeg < 0.0f) worldDeg += 360.0f;
-    if (outAtkDir) *outAtkDir = ((int)lroundf(worldDeg / 45.0f)) & 7;
+    // Khớp chuẩn bảng hướng DirFromDelta (0x1553a38): (-1,-1)=0, (0,-1)=1, (1,-1)=2, (1,0)=3, (1,1)=4, (0,1)=5, (-1,1)=6, (-1,0)=7
+    if (outAtkDir) {
+        int oct = ((int)lroundf(worldDeg / 45.0f)) & 7;
+        *outAtkDir = (13 - oct) & 7;
+    }
     float modelYaw = rolGetPlayerModelYawOffset(player) + atan2f(dx, dz) * 57.29578f;
     modelYaw = fmodf(modelYaw, 360.0f);
     if (modelYaw < 0.0f) modelYaw += 360.0f;
     return modelYaw;
 }
 
+static inline void rolFaceHeroTowardsWorldPos(void *player, UnityVector3 targetWorldPos, int *outAtkDir) {
+    if (!player || (uintptr_t)player <= 0x100000000) return;
+    UnityVector3 hPos = rolGetPlayerLogicOrTransformPos(player);
+    float dx = targetWorldPos.x - hPos.x;
+    float dz = targetWorldPos.z - hPos.z;
+    if (fabsf(dx) <= 0.001f && fabsf(dz) <= 0.001f) return;
+
+    float modelYaw = rolComputeModelYawTowards(player, hPos, targetWorldPos, outAtkDir);
+    if (PlayerController_SetDirection) {
+        UnityVector3 dir = { dx, 0.0f, dz };
+        @try { PlayerController_SetDirection(player, dir, NULL); } @catch (id ex) {}
+    }
+    // Ghi đồng bộ lại để tránh sai số frame nếu _acc đang chạy
+    rolApplyPlayerModelYaw(player, modelYaw);
+    s_botDesiredFaceTargetPos = targetWorldPos;
+    s_botDesiredFaceValidUntil = [NSDate timeIntervalSinceReferenceDate] + 0.90;
+}
+
+static void hook_PlayerController_Attack(void *player, int action, UnityVector3 targetPos, const void *method) {
+    if (player && (uintptr_t)player > 0x100000000 && g_bootstrapInstance && GameBootstrap_get_Player &&
+        !isUserManuallyInteracting() && [ROLSettings shared].isBotRunning) {
+        void *hero = GameBootstrap_get_Player(g_bootstrapInstance);
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (hero == player && now < s_botDesiredFaceValidUntil &&
+            (fabsf(s_botDesiredFaceTargetPos.x) > 0.1f || fabsf(s_botDesiredFaceTargetPos.z) > 0.1f)) {
+            UnityVector3 hPos = rolGetPlayerLogicOrTransformPos(player);
+            float dx = targetPos.x - hPos.x;
+            float dz = targetPos.z - hPos.z;
+            float lx = s_botDesiredFaceTargetPos.x - hPos.x;
+            float lz = s_botDesiredFaceTargetPos.z - hPos.z;
+            float targetLen2 = dx * dx + dz * dz;
+            float liveLen2 = lx * lx + lz * lz;
+            // Nếu Attack bị truyền targetPos (0,0,0) hoặc ngược hướng (>90° so với quái đang nhắm): ép xoay đúng về quái!
+            if (liveLen2 > 0.01f && (targetLen2 <= 0.0001f || (dx * lx + dz * lz) < 0.0f)) {
+                targetPos = s_botDesiredFaceTargetPos;
+            }
+        }
+    }
+    if (orig_PlayerController_Attack) {
+        orig_PlayerController_Attack(player, action, targetPos, method);
+    }
+}
+
 static void playHeroVisualAttackAnim(void *bootstrap, void *player, int atkAction, int skillId, UnityVector3 targetWorldPos) {
     if (!player || (uintptr_t)player <= 0x100000000) return;
+    // Luôn cập nhật trực tiếp Pivot.localRotation hướng về quái trước mọi nhịp tung đòn (kể cả khi alreadyAtk đang true)
+    rolFaceHeroTowardsWorldPos(player, targetWorldPos, NULL);
     bool alreadyAtk = (PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
     if (alreadyAtk) return;
 
@@ -32643,15 +32750,7 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
     UnityVector3 mPos = {0, 0, 0};
     if (player && PlayerController_TileCenter && monCoord.x > 0) {
         mPos = PlayerController_TileCenter(player, monCoord.x, monCoord.y);
-        if (PlayerController_get_Position) {
-            UnityVector3 hPos = PlayerController_get_Position(player);
-            float dx = mPos.x - hPos.x;
-            float dz = mPos.z - hPos.z;
-            if (fabsf(dx) > 0.001f || fabsf(dz) > 0.001f) {
-                float modelYaw = rolComputeModelYawTowards(player, hPos, mPos, &atkDir);
-                rolApplyPlayerModelYaw(player, modelYaw);
-            }
-        }
+        rolFaceHeroTowardsWorldPos(player, mPos, &atkDir);
     }
 
     // 1. Đọc chính xác Mana (MP) hiện tại của nhân vật và chọn skill đã sở hữu & đủ Mana
@@ -32752,6 +32851,20 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
                 @try { GameBootstrap_SelectSkillHotkey(bootstrap, -1); } @catch (id ex) {}
             }
         }
+        // Dừng dứt điểm đường chạy cũ (kể cả nhịp lùi Hit-and-Run vừa kết thúc) trước khi tung đòn đánh thường
+        // để PlayerController.Step không ghi đè góc quay đi lùi ngược hướng quái!
+        if (player) {
+            bool isMovNorm = (PlayerController_get_IsMoving && PlayerController_get_IsMoving(player));
+            int stepsLeftNorm = (PlayerController_get_StepsLeft ? PlayerController_get_StepsLeft(player) : 0);
+            if (isMovNorm || stepsLeftNorm > 0) {
+                if (PlayerController_Halt) @try { PlayerController_Halt(player); } @catch (id ex) {}
+                if (GameBootstrap_HaltWalkOnTile) @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
+                releaseVirtualJoystick(bootstrap);
+            }
+            if (monCoord.x > 0) {
+                rolFaceHeroTowardsWorldPos(player, mPos, &atkDir);
+            }
+        }
         armNormalAttackPendingTarget(bootstrap, targetKey);
         if (player && g_offset_atkSkill > 0) {
             *(int32_t *)((uintptr_t)player + g_offset_atkSkill) = 0;
@@ -32775,6 +32888,10 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
         }
         uint64_t postSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
         if (postSent > preSent) {
+            // Đảm bảo chắc chắn Pivot quay mặt đúng về quái kể cả khi UpdatePendingAttack vừa xả đòn tên
+            if (player && monCoord.x > 0) {
+                rolFaceHeroTowardsWorldPos(player, mPos, &atkDir);
+            }
             // UpdatePendingAttack gốc đã gửi SendAttack(120) + chạy PlayerController.Attack(AttackActionFor(false), targetPos) + tên bay + âm thanh!
             if (player && PlayerController_get_IsAttacking && !PlayerController_get_IsAttacking(player)) {
                 playHeroVisualAttackAnim(bootstrap, player, 0, 0, mPos);
@@ -32785,6 +32902,20 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
         // Nếu UpdatePendingAttack đang chờ _castSettleUntil (~0.20s sau khi dừng bước), chờ hết animation vung vũ khí,
         // hoặc đang tự bước 0.5 ô vào tầm cận chiến: giữ nguyên _pendingTarget = targetKey để frame kế tiếp của
         // GameBootstrap.Update() tự tung đòn có đầy đủ animation 3D + mũi tên bay, KHÔNG gửi gói SendAttack chay không hình!
+        // Dừng dứt điểm đường chạy cũ (kể cả nhịp lùi Hit-and-Run vừa kết thúc) trước khi tung đòn đánh thường
+        // để PlayerController.Step không ghi đè góc quay đi lùi ngược hướng quái!
+        if (player) {
+            bool isMovNorm = (PlayerController_get_IsMoving && PlayerController_get_IsMoving(player));
+            int stepsLeftNorm = (PlayerController_get_StepsLeft ? PlayerController_get_StepsLeft(player) : 0);
+            if (isMovNorm || stepsLeftNorm > 0) {
+                if (PlayerController_Halt) @try { PlayerController_Halt(player); } @catch (id ex) {}
+                if (GameBootstrap_HaltWalkOnTile) @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
+                releaseVirtualJoystick(bootstrap);
+            }
+            if (monCoord.x > 0) {
+                rolFaceHeroTowardsWorldPos(player, mPos, &atkDir);
+            }
+        }
         armNormalAttackPendingTarget(bootstrap, targetKey);
         NSTimeInterval nowNorm = [NSDate timeIntervalSinceReferenceDate];
         bool isMovingNow = (player && PlayerController_get_IsMoving && PlayerController_get_IsMoving(player));
@@ -33854,7 +33985,8 @@ static bool tryRunPatrolCombatOrLoot(
     bool stoppedJustNow = false;
     if (!needsApproach) {
         bool isMovingNow = (player && PlayerController_get_IsMoving ? PlayerController_get_IsMoving(player) : false);
-        if (isMovingNow) {
+        int stepsLeftNow = (player && PlayerController_get_StepsLeft ? PlayerController_get_StepsLeft(player) : 0);
+        if (isMovingNow || stepsLeftNow > 0) {
             stoppedJustNow = true;
             s_finalTarget = { -1, -1 };
             resetStepSubTarget();
@@ -33891,11 +34023,11 @@ static bool tryRunPatrolCombatOrLoot(
         stopHelperOnlyIfActive(self);
     }
 
-    // BƯỚC 3: TÍNH GÓC QUAY HƯỚNG CHUẨN VỀ QUÁI (CÓ CỘNG _modelYawOffset +0xa0 = 180° ĐỂ KHÔNG BAO GIỜ QUAY NGƯỢC LƯNG!)
+    // BƯỚC 3: TÍNH GÓC QUAY HƯỚNG CHUẨN VỀ QUÁI (GỌI TRỰC TIẾP PlayerController.SetDirection + CẬP NHẬT PIVOT ĐỂ KHÔNG BAO GIỜ QUAY NGƯỢC LƯNG!)
     bool targetChanged = (nearestKey >= 0 && curAutoTgt != nearestKey);
     int atkDir = 0;
-    if (player && PlayerController_TileCenter && PlayerController_get_Position && nearestMonCoord.x > 0) {
-        UnityVector3 hPos = PlayerController_get_Position(player);
+    if (player && PlayerController_TileCenter && nearestMonCoord.x > 0) {
+        UnityVector3 hPos = rolGetPlayerLogicOrTransformPos(player);
         UnityVector3 mPos = PlayerController_TileCenter(player, nearestMonCoord.x, nearestMonCoord.y);
         float dx = mPos.x - hPos.x;
         float dz = mPos.z - hPos.z;
@@ -33904,13 +34036,17 @@ static bool tryRunPatrolCombatOrLoot(
             float curRot = rolGetPlayerCurrentModelYaw(player);
             float diffDeg = fabsf(modelYaw - curRot);
             if (diffDeg > 180.0f) diffDeg = 360.0f - diffDeg;
-            if (targetChanged || stoppedJustNow || (!isAttacking && diffDeg > (usingBow ? 7.0f : 12.0f))) {
-                rolApplyPlayerModelYaw(player, modelYaw);
+            s_botDesiredFaceTargetPos = mPos;
+            s_botDesiredFaceValidUntil = now + 0.90;
+            // Khi lệch hướng lớn (ví dụ vừa kết thúc bước lùi Hit-and-Run quay lưng >14°), LUÔN xoay mặt ngay kể cả isAttacking=true!
+            if (targetChanged || stoppedJustNow || diffDeg > (usingBow ? 7.0f : 12.0f)) {
+                rolFaceHeroTowardsWorldPos(player, mPos, &atkDir);
             }
         }
     } else if (player) {
-        float worldRot = fmodf(rolGetPlayerCurrentModelYaw(player) - rolGetPlayerModelYawOffset(player) + 720.0f, 360.0f);
-        atkDir = ((int)lroundf(worldRot / 45.0f)) & 7;
+        float worldDeg = fmodf(rolGetPlayerCurrentModelYaw(player) - rolGetPlayerModelYawOffset(player) + 720.0f, 360.0f);
+        int oct = ((int)lroundf(worldDeg / 45.0f)) & 7;
+        atkDir = (13 - oct) & 7;
     }
 
     // BƯỚC 4: KHÓA MỤC TIÊU VÀO CƠ CHẾ AUTO ATTACK CỦA ENGINE (CHỈ KHÓA KHI ĐỔI MỤC TIÊU)
@@ -34963,8 +35099,7 @@ static void updateSmartPatrolAndHelperScreenBrightness(ROLSettings *cfg, NSTimeI
     int curMapNow = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : -1;
     bool inTownNow = (curMapNow >= 0) ? isInsideTownSafezone(curMapNow, cfg.currentCoord) : false;
 
-    bool atTrainingSpotReady = (g_botState == ROLBotStateFarming && !inTownNow &&
-                                (s_farmingStartTime == 0 || (now - s_farmingStartTime >= 3.5)));
+    bool atTrainingSpotReady = (g_botState == ROLBotStateFarming && !inTownNow);
     bool navigatingOutInField = (g_botState == ROLBotStateNavigatingToSpot && !inTownNow);
 
     if (!atTrainingSpotReady && !navigatingOutInField) {
@@ -34972,7 +35107,8 @@ static void updateSmartPatrolAndHelperScreenBrightness(ROLSettings *cfg, NSTimeI
     }
 
     static NSTimeInterval s_lastBrightnessEnforceAt = 0;
-    if (!s_patrolMinBrightnessActive || (now - s_lastBrightnessEnforceAt >= 2.5)) {
+    bool uiScreenStillBright = ([UIScreen mainScreen].brightness > 0.015f);
+    if (!s_patrolMinBrightnessActive || uiScreenStillBright || (now - s_lastBrightnessEnforceAt >= 1.5)) {
         bool firstEnter = !s_patrolMinBrightnessActive;
         s_patrolMinBrightnessActive = true;
         s_multiPointBrightnessDimmed = true;
@@ -38620,11 +38756,9 @@ run_main_fsm:
                             s_navHnrShotsOnSpot++;
                             @try {
                                 int defDir = 0;
-                                if (player && PlayerController_TileCenter && PlayerController_get_Position && defCoord.x > 0) {
-                                    UnityVector3 hPos = PlayerController_get_Position(player);
+                                if (player && PlayerController_TileCenter && defCoord.x > 0) {
                                     UnityVector3 mPos = PlayerController_TileCenter(player, defCoord.x, defCoord.y);
-                                    float modelYaw = rolComputeModelYawTowards(player, hPos, mPos, &defDir);
-                                    rolApplyPlayerModelYaw(player, modelYaw);
+                                    rolFaceHeroTowardsWorldPos(player, mPos, &defDir);
                                 }
                                 bool navFired = fireCombatSkillAttack(self, player, navMonKey, defCoord, defDir);
                                 if (!navFired && GameBootstrap_UpdatePendingAttack) GameBootstrap_UpdatePendingAttack(self);
@@ -46079,6 +46213,11 @@ static BOOL setup_game_hooks() {
             PlayerController_Attack = (void (*)(void *, int, UnityVector3, const void *))(*(void **)mPlayerAttack);
             ROL_Log(@"[ROLAuto] Resolved PlayerController.Attack: %p", PlayerController_Attack);
         }
+        const MethodInfo *mSetDir = p_il2cpp_class_get_method_from_name(playerClass, "SetDirection", 1);
+        if (mSetDir) {
+            PlayerController_SetDirection = (void (*)(void *, UnityVector3, const void *))(*(void **)mSetDir);
+            ROL_Log(@"[ROLAuto] Resolved PlayerController.SetDirection: %p", PlayerController_SetDirection);
+        }
         
         // Iteration fallback if direct lookup returned NULL for any method
         void *mIter = NULL;
@@ -46112,6 +46251,13 @@ static BOOL setup_game_hooks() {
                 if (pc == 2) {
                     PlayerController_Attack = (void (*)(void *, int, UnityVector3, const void *))(*(void **)iterInfo);
                     ROL_Log(@"[ROLAuto Method] Fallback resolved PlayerController.Attack: %p", PlayerController_Attack);
+                }
+            }
+            if (strcmp(mName, "SetDirection") == 0 && !PlayerController_SetDirection) {
+                uint32_t pc = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(iterInfo) : 1;
+                if (pc == 1) {
+                    PlayerController_SetDirection = (void (*)(void *, UnityVector3, const void *))(*(void **)iterInfo);
+                    ROL_Log(@"[ROLAuto Method] Fallback resolved PlayerController.SetDirection: %p", PlayerController_SetDirection);
                 }
             }
             if (strcmp(mName, "get_IsAttacking") == 0 && !PlayerController_get_IsAttacking) {
@@ -46180,10 +46326,13 @@ static BOOL setup_game_hooks() {
             }
         }
         
-        ROL_Log(@"[ROLAuto] PlayerController resolved: CurTile=%p, LeadRepath=%p, StepsLeft=%p, Pos=%p, Safe=%p, IsAttacking=%p, MoveTo=%p, TileCenter=%p",
+        ROL_Log(@"[ROLAuto] PlayerController resolved: CurTile=%p, LeadRepath=%p, StepsLeft=%p, Pos=%p, Safe=%p, IsAttacking=%p, MoveTo=%p, TileCenter=%p, SetDir=%p",
                 PlayerController_get_CurrentTile, PlayerController_LeadForRepath, PlayerController_get_StepsLeft,
                 PlayerController_get_Position, PlayerController_get_InSafeZone, PlayerController_get_IsAttacking,
-                PlayerController_MoveTo, PlayerController_TileCenter);
+                PlayerController_MoveTo, PlayerController_TileCenter, PlayerController_SetDirection);
+        if (PlayerController_Attack && !orig_PlayerController_Attack) {
+            ROL_SafeHook((void *)PlayerController_Attack, (void *)hook_PlayerController_Attack, (void **)&orig_PlayerController_Attack, "PlayerController.Attack");
+        }
         FieldInfo *fCurAct = p_il2cpp_class_get_field_from_name(playerClass, "curAction");
         if (fCurAct) g_offset_curAction = p_il2cpp_field_get_offset(fCurAct);
         FieldInfo *fAtkAct = p_il2cpp_class_get_field_from_name(playerClass, "_atkAction");
