@@ -3731,6 +3731,7 @@ static void ensurePlaySessionBreakScheduleInitialized(void) {
 
 static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg, NSTimeInterval now);
 static void maybeSimulateHumanScreenInteraction(void *bootstrap, ROLSettings *cfg, NSTimeInterval now);
+static void rolPublishTelemetryStatusSnapshotIfDue(bool force);
 
 // Anti-error-loop globals (tránh spam server khi hành động bị từ chối liên tiếp)
 static int s_itemMoveFailStreak = 0;
@@ -3778,6 +3779,10 @@ static void hook_AppController_Update(void *self) {
                 [bar performSelector:@selector(refreshOuterInfo)];
             }
         });
+    }
+
+    if (g_bootstrapInstance == NULL) {
+        rolPublishTelemetryStatusSnapshotIfDue(false);
     }
 
     // Bắt tên và class nhân vật NGAY LẬP TỨC ở mọi frame không chờ throttle
@@ -8421,9 +8426,18 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
             requestSystemRamPurgeAsync();
         }
         if (g_isLegacyLowRamDevice) {
-            // Máy 2GB RAM / A9 (iPhone 6s/7/SE1): Chỉ dọn NSURLCache nhẹ; tránh chạy SystemGC_Collect / UnloadUnusedAssets
-            // định kỳ khi đang render 3D (đặc biệt hiệu ứng cận chiến DK) dễ gây BIF0 page fault treo cứng Metal GPU!
-            ROL_Log(@"[ROLAuto Smooth] 🧹 Chế độ an toàn 2GB/A9: Đã dọn NSURLCache (tránh ép GC/GPU mid-frame gây BIF0 fault)!");
+            // Máy 2GB RAM / A9 (iPhone 6s/7/SE1): Chỉ chạy GC nhẹ khi Camera 3D ĐÃ TẮT (Zero-3D-GPU) hoặc đang ở SafeZone làng
+            // (tuyệt đối không chạy SystemGC_Collect mid-frame khi đang render skill DK dễ gây BIF0 page fault)!
+            bool safeZeroGpuOrTown = g_a9Zero3dGpuActive ||
+                (g_bootstrapInstance && isInsideTownSafezone(getCurrentMapIndex(g_bootstrapInstance), cfg ? cfg.currentCoord : (TileCoord){0, 0}));
+            if (safeZeroGpuOrTown && !triggerDaemonSystemPurge) {
+                @try {
+                    if (SystemGC_Collect) SystemGC_Collect();
+                } @catch (id ex) {}
+                ROL_Log(@"[ROLAuto Smooth] 🧹 2GB/A9 Safe-Idle Trim: NSURLCache + GC (zero3d=%d)!", (int)g_a9Zero3dGpuActive);
+            } else {
+                ROL_Log(@"[ROLAuto Smooth] 🧹 Chế độ an toàn 2GB/A9: Đã dọn NSURLCache (tránh ép GC/GPU mid-frame gây BIF0 fault)!");
+            }
         } else {
             static NSTimeInterval s_lastUnloadAssetsAt = 0;
             NSTimeInterval nowTrim = [NSDate timeIntervalSinceReferenceDate];
@@ -8465,8 +8479,8 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
                 UnityQualitySettings_set_skinWeights(1);
             }
             if (g_isLegacyLowRamDevice) {
-                if (UnityQualitySettings_set_lodBias) UnityQualitySettings_set_lodBias(0.70f);
-                if (UnityQualitySettings_set_particleRaycastBudget) UnityQualitySettings_set_particleRaycastBudget(4);
+                if (UnityQualitySettings_set_lodBias) UnityQualitySettings_set_lodBias(0.58f);
+                if (UnityQualitySettings_set_particleRaycastBudget) UnityQualitySettings_set_particleRaycastBudget(0);
             } else if (g_realPhysicalMemoryBytes > 0 && g_realPhysicalMemoryBytes <= 3300ULL * 1024ULL * 1024ULL) {
                 // Máy 3GB RAM (iPhone 7+/8+/X): giảm nhẹ LOD & particle budget để giữ dư RAM khi trade ở Noria đông người
                 if (UnityQualitySettings_set_lodBias) UnityQualitySettings_set_lodBias(0.75f);
@@ -8488,9 +8502,9 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
 
         // 2. Khi tạm dừng Auto (!cfg.isBotRunning): trả ngay về 60 FPS để thao tác tay (Warp, nhặt đồ, di chuyển) mượt như game gốc;
         //    khi bật Auto: giữ mức FPS tiết kiệm ổn định (12 FPS khi khiên Zero-3D-GPU đang bật trên 2GB/A9, 16 FPS khi màn sáng trên 2GB/A9, 30 FPS trên máy >=3GB).
-        if (!bsOn && UnityApplication_set_targetFrameRate) {
+        if (UnityApplication_set_targetFrameRate && (!bsOn || g_a9Zero3dGpuActive)) {
             static int s_lastAppliedFps = -1;
-            int targetFps = (!cfg.isBotRunning) ? 60 : (g_isLegacyLowRamDevice ? (g_a9Zero3dGpuActive ? 12 : 16) : 30);
+            int targetFps = (!cfg.isBotRunning) ? 60 : (g_isLegacyLowRamDevice ? (g_a9Zero3dGpuActive ? 10 : 16) : 30);
             if (s_lastAppliedFps != targetFps) {
                 s_lastAppliedFps = targetFps;
                 UnityApplication_set_targetFrameRate(targetFps);
@@ -18161,6 +18175,10 @@ static NSString *getTargetMonsterDescription(void *self) {
 static NSUInteger setFriendlyRosterCsv(NSString *csv);
 static NSString *getFriendlyRosterSigForStatus();
 
+static pthread_mutex_t s_telemetrySnapMutex = PTHREAD_MUTEX_INITIALIZER;
+static NSData *s_telemetryStatusHttpBytes = nil;
+static volatile bool s_telemetrySnapDirty = true;
+
 static void *telemetry_server_worker(void *arg) {
     int server_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (server_fd < 0) return NULL;
@@ -18199,7 +18217,13 @@ static void *telemetry_server_worker(void *arg) {
         
         int nosig = 1;
         setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof(nosig));
-        
+        struct timeval tvIo;
+        tvIo.tv_sec = 3;
+        tvIo.tv_usec = 0;
+        setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tvIo, sizeof(tvIo));
+        setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tvIo, sizeof(tvIo));
+
+        @autoreleasepool {
         char req_buf[2048] = {0};
         recv(client_fd, req_buf, sizeof(req_buf) - 1, 0);
         
@@ -19894,10 +19918,44 @@ static void *telemetry_server_worker(void *arg) {
                 @"Connection: close\r\n\r\n%@",
                 (unsigned long)[body lengthOfBytesUsingEncoding:NSUTF8StringEncoding], body];
             send(client_fd, [httpResp UTF8String], [httpResp lengthOfBytesUsingEncoding:NSUTF8StringEncoding], 0);
+            s_telemetrySnapDirty = true;
             close(client_fd);
             continue;
         }
         
+        // Phục vụ trực tiếp ảnh chụp JSON đã dựng sẵn trên Unity/Main Thread -> tuyệt đối an toàn, 0 race condition objc_retain!
+        NSData *snapHttp = nil;
+        pthread_mutex_lock(&s_telemetrySnapMutex);
+        snapHttp = s_telemetryStatusHttpBytes;
+        pthread_mutex_unlock(&s_telemetrySnapMutex);
+        if (!snapHttp || snapHttp.length == 0) {
+            const char *initJson = "{\"bot_running\":false,\"status_text\":\"Đang khởi tạo dữ liệu...\"}";
+            NSString *initResp = [NSString stringWithFormat:
+                @"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                strlen(initJson), initJson];
+            snapHttp = [initResp dataUsingEncoding:NSUTF8StringEncoding];
+        }
+        if (snapHttp && snapHttp.length > 0) {
+            send(client_fd, [snapHttp bytes], [snapHttp length], 0);
+        }
+        close(client_fd);
+        } // @autoreleasepool
+    }
+    
+    close(server_fd);
+    return NULL;
+}
+
+static void rolPublishTelemetryStatusSnapshotIfDue(bool force) {
+    static NSTimeInterval s_lastSnapAt = 0;
+    NSTimeInterval nowSnap = [NSDate timeIntervalSinceReferenceDate];
+    if (!force && !s_telemetrySnapDirty && (nowSnap - s_lastSnapAt < 0.45)) return;
+    s_lastSnapAt = nowSnap;
+    s_telemetrySnapDirty = false;
+
+    @autoreleasepool {
+        ROLSettings *cfg = [ROLSettings shared];
+        if (!cfg) return;
         float hpPct = s_cachedHpPct;
         float mpPct = s_cachedMpPct;
         
@@ -20276,13 +20334,13 @@ static void *telemetry_server_worker(void *arg) {
             @"Content-Length: %lu\r\n"
             @"Connection: close\r\n\r\n%@",
             (unsigned long)[body lengthOfBytesUsingEncoding:NSUTF8StringEncoding], body];
-            
-        send(client_fd, [httpResp UTF8String], [httpResp lengthOfBytesUsingEncoding:NSUTF8StringEncoding], 0);
-        close(client_fd);
+        NSData *builtBytes = [httpResp dataUsingEncoding:NSUTF8StringEncoding];
+        if (builtBytes && builtBytes.length > 0) {
+            pthread_mutex_lock(&s_telemetrySnapMutex);
+            s_telemetryStatusHttpBytes = builtBytes;
+            pthread_mutex_unlock(&s_telemetrySnapMutex);
+        }
     }
-    
-    close(server_fd);
-    return NULL;
 }
 
 static void startTelemetryServer() {
@@ -35912,11 +35970,11 @@ static void updateA9Zero3dGpuShield(bool forceRestoreNow) {
                 }
                 bool wasActive = g_a9Zero3dGpuActive;
                 g_a9Zero3dGpuActive = true;
-                if (UnityApplication_set_targetFrameRate && !(BatterySaver_get_Active && BatterySaver_get_Active())) {
-                    UnityApplication_set_targetFrameRate(12);
+                if (UnityApplication_set_targetFrameRate) {
+                    UnityApplication_set_targetFrameRate(10);
                 }
                 if (!wasActive) {
-                    ROL_Log(@"[ROLAuto GPUShield] 🛡️ Bật khiên Zero-3D-GPU cho máy 2GB/A9 (savedMask=0x%x, lowRam=%d, 12FPS) -> Chặn đứng BIF0 page fault!",
+                    ROL_Log(@"[ROLAuto GPUShield] 🛡️ Bật khiên Zero-3D-GPU cho máy 2GB/A9 (savedMask=0x%x, lowRam=%d, 10FPS) -> Chặn đứng BIF0 page fault!",
                             (unsigned int)s_a9SavedCullingMask, (int)lowRamEmergency);
                 }
             }
@@ -35928,7 +35986,7 @@ static void updateA9Zero3dGpuShield(bool forceRestoreNow) {
             }
             g_a9Zero3dGpuActive = false;
             int wakeFps = (!cfg || !cfg.isBotRunning) ? 60 : 16;
-            if (UnityApplication_set_targetFrameRate && !(BatterySaver_get_Active && BatterySaver_get_Active())) {
+            if (UnityApplication_set_targetFrameRate) {
                 UnityApplication_set_targetFrameRate(wakeFps);
             }
             ROL_Log(@"[ROLAuto GPUShield] 💡 Đã khôi phục Camera 3D đầy đủ (mask=0x%x, fps=%d)!",
@@ -35972,7 +36030,7 @@ static void hook_GameBootstrap_Update(void *self) {
         s_didStartupSmoothInit = true;
         s_lastPeriodicRamTrim = now;
         applyUltraSmoothEngineAndClearRam(true, !g_isLegacyLowRamDevice);
-    } else if (now - s_lastPeriodicRamTrim >= (g_isLegacyLowRamDevice ? 600.0 : 900.0)) {
+    } else if (now - s_lastPeriodicRamTrim >= (g_isLegacyLowRamDevice ? 480.0 : 900.0)) {
         s_lastPeriodicRamTrim = now;
         applyUltraSmoothEngineAndClearRam(true, false);
     }
@@ -36037,6 +36095,7 @@ static void hook_GameBootstrap_Update(void *self) {
 
         // Tôn trọng 100% cấu hình vật tư do người dùng thiết lập (không tự ý ghi đè buyMp hay buyArrows)
     }
+    rolPublishTelemetryStatusSnapshotIfDue(false);
     
     // --- XỬ LÝ LỆNH ĐIỀU KHIỂN TỪ XA TRÊN MAIN GAME THREAD (THREAD-SAFE CLUSTER COMMANDS) ---
     if (g_remoteCmdStop) {
@@ -47915,30 +47974,37 @@ static BOOL setup_game_hooks() {
                 g_mainThreadLastPongGlobalMono = tPong;
             });
 
-            // Giám sát dung lượng RAM còn trống trước ngưỡng Jetsam (os_proc_available_memory)
+            // Giám sát dung lượng RAM còn trống (os_proc_available_memory) + RSS tiến trình trước ngưỡng BIF0 / Jetsam
+            size_t rssMB = 0;
+            struct mach_task_basic_info tInfo;
+            mach_msg_type_number_t tCount = MACH_TASK_BASIC_INFO_COUNT;
+            if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&tInfo, &tCount) == KERN_SUCCESS) {
+                rssMB = (size_t)(tInfo.resident_size / (1024ULL * 1024ULL));
+            }
             if (s_fnAvailMem) {
                 size_t availBytes = s_fnAvailMem();
                 size_t availMB = availBytes / (1024ULL * 1024ULL);
                 if (g_isLegacyLowRamDevice && availBytes > 0) {
-                    if (availMB < 95) {
+                    if (availMB < 115 || rssMB >= 600) {
                         g_lowRamShieldUntilMono = nowMono + 180.0;
                         [[NSURLCache sharedURLCache] removeAllCachedResponses];
                         if (nowMono - s_lastBgRamPurgeReqMono >= 240.0) {
                             s_lastBgRamPurgeReqMono = nowMono;
                             requestSystemRamPurgeAsync();
-                            ROL_Log(@"[ROLAuto Memory] 🛡️ Máy 2GB còn %zu MB khả dụng (<95MB) -> Bật khiên Zero-3D-GPU & dọn tiến trình nền!", availMB);
+                            ROL_Log(@"[ROLAuto Memory] 🛡️ Máy 2GB RSS=%zu MB, free=%zu MB -> Bật khiên Zero-3D-GPU & dọn nền!", rssMB, availMB);
                         }
                     }
-                    if (availMB < 34) {
+                    bool unsafeRssOrAvail = (availMB < 52 || rssMB >= 690);
+                    if (unsafeRssOrAvail && !isHeroActivelyTakingDamage() && !g_autoTradeActive) {
                         s_criticalLowMemStreak++;
-                        if (s_criticalLowMemStreak >= 3) {
-                            ROL_Log(@"[ROLAuto Memory] 🚨 Cạn kiệt RAM sát ngưỡng đơ máy (%zu MB liên tục %d nhịp) -> Thoát sạch để Watchdog nạp mới!",
-                                    availMB, s_criticalLowMemStreak);
+                        if (s_criticalLowMemStreak >= 4) {
+                            ROL_Log(@"[ROLAuto Memory] 🚨 Ngưỡng an toàn RAM 2GB (RSS=%zu MB, free=%zu MB liên tục %d nhịp) -> Restart sạch trước BIF0/treo máy!",
+                                    rssMB, availMB, s_criticalLowMemStreak);
                             writeAutoDimDaemonFlag(NO);
                             usleep(80000);
                             _exit(0);
                         }
-                    } else {
+                    } else if (!unsafeRssOrAvail) {
                         s_criticalLowMemStreak = 0;
                     }
                 }

@@ -29,7 +29,12 @@ case "$LOGIN_FAIL_COUNT" in
 esac
 
 find_docs_dir() {
-    if [ -n "$DOCS_DIR" ] && [ -d "$DOCS_DIR" ]; then
+    if [ -n "$DOCS_DIR" ] && [ -d "$DOCS_DIR" ] && [ -f "$DOCS_DIR/rol_heartbeat" ]; then
+        return
+    fi
+    NEWEST_HB=$(ls -t /var/mobile/Containers/Data/Application/*/Documents/rol_heartbeat 2>/dev/null | head -n 1)
+    if [ -n "$NEWEST_HB" ]; then
+        DOCS_DIR=$(dirname "$NEWEST_HB")
         return
     fi
     FOUND=$(find /var/mobile/Containers/Data/Application -maxdepth 3 \( -name "rol_selected_server.conf" -o -name "rol_relogin.conf" -o -name "rol_in_game" -o -name "rol_heartbeat" \) 2>/dev/null | head -n 1)
@@ -201,7 +206,7 @@ handle_login_failure() {
         NOW_TS=$(date +%s)
         EXIST_UNTIL=$(get_existing_cooldown_until)
         COOLDOWN=$((EXIST_UNTIL - NOW_TS))
-        if [ "$COOLDOWN" -lt 60 ] || [ "$COOLDOWN" -gt 1000 ]; then
+        if [ "$COOLDOWN" -lt 60 ] || [ "$COOLDOWN" -gt 4200 ]; then
             RAND=$(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -d ' ')
             [ -z "$RAND" ] && RAND=$$
             COOLDOWN=$((120 + (RAND % 781)))
@@ -216,7 +221,7 @@ handle_login_failure() {
         EXIST_UNTIL=$(get_existing_cooldown_until)
         COOLDOWN=$((EXIST_UNTIL - NOW_TS))
         if [ "$FAIL_REASON" = "server_maintenance" ]; then
-            if [ "$COOLDOWN" -lt 60 ] || [ "$COOLDOWN" -gt 1000 ]; then
+            if [ "$COOLDOWN" -lt 60 ] || [ "$COOLDOWN" -gt 4200 ]; then
                 RAND=$(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -d ' ')
                 [ -z "$RAND" ] && RAND=$$
                 COOLDOWN=$((600 + (RAND % 301)))

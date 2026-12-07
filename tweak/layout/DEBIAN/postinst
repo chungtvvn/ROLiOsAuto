@@ -27,16 +27,34 @@ fi
 # Tắt app ROLControl bản cũ (nếu đang mở nền) để lần mở sau nạp bản mới
 killall -9 ROLControl 2>/dev/null || true
 
+reload_launchd_daemon() {
+    LABEL="$1"
+    PLIST="$2"
+    PROC_PAT="$3"
+    launchctl bootout "system/$LABEL" 2>/dev/null || launchctl unload "$PLIST" 2>/dev/null || true
+    for W in 1 2 3 4 5 6; do
+        if ! launchctl print "system/$LABEL" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.5
+    done
+    [ -n "$PROC_PAT" ] && pkill -f "$PROC_PAT" 2>/dev/null || true
+    sleep 0.3
+    for T in 1 2 3; do
+        launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load -w "$PLIST" 2>/dev/null || true
+        if launchctl print "system/$LABEL" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 1
+    done
+}
+
 # Nạp lại LaunchDaemon rol_sysproxy (Proxy ngoài game / System-Wide Relay)
-launchctl bootout system/com.blue.rolsysproxy 2>/dev/null || launchctl unload /var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist 2>/dev/null || true
-killall -9 rol_sysproxy 2>/dev/null || true
-launchctl bootstrap system /var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist 2>/dev/null || launchctl load -w /var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist 2>/dev/null || true
+reload_launchd_daemon "com.blue.rolsysproxy" "/var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist" "/var/jb/usr/bin/rol_sysproxy"
 /var/jb/usr/bin/rol_sysproxy --optimize-device >/dev/null 2>&1 || true
 
-# Nạp lại LaunchDaemon rol_watchdog (Tự mở lại game & chống ban 15-20 phút)
-launchctl bootout system/com.blue.rolwatchdog 2>/dev/null || launchctl unload /var/jb/Library/LaunchDaemons/com.blue.rolwatchdog.plist 2>/dev/null || true
-pkill -f "/var/jb/usr/bin/rol_watchdog.sh" 2>/dev/null || true
-launchctl bootstrap system /var/jb/Library/LaunchDaemons/com.blue.rolwatchdog.plist 2>/dev/null || launchctl load -w /var/jb/Library/LaunchDaemons/com.blue.rolwatchdog.plist 2>/dev/null || true
+# Nạp lại LaunchDaemon rol_watchdog (Tự mở lại game & chống ban 15-20 phút, đợi bootout hoàn tất tránh race mất daemon)
+reload_launchd_daemon "com.blue.rolwatchdog" "/var/jb/Library/LaunchDaemons/com.blue.rolwatchdog.plist" "/var/jb/usr/bin/rol_watchdog.sh"
 
 # Khởi động lại tiến trình game (nếu đang mở) để nạp dylib mới ngay sau khi cài/cập nhật từ Sileo
 killall -9 RealmofLegends 2>/dev/null || true
