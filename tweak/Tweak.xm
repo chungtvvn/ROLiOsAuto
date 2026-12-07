@@ -26462,7 +26462,9 @@ static void beginTempZenFarmForWarp(void *bootstrap, ROLSettings *cfg, int curMa
     NSString *destMap = s_zenSavedMapName ?: cfg.targetMapName;
     cfg.lootZen = YES; // Bắt buộc nhặt Zen trong lúc cày đủ 2000 Zen biến map!
 
-    if (curMapIdx == 3) {
+    if (curMapIdx == 0) {
+        populateLevelPatrolPreset(cfg, 1); // Lorencia Cánh Đông ngoài thành (16 trạm quái dày, cách xa safezone)
+    } else if (curMapIdx == 3) {
         populateLevelPatrolPreset(cfg, 0); // Noria ngoài thành an toàn
     } else if (curMapIdx == 2) {
         populateLevelPatrolPreset(cfg, 14); // Devias 1 ngoài thành an toàn
@@ -26472,10 +26474,7 @@ static void beginTempZenFarmForWarp(void *bootstrap, ROLSettings *cfg, int curMa
         cfg.combatMode = 2;
         [cfg.customPatrolWaypoints removeAllObjects];
         TileCoord pts[4];
-        if (curMapIdx == 0) {
-            // Lorencia ngoài cổng Nam
-            pts[0] = (TileCoord){135, 95}; pts[1] = (TileCoord){150, 95}; pts[2] = (TileCoord){155, 110}; pts[3] = (TileCoord){120, 110};
-        } else if (curMapIdx == 7) {
+        if (curMapIdx == 7) {
             // Atlans ngoài cổng
             pts[0] = (TileCoord){44, 46}; pts[1] = (TileCoord){56, 56}; pts[2] = (TileCoord){68, 44}; pts[3] = (TileCoord){52, 34};
         } else {
@@ -33919,10 +33918,11 @@ static bool tryRunPatrolCombatOrLoot(
                                        (closestOverLvlDist <= 4.85f && s_hnrShotsFiredOnSpot >= 1) ||
                                        (closestOverLvlDist <= 5.40f && s_hnrShotsFiredOnSpot >= (1 + (int)(potPersona.seed & 1u)))));
 
+        int meleeOverLvlGap = MAX(0, MAX(s_lastSelectedTargetMonLevel, s_lastScanDangerMon.monLevel) - (int)cfg.heroLevel);
         bool needOverLvlMeleeKite = (!isRangedOrMagicHero && fightingHigherLvlMon &&
-                                     ((monDist <= 2.6f && s_hnrShotsFiredOnSpot >= s_hnrMeleeBurstReq) ||
-                                      (s_overLvlMeleeCloseCount >= 2 && (s_hnrShotsFiredOnSpot >= 1 || heroHpPctStart < 78.0f)) ||
-                                      (heroHpPctStart < 58.0f && (heroUnderAtk || atkNear > 0))));
+                                     ((heroHpPctStart < 54.0f && (heroUnderAtk || atkNear > 0)) ||
+                                      (s_overLvlMeleeCloseCount >= 3 && heroHpPctStart < 72.0f) ||
+                                      (meleeOverLvlGap >= 8 && heroHpPctStart < 82.0f && s_hnrShotsFiredOnSpot >= 2)));
 
         // CHIẾN THUẬT HIT-AND-RUN CHỦ ĐỘNG CHO ELF CẦM CUNG/NỎ (BẮN & DI CHUYỂN GIỮ KHOẢNG CÁCH BẤT KỂ ĐẦY MÁU HAY ÍT MÁU):
         // - Khi quái áp sát <= 3.25 ô: bắn 1-2 phát (hoặc lùi ngay nếu quái đã dí sát <= 1.85 ô) rồi lách chéo/lùi ra 4.3..5.5 ô
@@ -34019,9 +34019,9 @@ static bool tryRunPatrolCombatOrLoot(
                         s_kiteCommitUntil = now + rolHumanRand(0.42, 0.62);
                         s_hnrRequiredBurst = 1 + (int)arc4random_uniform(2);
                     } else if (needOverLvlMeleeKite) {
-                        s_nextKiteCooldown = rolHumanRand(0.95, 1.55);
-                        s_kiteCommitUntil = now + rolHumanRand(0.48, 0.72);
-                        s_hnrMeleeBurstReq = (heroHpPctStart < 70.0f || s_overLvlMeleeCloseCount >= 2) ? 1 : (1 + (int)arc4random_uniform(2));
+                        s_nextKiteCooldown = rolHumanRand(1.80, 3.10);
+                        s_kiteCommitUntil = now + rolHumanRand(0.45, 0.68);
+                        s_hnrMeleeBurstReq = 2 + (int)arc4random_uniform(2);
                     } else if (usingBow) {
                         // Nhịp Hit-and-Run đặc trưng của Elf: bắn 1-3 phát -> lướt giữ tầm 0.40..0.60s -> xoay mặt bắn tiếp!
                         s_nextKiteCooldown = needCrowdKite ? rolHumanRand(0.62, 1.05) : rolHumanRand(0.78, 1.48);
@@ -39970,6 +39970,18 @@ run_main_fsm:
                     }
                 }
 
+                int curMapSweep = getCurrentMapIndex(self);
+                if (curMapSweep == 0 && !s_farmingZenForWarp && cfg.customPatrolWaypoints.count == 4) {
+                    TileCoord wp0 = {0, 0}, wp3 = {0, 0};
+                    [cfg.customPatrolWaypoints[0] getValue:&wp0];
+                    [cfg.customPatrolWaypoints[3] getValue:&wp3];
+                    if (wp0.x == 135 && wp0.y == 95 && wp3.x == 120 && wp3.y == 110) {
+                        ROL_Log(@"[ROLAuto Patrol] 🔧 Phát hiện tuyến cổng thành cũ Lorencia (135,95..120,110) -> Nâng cấp sang Cánh Đông quái dày (Preset 1)!");
+                        populateLevelPatrolPreset(cfg, 1);
+                        [cfg save];
+                        s_humanActiveTarget = { -1, -1 };
+                    }
+                }
                 int numWps = (int)cfg.customPatrolWaypoints.count;
                 if (numWps == 0) {
                     ensureHelperRunning(self);
@@ -39991,14 +40003,15 @@ run_main_fsm:
                     if (pt.y > bMaxY) bMaxY = pt.y;
                 }
 
-                // Helper chọn điểm jitter an toàn (100% thông LOS từ trạm gốc & 4 hướng thoáng -> xóa sổ kẹt góc đá/tuyết!)
+                // Helper chọn điểm jitter an toàn (100% ngoài safezone, thông LOS từ trạm gốc & 4 hướng thoáng)
                 auto pickSafeJitterTile = ^TileCoord(TileCoord baseWp, int maxOff) {
                     int span = maxOff * 2 + 1;
-                    for (int tries = 0; tries < 5; tries++) {
+                    for (int tries = 0; tries < 6; tries++) {
                         int jx = ((int)arc4random_uniform((uint32_t)span)) - maxOff;
                         int jy = ((int)arc4random_uniform((uint32_t)span)) - maxOff;
                         TileCoord c = { baseWp.x + jx, baseWp.y + jy };
                         if (c.x <= 5 || c.x >= 250 || c.y <= 5 || c.y >= 250) continue;
+                        if (isInsideTownSafezone(curMapSweep, c)) continue;
                         if (!SafeAStar::isRawWalkable(self, c.x, c.y)) continue;
                         // Bắt buộc 4 ô kề thông thoáng (tránh dính góc tường/cây gây PatrolKet!)
                         if (!SafeAStar::isRawWalkable(self, c.x + 1, c.y) || !SafeAStar::isRawWalkable(self, c.x - 1, c.y) ||
@@ -40009,7 +40022,6 @@ run_main_fsm:
                     return SafeAStar::snapToWalkable(self, baseWp);
                 };
 
-                int curMapSweep = getCurrentMapIndex(self);
                 bool isFastMazeSweep = (curMapSweep == 4 || curMapSweep == 1 ||
                                         (cfg.heroLevel >= 150 && cfg.autoQuest150Enabled && s_q150Phase >= 1 && s_q150Phase <= 2));
                 auto isNarrowBridgeTile = ^bool(TileCoord c) {
@@ -40166,7 +40178,10 @@ run_main_fsm:
                         s_crowdFirstSeenAt = 0;
                     }
                 }
-                bool strangerOnStation = (nearbyStranger != nil && (nearbyCompCount >= 2 || nearbyIsFriendlyFarmer || distToTarget <= 5.5f || s_cachedMonstersNear <= 1));
+                bool nearLorenciaGate = (curMapSweep == 0 && cfg.currentCoord.x >= 108 && cfg.currentCoord.x <= 160 &&
+                                         cfg.currentCoord.y >= 98 && cfg.currentCoord.y <= 152);
+                bool strangerOnStation = (!inTownSafe && !nearLorenciaGate && nearbyStranger != nil &&
+                                          (nearbyCompCount >= 2 || nearbyIsFriendlyFarmer || distToTarget <= 5.5f || s_cachedMonstersNear <= 1));
                 if (distToTarget <= s_patrolArriveRadius || strangerOnStation) {
                     if (strangerOnStation) {
                         s_lastCrowdSkipTime = now;
