@@ -3735,6 +3735,7 @@ static void maybeSimulateHumanScreenInteraction(void *bootstrap, ROLSettings *cf
 // Anti-error-loop globals (tránh spam server khi hành động bị từ chối liên tiếp)
 static int s_itemMoveFailStreak = 0;
 static NSTimeInterval s_itemMoveBackoffUntil = 0;
+static NSTimeInterval s_quiverEquipPauseUntil = 0;
 static int s_sellFailStreak = 0;
 static NSTimeInterval s_sellBackoffUntil = 0;
 static int s_addStatFailStreak = 0;
@@ -4784,6 +4785,7 @@ static inline BOOL isBowSub(int sub) {
 static int findFirstEmpty2x4BagSlot(void *login, uint64_t skipMask);
 static int findFirstEmptyBagSlotForGear(void *login, uint64_t skipMask);
 static int findFirstEmptyBagSlotForQuiver(void *login);
+static int findFirstEmptyBagSlotForItem(void *login, int16_t itemType, void *obj, uint64_t skipMask);
 
 static inline BOOL isCrossbowSub(int sub) {
     // MU Online cat 4: sub 8..14 (Crossbow, Golden, Arquebus, Light, Serpent, Bluewing, Aquagold), 16 (Saint), 18 (Divine), 19 (Great Reign Crossbow / Nỏ Rồng)
@@ -4871,6 +4873,7 @@ static void hook_MuLoginClient_OnItemMoveResult(void *client, uint64_t msgHeader
             ROL_Log(@"[HOOK OnItemMoveResult] code=0x%02X, dstSlot=%u, failed=%d, bLen=%u (raw=[%02X %02X %02X %02X])",
                     resCode, dstSlot, (int)moveFailed, bLen, raw[0], raw[1], raw[2], raw[3]);
             if (moveFailed) {
+                s_quiverEquipPauseUntil = 0;
                 s_itemMoveFailStreak++;
                 if (s_itemMoveFailStreak >= 4) {
                     NSTimeInterval waitSec = 14.0 + ((double)arc4random_uniform(1000) / 100.0);
@@ -10173,15 +10176,13 @@ static void checkAndAutoEquipPet(void *self, void *login, ROLSettings *cfg, NSTi
     }
 }
 
-static NSTimeInterval s_quiverEquipPauseUntil = 0;
-
 // ==============================================================================
-// TỰ ĐỘNG ĐEO ĐẠN TÊN (ARROW/BOLT) CHO TIÊN NỮ - HOẠT ĐỘNG LIÊN TỤC KHÔNG PHỤ THUỘC autoUpgradeGear
+// TỰ ĐỘNG ĐEO ĐẠN TÊN (ARROW/BOLT) CHO TIÊN NỮ - HOẠTỘNG LIÊN TỤC KHÔNG PHỤ THUỘC autoUpgradeGear
 // ==============================================================================
 static void checkAndAutoEquipQuiver(void *self, void *login, ROLSettings *cfg, NSTimeInterval now) {
     if (!login || !MuLoginClient_SendItemMove) return;
     if (g_offset_invSlots == 0) return;
-    if (now < s_quiverEquipPauseUntil) return; // Tạm khóa lắp tên trong lúc ELF đang tháo cả Vũ Khí & Tên để đổi Cung <-> Nỏ!
+    if (now < s_quiverEquipPauseUntil || now < s_itemMoveBackoffUntil) return; // Tạm khóa lắp tên trong lúc ELF đang tháo cả Vũ Khí & Tên hoặc đang backoff!
 
     static NSTimeInterval s_lastQuiverCheck = 0;
     if (now - s_lastQuiverCheck < 1.6) return;
@@ -10810,6 +10811,7 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
     if (!login || !cfg || !cfg.autoUpgradeGear || !MuLoginClient_SendItemMove) return;
     if (g_botState == ROLBotStateBuyingGear || g_botState == ROLBotStateBuyingSupplies || g_botState == ROLBotStateDoingPostQuestTrade) return;
     if (g_offset_invSlots == 0) return;
+    if (now < s_itemMoveBackoffUntil) return;
     
     static NSTimeInterval s_lastUpgradeCheck = 0;
     static double s_nextUpgradeCheckGap = 2.6;
@@ -10845,10 +10847,18 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
     
     // Antistall: blacklist failed slots until level up (or 300s) so a single failing item doesn't spam packets
     static uint8_t s_failedMoveAttempts[256] = {0};
+    static uint8_t s_failedSwapAttempts[256] = {0};
+    static uint64_t s_swapTriedBagMask[256] = {0};
+    static uint8_t s_wrongHandFails = 0;
+    static uint64_t s_wrongHandTriedMask = 0;
     static NSTimeInterval s_lastFailedReset = 0;
     static int s_lastHeroLevelReset = 0;
     if (cfg.heroLevel != s_lastHeroLevelReset || (now - s_lastFailedReset > 300.0)) {
         memset(s_failedMoveAttempts, 0, sizeof(s_failedMoveAttempts));
+        memset(s_failedSwapAttempts, 0, sizeof(s_failedSwapAttempts));
+        memset(s_swapTriedBagMask, 0, sizeof(s_swapTriedBagMask));
+        s_wrongHandFails = 0;
+        s_wrongHandTriedMask = 0;
         s_lastFailedReset = now;
         s_lastHeroLevelReset = cfg.heroLevel;
     }
@@ -10926,10 +10936,11 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
         // Nỏ chuẩn ở Slot 0 (tay phải), Đạn nỏ chuẩn ở Slot 1 (tay trái)
         
         // Trường hợp 1: Nỏ đang cầm ở Slot 1 (Nỏ phải sang Slot 0 - tay phải) -> Tháo sạch cả Nỏ lẫn Tên/Bolt ở 2 tay ra trước
-        if (isBow1 && isCrossbowSub(t1 % 512)) {
-            int emptyBowBag = findFirstEmpty2x4BagSlot(login, 0);
-            if (emptyBowBag < 12) emptyBowBag = findFirstEmptyBagSlotForGear(login, 0);
+        if (s_wrongHandFails < 3 && isBow1 && isCrossbowSub(t1 % 512)) {
+            int emptyBowBag = findFirstEmptyBagSlotForItem(login, t1, slot1Obj, s_wrongHandTriedMask);
             if (emptyBowBag >= 12) {
+                if ((uint32_t)(emptyBowBag - 12) < 64) s_wrongHandTriedMask |= (1ULL << (emptyBowBag - 12));
+                s_wrongHandFails++;
                 ROL_Log(@"[ROLAuto Upgrade] 🏹 Nỏ đang ở Slot 1 -> Tháo Nỏ về Balo slot %d trước khi đổi tay!", emptyBowBag);
                 s_quiverEquipPauseUntil = now + 4.0;
                 MuLoginClient_SendItemMove(login, 1, emptyBowBag);
@@ -10937,8 +10948,10 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
             }
             if (slot0Obj && (uintptr_t)slot0Obj > 0x100000000 && getItemTypeFromByteObj(slot0Obj) >= 0) {
                 int16_t ct0 = getItemTypeFromByteObj(slot0Obj);
-                int emptySlot0Bag = isQuiverItem(ct0, slot0Obj) ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmptyBagSlotForGear(login, 0);
+                int emptySlot0Bag = findFirstEmptyBagSlotForItem(login, ct0, slot0Obj, s_wrongHandTriedMask);
                 if (emptySlot0Bag >= 12) {
+                    if ((uint32_t)(emptySlot0Bag - 12) < 64) s_wrongHandTriedMask |= (1ULL << (emptySlot0Bag - 12));
+                    s_wrongHandFails++;
                     ROL_Log(@"[ROLAuto Upgrade] 🏹 Tháo vật phẩm/tên ở Slot 0 -> balo slot %d để dọn trống 2 tay!", emptySlot0Bag);
                     s_quiverEquipPauseUntil = now + 4.0;
                     MuLoginClient_SendItemMove(login, 0, emptySlot0Bag);
@@ -10948,10 +10961,11 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
         }
         
         // Trường hợp 2: Cung đang cầm ở Slot 0 (Cung phải sang Slot 1 - tay trái) -> Tháo sạch cả Cung lẫn Tên/Bolt ở 2 tay ra trước
-        if (isBow0 && !isCrossbowSub(t0 % 512)) {
-            int emptyBowBag = findFirstEmpty2x4BagSlot(login, 0);
-            if (emptyBowBag < 12) emptyBowBag = findFirstEmptyBagSlotForGear(login, 0);
+        if (s_wrongHandFails < 3 && isBow0 && !isCrossbowSub(t0 % 512)) {
+            int emptyBowBag = findFirstEmptyBagSlotForItem(login, t0, slot0Obj, s_wrongHandTriedMask);
             if (emptyBowBag >= 12) {
+                if ((uint32_t)(emptyBowBag - 12) < 64) s_wrongHandTriedMask |= (1ULL << (emptyBowBag - 12));
+                s_wrongHandFails++;
                 ROL_Log(@"[ROLAuto Upgrade] 🏹 Cung đang ở Slot 0 -> Tháo Cung về Balo slot %d trước khi đổi tay!", emptyBowBag);
                 s_quiverEquipPauseUntil = now + 4.0;
                 MuLoginClient_SendItemMove(login, 0, emptyBowBag);
@@ -10959,8 +10973,10 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
             }
             if (slot1Obj && (uintptr_t)slot1Obj > 0x100000000 && getItemTypeFromByteObj(slot1Obj) >= 0) {
                 int16_t ct1 = getItemTypeFromByteObj(slot1Obj);
-                int emptySlot1Bag = isQuiverItem(ct1, slot1Obj) ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmptyBagSlotForGear(login, 0);
+                int emptySlot1Bag = findFirstEmptyBagSlotForItem(login, ct1, slot1Obj, s_wrongHandTriedMask);
                 if (emptySlot1Bag >= 12) {
+                    if ((uint32_t)(emptySlot1Bag - 12) < 64) s_wrongHandTriedMask |= (1ULL << (emptySlot1Bag - 12));
+                    s_wrongHandFails++;
                     ROL_Log(@"[ROLAuto Upgrade] 🏹 Tháo vật phẩm/bolt ở Slot 1 -> balo slot %d để dọn trống 2 tay!", emptySlot1Bag);
                     s_quiverEquipPauseUntil = now + 4.0;
                     MuLoginClient_SendItemMove(login, 1, emptySlot1Bag);
@@ -10970,12 +10986,14 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
         }
 
         // Trường hợp 3: Cung đã ở Slot 1 (tay trái), nhưng Slot 0 lại có vật phẩm lạ hoặc nhầm Đạn nỏ (Bolt sub=7)
-        if (isBow1 && !isCrossbowSub(t1 % 512)) {
+        if (s_wrongHandFails < 3 && isBow1 && !isCrossbowSub(t1 % 512)) {
             if (slot0Obj && (uintptr_t)slot0Obj > 0x100000000) {
                 int16_t cur0T = getItemTypeFromByteObj(slot0Obj);
                 if (cur0T >= 0 && (!isQuiverItem(cur0T, slot0Obj) || (cur0T % 512) != 15)) {
-                    int emptyBagSlot = isQuiverItem(cur0T, slot0Obj) ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmptyBagSlotForGear(login, 0);
+                    int emptyBagSlot = findFirstEmptyBagSlotForItem(login, cur0T, slot0Obj, s_wrongHandTriedMask);
                     if (emptyBagSlot >= 12) {
+                        if ((uint32_t)(emptyBagSlot - 12) < 64) s_wrongHandTriedMask |= (1ULL << (emptyBagSlot - 12));
+                        s_wrongHandFails++;
                         ROL_Log(@"[ROLAuto Upgrade] 🏹 Tháo vật phẩm/đạn lệch loại ở Slot 0 -> balo slot %d để lắp Tên!", emptyBagSlot);
                         s_quiverEquipPauseUntil = now + 1.2;
                         MuLoginClient_SendItemMove(login, 0, emptyBagSlot);
@@ -10986,12 +11004,14 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
         }
         
         // Trường hợp 4: Nỏ đã ở Slot 0 (tay phải), nhưng Slot 1 lại có vật phẩm lạ hoặc nhầm Tên cung (Arrow sub=15)
-        if (isBow0 && isCrossbowSub(t0 % 512)) {
+        if (s_wrongHandFails < 3 && isBow0 && isCrossbowSub(t0 % 512)) {
             if (slot1Obj && (uintptr_t)slot1Obj > 0x100000000) {
                 int16_t cur1T = getItemTypeFromByteObj(slot1Obj);
                 if (cur1T >= 0 && (!isQuiverItem(cur1T, slot1Obj) || (cur1T % 512) == 15)) {
-                    int emptyBagSlot = isQuiverItem(cur1T, slot1Obj) ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmptyBagSlotForGear(login, 0);
+                    int emptyBagSlot = findFirstEmptyBagSlotForItem(login, cur1T, slot1Obj, s_wrongHandTriedMask);
                     if (emptyBagSlot >= 12) {
+                        if ((uint32_t)(emptyBagSlot - 12) < 64) s_wrongHandTriedMask |= (1ULL << (emptyBagSlot - 12));
+                        s_wrongHandFails++;
                         ROL_Log(@"[ROLAuto Upgrade] 🏹 Tháo vật phẩm/tên cũ ở Slot 1 -> balo slot %d để lắp Đạn nỏ (Bolt)!", emptyBagSlot);
                         s_quiverEquipPauseUntil = now + 1.2;
                         MuLoginClient_SendItemMove(login, 1, emptyBagSlot);
@@ -11024,7 +11044,7 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
         int bestBowBagSlot = -1;
         int bestBowScore = curBowScore;
         for (uint32_t s = 12; s < numSlots; s++) {
-            if (s_failedMoveAttempts[s] >= 3) continue;
+            if (s_failedMoveAttempts[s] >= 3 || s_failedSwapAttempts[s] >= 4) continue;
             void *byteObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
             if (!byteObj || (uintptr_t)byteObj < 0x100000000) continue;
             int16_t t = getItemTypeFromByteObj(byteObj);
@@ -11080,13 +11100,15 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
 
             // Khi đổi hệ Nỏ <-> Cung: Bước 1 tháo VŨ KHÍ CŨ trước, Bước 2 tháo ARROW/BOLT cũ sao cho CẢ 2 TAY (Slot 0 & Slot 1) TRỐNG SẠCH!
             if (switchingWeaponFamily) {
-                s_quiverEquipPauseUntil = now + 4.8; // Ngăn checkAndAutoEquipQuiver lắp lại Bolt/Arrow cũ vào tay giữa chừng!
-
                 int curWpnHand = isBow0 ? 0 : (isBow1 ? 1 : -1);
                 if (curWpnHand >= 0) {
-                    int emptyWpnBag = findFirstEmpty2x4BagSlot(login, 0);
-                    if (emptyWpnBag < 12) emptyWpnBag = findFirstEmptyBagSlotForGear(login, 0);
+                    void *curWpnObj = (curWpnHand == 0) ? slot0Obj : slot1Obj;
+                    int16_t curWpnT = (curWpnHand == 0) ? t0 : t1;
+                    int emptyWpnBag = findFirstEmptyBagSlotForItem(login, curWpnT, curWpnObj, s_swapTriedBagMask[bestBowBagSlot]);
                     if (emptyWpnBag >= 12) {
+                        if ((uint32_t)(emptyWpnBag - 12) < 64) s_swapTriedBagMask[bestBowBagSlot] |= (1ULL << (emptyWpnBag - 12));
+                        s_failedSwapAttempts[bestBowBagSlot]++;
+                        s_quiverEquipPauseUntil = now + 4.8; // Ngăn checkAndAutoEquipQuiver lắp lại Bolt/Arrow cũ vào tay giữa chừng!
                         ROL_Log(@"[ROLAuto Upgrade] 🔄 [Đổi %s -> %s] Bước 1/3: Tháo %s cũ ở tay slot %d -> balo slot %d!",
                                 curHasCrossbow ? "Nỏ" : "Cung", newIsCrossbow ? "Nỏ" : "Cung",
                                 curHasCrossbow ? "Nỏ" : "Cung", curWpnHand, emptyWpnBag);
@@ -11095,11 +11117,15 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                         return;
                     } else if (cfg.isBotRunning && g_botState == ROLBotStateFarming && (now - s_lastUpgradeCleanTripAt >= 180.0)) {
                         s_lastUpgradeCleanTripAt = now;
-                        ROL_Log(@"[ROLAuto Upgrade] 🧹 Balo thiếu ô 2x4 tháo %s cũ -> Về Lala bán rác/đạn thừa trước khi đổi sang %s!",
+                        ROL_Log(@"[ROLAuto Upgrade] 🧹 Balo thiếu ô hợp lệ tháo %s cũ -> Về Lala bán rác/đạn thừa trước khi đổi sang %s!",
                                 curHasCrossbow ? "Nỏ" : "Cung", newIsCrossbow ? "Nỏ" : "Cung");
                         beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi để đổi Cung/Nỏ...");
                         return;
                     }
+                    s_failedSwapAttempts[bestBowBagSlot] = 4; // Chặn lặp vô hạn khi túi không đủ chỗ cho bước tháo 1/3
+                    ROL_Log(@"[ROLAuto Upgrade] ⏳ Tạm hoãn đổi %s -> %s do balo thiếu ô vừa kích thước để tháo tay slot %d!",
+                            curHasCrossbow ? "Nỏ" : "Cung", newIsCrossbow ? "Nỏ" : "Cung", curWpnHand);
+                    return;
                 }
 
                 for (int hSlot = 0; hSlot <= 1; hSlot++) {
@@ -11107,8 +11133,11 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                     if (!hObj || (uintptr_t)hObj <= 0x100000000) continue;
                     int16_t ht = getItemTypeFromByteObj(hObj);
                     if (ht < 0) continue;
-                    int emptyAmmoBag = isQuiverItem(ht, hObj) ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmptyBagSlotForGear(login, 0);
+                    int emptyAmmoBag = findFirstEmptyBagSlotForItem(login, ht, hObj, s_swapTriedBagMask[bestBowBagSlot]);
                     if (emptyAmmoBag >= 12) {
+                        if ((uint32_t)(emptyAmmoBag - 12) < 64) s_swapTriedBagMask[bestBowBagSlot] |= (1ULL << (emptyAmmoBag - 12));
+                        s_failedSwapAttempts[bestBowBagSlot]++;
+                        s_quiverEquipPauseUntil = now + 4.8;
                         ROL_Log(@"[ROLAuto Upgrade] 🔄 [Đổi sang %s] Bước 2/3: Tháo %s ở tay slot %d -> balo slot %d để trống sạch 2 tay!",
                                 newIsCrossbow ? "Nỏ" : "Cung", isQuiverItem(ht, hObj) ? "Arrow/Bolt" : "vật phẩm", hSlot, emptyAmmoBag);
                         emitCorrelatedHumanInput(2, 0.0f, 0.0f);
@@ -11119,6 +11148,8 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                         beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi tháo Arrow/Bolt cũ...");
                         return;
                     }
+                    s_failedSwapAttempts[bestBowBagSlot] = 4;
+                    return;
                 }
             }
 
@@ -11126,9 +11157,10 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
             void *curTargetObj = ((void **)((uintptr_t)invSlots + 0x20))[targetWSlot];
             if (curTargetObj && (uintptr_t)curTargetObj > 0x100000000 && getItemTypeFromByteObj(curTargetObj) >= 0) {
                 int16_t ct = getItemTypeFromByteObj(curTargetObj);
-                int emptyOldBag = isQuiverItem(ct, curTargetObj) ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmpty2x4BagSlot(login, 0);
-                if (emptyOldBag < 12 && !isQuiverItem(ct, curTargetObj)) emptyOldBag = findFirstEmptyBagSlotForGear(login, 0);
+                int emptyOldBag = findFirstEmptyBagSlotForItem(login, ct, curTargetObj, s_swapTriedBagMask[bestBowBagSlot]);
                 if (emptyOldBag >= 12) {
+                    if ((uint32_t)(emptyOldBag - 12) < 64) s_swapTriedBagMask[bestBowBagSlot] |= (1ULL << (emptyOldBag - 12));
+                    s_failedSwapAttempts[bestBowBagSlot]++;
                     ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo vật phẩm ở slot đích %d -> balo slot %d trước khi lắp %s mới (balo %d)!",
                             targetWSlot, emptyOldBag, newIsCrossbow ? "Nỏ" : "Cung", bestBowBagSlot);
                     s_quiverEquipPauseUntil = now + MAX(2.8, eqHumanPause + 1.4);
@@ -11141,6 +11173,8 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                     beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi để thay vũ khí mới...");
                     return;
                 }
+                s_failedSwapAttempts[bestBowBagSlot] = 4;
+                return;
             }
 
             void *otherObj = ((void **)((uintptr_t)invSlots + 0x20))[otherHandSlot];
@@ -11150,9 +11184,10 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                 bool otherIsMismatchAmmo = (ot >= 0 && isQuiverItem(ot, otherObj) &&
                                             ((newAmmoType == 1 && !isBoltItem(ot, otherObj)) || (newAmmoType == 0 && !isArrowItem(ot, otherObj))));
                 if (otherIsWeapon || otherIsMismatchAmmo) {
-                    int emptyOtherBag = otherIsMismatchAmmo ? findFirstEmptyBagSlotForQuiver(login) : findFirstEmpty2x4BagSlot(login, 0);
-                    if (emptyOtherBag < 12 && otherIsWeapon) emptyOtherBag = findFirstEmptyBagSlotForGear(login, 0);
+                    int emptyOtherBag = findFirstEmptyBagSlotForItem(login, ot, otherObj, s_swapTriedBagMask[bestBowBagSlot]);
                     if (emptyOtherBag >= 12) {
+                        if ((uint32_t)(emptyOtherBag - 12) < 64) s_swapTriedBagMask[bestBowBagSlot] |= (1ULL << (emptyOtherBag - 12));
+                        s_failedSwapAttempts[bestBowBagSlot]++;
                         ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo %s cũ ở tay đối diện (slot %d -> balo %d) để lắp %s mới vào slot %d!",
                                 otherIsWeapon ? "vũ khí 2H" : "Arrow/Bolt lệch loại", otherHandSlot, emptyOtherBag,
                                 newIsCrossbow ? "Nỏ" : "Cung", targetWSlot);
@@ -11167,6 +11202,8 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                         beginGoingToSupplyNpc(self, cfg, now, @"🧹 Về Lala dọn túi thay Cung/Nỏ...");
                         return;
                     }
+                    s_failedSwapAttempts[bestBowBagSlot] = 4;
+                    return;
                 }
             }
 
@@ -11225,8 +11262,9 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                     }
                 }
                 if (bestVaultSlot >= 0) {
-                    int emptyBagSlot = findFirstEmpty2x4BagSlot(login, 0);
-                    if (emptyBagSlot < 12) emptyBagSlot = findFirstEmptyBagSlotForGear(login, 0);
+                    void *vSelObj = ((void **)((uintptr_t)vaultSlots + 0x20))[bestVaultSlot];
+                    int16_t vSelType = vSelObj ? getItemTypeFromByteObj(vSelObj) : -1;
+                    int emptyBagSlot = findFirstEmptyBagSlotForItem(login, vSelType, vSelObj, 0);
                     if (emptyBagSlot >= 12) {
                         ROL_Log(@"[ROLAuto Vault] 🏦 TIÊN NỮ TỰ LẤY CUNG/NỎ TỪ THÙNG ĐỒ KHO! Rút slot %d (Score %d) từ Kho -> Balo slot %d!",
                                 bestVaultSlot, bestVaultScore, emptyBagSlot);
@@ -11254,11 +11292,15 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
         s_lastGearRetryStr = curGearStr;
         s_lastGearRetryAgi = curGearAgi;
         memset(s_failedMoveAttempts, 0, sizeof(s_failedMoveAttempts));
+        memset(s_failedSwapAttempts, 0, sizeof(s_failedSwapAttempts));
+        memset(s_swapTriedBagMask, 0, sizeof(s_swapTriedBagMask));
+        s_wrongHandFails = 0;
+        s_wrongHandTriedMask = 0;
     }
     uint32_t maxUnlockedUp = getUnlockedInvSlotLimit(login, numSlots);
     bool heroEvolvedUp = isHeroClassEvolved(s_lastKnownHeroClass);
     for (uint32_t s = 12; s < maxUnlockedUp; s++) {
-        if (s_failedMoveAttempts[s] >= 4) continue;
+        if (s_failedMoveAttempts[s] >= 4 || s_failedSwapAttempts[s] >= 4) continue;
         void *byteObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
         if (!byteObj || (uintptr_t)byteObj < 0x100000000) continue;
         int16_t t = getItemTypeFromByteObj(byteObj);
@@ -11297,9 +11339,11 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
             }
             if (candWingScore > curWingScore && humanReadyToEquipFromSlot((int)s, !hasOldWing)) {
                 if (hasOldWing) {
-                    int emptyBagW = findFirstEmpty2x4BagSlot(login, 0);
-                    if (emptyBagW < 12) emptyBagW = findFirstEmptyBagSlotForGear(login, 0);
+                    int16_t curWT = getItemTypeFromByteObj(curWingObj);
+                    int emptyBagW = findFirstEmptyBagSlotForItem(login, curWT, curWingObj, s_swapTriedBagMask[s]);
                     if (emptyBagW >= 12) {
+                        if ((uint32_t)(emptyBagW - 12) < 64) s_swapTriedBagMask[s] |= (1ULL << (emptyBagW - 12));
+                        s_failedSwapAttempts[s]++;
                         ROL_Log(@"[ROLAuto Upgrade] 🪽 Tháo Cánh cũ Slot 7 (Score %d) -> balo slot %d để đeo Cánh tốt hơn slot %u (Score %d)!",
                                 curWingScore, emptyBagW, s, candWingScore);
                         s_quiverEquipPauseUntil = now + eqHumanPause;
@@ -11368,6 +11412,7 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                     if (hasOldAcc) {
                         int emptyBagAcc = findFirstEmptyBagSlotForQuiver(login);
                         if (emptyBagAcc >= 12) {
+                            s_failedSwapAttempts[s]++;
                             ROL_Log(@"[ROLAuto Upgrade] 💍 Tháo %s cũ ở slot %d -> balo slot %d để đeo món mạnh hơn (Score %d > %d)!",
                                     isPendant ? "Dây chuyền" : "Nhẫn", targetAccSlot, emptyBagAcc, candAccScore, curAccScore);
                             s_quiverEquipPauseUntil = now + eqHumanPause;
@@ -11470,8 +11515,12 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
 
             // Nếu lắp vũ khí 2 tay vào Slot 0 mà Slot 1 đang cầm khiên/kiếm phụ -> tháo Slot 1 trước!
             if (slot == 0 && candIs2H && eqCat1 >= 0) {
-                int emptyBagOff = findFirstEmptyBagSlotForGear(login, 0);
+                void *offObj = ((void **)((uintptr_t)invSlots + 0x20))[1];
+                int16_t offT = (offObj && (uintptr_t)offObj > 0x100000000) ? getItemTypeFromByteObj(offObj) : -1;
+                int emptyBagOff = findFirstEmptyBagSlotForItem(login, offT, offObj, s_swapTriedBagMask[s]);
                 if (emptyBagOff >= 12) {
+                    if ((uint32_t)(emptyBagOff - 12) < 64) s_swapTriedBagMask[s] |= (1ULL << (emptyBagOff - 12));
+                    s_failedSwapAttempts[s]++;
                     ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo đồ tay trái Slot 1 -> balo slot %d trước khi cầm vũ khí 2 tay!", emptyBagOff);
                     s_quiverEquipPauseUntil = now + eqHumanPause;
                     emitCorrelatedHumanInput(2, 0.0f, 0.0f);
@@ -11480,10 +11529,14 @@ static void checkAndAutoUpgradeGear(void *self, void *login, ROLSettings *cfg, N
                 }
                 continue;
             }
-            // Trong game ROL, ô trang bị đã có đồ cũ PHẢI tháo đồ cũ ra balo trống trước thì mới mặc đồ mới được (KHÔNG tăng failedMoveAttempts ở bước tháo)!
+            // Trong game ROL, ô trang bị đã có đồ cũ PHẢI tháo đồ cũ ra balo trống trước thì mới mặc đồ mới được
             if (hasOldEq) {
-                int emptyBagEq = findFirstEmptyBagSlotForGear(login, 0);
+                void *eqOldObj = ((void **)((uintptr_t)invSlots + 0x20))[slot];
+                int16_t eqOldT = (eqOldObj && (uintptr_t)eqOldObj > 0x100000000) ? getItemTypeFromByteObj(eqOldObj) : -1;
+                int emptyBagEq = findFirstEmptyBagSlotForItem(login, eqOldT, eqOldObj, s_swapTriedBagMask[s]);
                 if (emptyBagEq >= 12) {
+                    if ((uint32_t)(emptyBagEq - 12) < 64) s_swapTriedBagMask[s] |= (1ULL << (emptyBagEq - 12));
+                    s_failedSwapAttempts[s]++;
                     ROL_Log(@"[ROLAuto Upgrade] 🔄 Tháo trang bị cũ ô %d (Score %d) -> balo slot %d để mặc đồ mới slot %u (Score %d)!",
                             slot, eqScore, emptyBagEq, s, candScore);
                     s_quiverEquipPauseUntil = now + eqHumanPause;
@@ -22046,6 +22099,76 @@ static int findFirstEmptyBagSlotForGear(void *login, uint64_t skipMask) {
             if (skipMask & (1ULL << (slot - 12))) continue;
             if (!occ[r][c] && !occ[r+1][c] && !occ[r+2][c]) return slot;
         }
+    }
+    return -1;
+}
+
+static int findEmptyRectInBag(void *login, int w, int h, uint64_t skipMask, bool topDown) {
+    bool occ[8][8];
+    uint32_t maxU = 12;
+    buildBagOccupancyGrid(login, occ, &maxU);
+    if (maxU <= 12) return -1;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    if (w > 8 || h > 8) return -1;
+    int rStart = topDown ? 0 : (8 - h);
+    int rEnd   = topDown ? (8 - h) : 0;
+    int rStep  = topDown ? 1 : -1;
+    for (int r = rStart; topDown ? (r <= rEnd) : (r >= rEnd); r += rStep) {
+        for (int c = 0; c <= 8 - w; c++) {
+            int slot = 12 + r * 8 + c;
+            if ((uint32_t)slot >= maxU) continue;
+            if ((uint32_t)(slot - 12) < 64 && (skipMask & (1ULL << (slot - 12)))) continue;
+            bool clear = true;
+            for (int dr = 0; dr < h && clear; dr++) {
+                for (int dc = 0; dc < w && clear; dc++) {
+                    if (occ[r + dr][c + dc]) clear = false;
+                }
+            }
+            if (clear) return slot;
+        }
+    }
+    return -1;
+}
+
+// Tìm ô trống đúng kích thước thật của từng món (tuyệt đối KHÔNG nhét Cung/Vũ khí/Áo/Cánh vào ô 2x2 cuối túi như slot 60!)
+static int findFirstEmptyBagSlotForItem(void *login, int16_t itemType, void *obj, uint64_t skipMask) {
+    if (itemType < 0) return findFirstEmpty2x4BagSlot(login, skipMask);
+    int cat = itemType / 512;
+    int sub = itemType % 512;
+    if (isQuiverItem(itemType, obj) || cat == 14) {
+        return findEmptyRectInBag(login, 1, 1, skipMask, true);
+    }
+    int w = 2, h = 4;
+    getBagItemGridSize(itemType, obj, &w, &h);
+    int exact = findEmptyRectInBag(login, w, h, skipMask, (w == 1 && h == 1));
+    if (exact >= 12) return exact;
+
+    if (cat == 4) {
+        // Cung ngắn (Short Bow sub 0, Bow sub 1, Elven Bow sub 2) hoặc Nỏ cỡ trung (sub>=8): có thể vừa 2x3; riêng Crossbow nhỏ (8..10) vừa 2x2
+        if (sub <= 2 || isCrossbowSub(sub)) {
+            int s23 = findEmptyRectInBag(login, 2, 3, skipMask, false);
+            if (s23 >= 12) return s23;
+        }
+        if (sub >= 8 && sub <= 10) {
+            int s22 = findEmptyRectInBag(login, 2, 2, skipMask, false);
+            if (s22 >= 12) return s22;
+        }
+        return -1;
+    }
+    if ((cat >= 0 && cat <= 3) || cat == 5) {
+        if (!isWeaponTwoHanded(cat, sub)) {
+            int s23 = findEmptyRectInBag(login, 2, 3, skipMask, false);
+            if (s23 >= 12) return s23;
+            int s14 = findEmptyRectInBag(login, 1, 4, skipMask, false);
+            if (s14 >= 12) return s14;
+            int s13 = findEmptyRectInBag(login, 1, 3, skipMask, false);
+            if (s13 >= 12) return s13;
+        }
+        return -1;
+    }
+    if (cat == 6 && sub <= 6) {
+        return findEmptyRectInBag(login, 2, 2, skipMask, false);
     }
     return -1;
 }
@@ -37852,12 +37975,21 @@ static void hook_GameBootstrap_Update(void *self) {
         }
     }
 
-    if (now < s_quiverEquipPauseUntil) {
-        releaseVirtualJoystick(self);
-        if (player && PlayerController_Halt) PlayerController_Halt(player);
-        if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
-        g_statusText = @"🏹 Đang dừng lắp đạn tên vào tay...";
-        return;
+    static NSTimeInterval s_quiverPauseEnteredAt = 0;
+    if (now < s_quiverEquipPauseUntil && now >= s_itemMoveBackoffUntil) {
+        if (s_quiverPauseEnteredAt <= 0) s_quiverPauseEnteredAt = now;
+        if (now - s_quiverPauseEnteredAt < 8.5) {
+            releaseVirtualJoystick(self);
+            if (player && PlayerController_Halt) PlayerController_Halt(player);
+            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
+            g_statusText = @"🏹 Đang dừng lắp đạn tên vào tay...";
+            return;
+        }
+        ROL_Log(@"[ROLAuto Quiver] ⚠️ Tạm mở khóa di chuyển do dừng lắp tên/trang bị quá 8.5s!");
+        s_quiverEquipPauseUntil = 0;
+        s_quiverPauseEnteredAt = 0;
+    } else {
+        s_quiverPauseEnteredAt = 0;
     }
     
     // NẾU ĐANG TRONG TRẠNG THÁI TIẾP TẾ, MUA TRANG BỊ NPC, CẤT THÙNG ĐỒ, DẠO PSHOP LORENCIA, HOẶC LÀM Q150 / TRADE: ĐI THẲNG VÀO MAIN FSM
@@ -42253,7 +42385,9 @@ run_main_fsm:
                         entry.unequippedOld = true;
                     } else if (entry.unequipAttempts < 4) {
                         int srcUnequip = !slotClear ? entry.equipSlot : otherHand;
-                        int emptyBag = findFirstEmptyBagSlotForGear(login, entry.triedBagMask);
+                        void *srcObj = ((void **)((uintptr_t)invSlots + 0x20))[srcUnequip];
+                        int16_t srcT = (srcObj && (uintptr_t)srcObj > 0x100000000) ? getItemTypeFromByteObj(srcObj) : -1;
+                        int emptyBag = findFirstEmptyBagSlotForItem(login, srcT, srcObj, entry.triedBagMask);
                         if (emptyBag >= 12) {
                             entry.triedBagMask |= (1ULL << (emptyBag - 12));
                             entry.unequipAttempts++;
