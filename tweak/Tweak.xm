@@ -5179,6 +5179,21 @@ static void rolBumpHumanSessionEntropy(const char *reasonTag) {
             s_personaSessionSeq, reasonTag ? reasonTag : "session", s_personaSessionEntropy);
 }
 
+static inline void rolBreakTimeInSpoofedTz(time_t rawUnix, ROLSettings *cfg, struct tm *outTm) {
+    ROLSettings *useCfg = cfg ?: s_globalSettings;
+    NSString *tzName = (useCfg && useCfg.customTimezone.length > 0) ? useCfg.customTimezone : @"Asia/Ho_Chi_Minh";
+    NSInteger gmtOff = 7 * 3600;
+    @try {
+        NSTimeZone *tz = [NSTimeZone timeZoneWithName:tzName] ?: [NSTimeZone timeZoneWithName:@"Asia/Ho_Chi_Minh"];
+        if (tz) gmtOff = [tz secondsFromGMTForDate:[NSDate dateWithTimeIntervalSince1970:(double)rawUnix]];
+    } @catch (id ex) {}
+    time_t shifted = rawUnix + (time_t)gmtOff;
+    if (outTm) {
+        memset(outTm, 0, sizeof(*outTm));
+        gmtime_r(&shifted, outTm);
+    }
+}
+
 static NSString *rolGetStaggeredDailyKey(uint32_t identityHash, int *outLocalHour) {
     NSTimeInterval nowRef = [NSDate timeIntervalSinceReferenceDate];
     // Lệch pha đổi ngày 0..53 phút riêng từng nhân vật để 16 máy không bao giờ đồng loạt đổi nết chơi đúng 00:00:00!
@@ -5188,8 +5203,7 @@ static NSString *rolGetStaggeredDailyKey(uint32_t identityHash, int *outLocalHou
         time_t rawNow = time(NULL);
         time_t shifted = (rawNow > staggerSec) ? (rawNow - staggerSec) : rawNow;
         struct tm lt;
-        memset(&lt, 0, sizeof(lt));
-        localtime_r(&shifted, &lt);
+        rolBreakTimeInSpoofedTz(shifted, s_globalSettings, &lt);
         s_cachedLocalHour = lt.tm_hour;
         s_cachedPersonaDailyKey = [NSString stringWithFormat:@"%04d-%02d-%02d",
                                    lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday];
@@ -5255,8 +5269,7 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
 
     time_t rawNow = time(NULL);
     struct tm lt;
-    memset(&lt, 0, sizeof(lt));
-    localtime_r(&rawNow, &lt);
+    rolBreakTimeInSpoofedTz(rawNow, cfg, &lt);
     double localHour = (double)lt.tm_hour + ((double)lt.tm_min / 60.0) + ((double)lt.tm_sec / 3600.0);
     bool isWeekend = (lt.tm_wday == 0 || lt.tm_wday == 6);
 
