@@ -4625,6 +4625,10 @@ static void (*PlayerController_PlayAttackNow)(void *player) = NULL;
 static uint32_t s_playAttackNowParamCount = 0;
 static void (*PlayerController_PlayAction)(void *player, int action, bool loop) = NULL;
 static uint32_t s_playActionParamCount = 0;
+static int (*PlayerController_AttackActionFor)(void *player, bool leftHand, const void *method) = NULL;
+static void *PlayerController_SkillActionFor = NULL;
+static uint32_t s_skillActionForParamCount = 0;
+static void (*PlayerController_Attack)(void *player, int action, UnityVector3 targetPos, const void *method) = NULL;
 static void (*GameBootstrap_MeleeAttackAction)(void *bootstrap) = NULL;
 static uint32_t s_meleeAttackParamCount = 0;
 static void (*MuLoginClient_SendItemMove)(void *client, int srcSlot, int dstSlot) = NULL;
@@ -8870,6 +8874,7 @@ static NSTimeInterval s_lastElfInfinityCastTime = 0;
 static void (*GameBootstrap_StopWalkForCast)(void *self) = NULL;
 static int getHeroCurrentMp(void *bootstrap);
 static int pickBestOwnedCombatSkill(void *bootstrap, int curMp, int *outSkillIdx, const char **outSkillName);
+static int findBestOwnedCombatSkillIgnoringMana(void *bootstrap);
 static void invalidateOwnedSkillScan(void);
 
 static inline bool isSupportOrBuffSkillId(int sendId) {
@@ -8917,9 +8922,7 @@ static void ensureBootstrapAttackSkillSelected(void *bootstrap, ROLSettings *cfg
 
 static void sanitizeMuHelperSkillsAndLog(void *self, void *helperObj, ROLSettings *cfg) {
     if (!self || !helperObj || (uintptr_t)helperObj < 0x100000000 || !cfg) return;
-    int curMp = getHeroCurrentMp(self);
-    if (curMp <= 0) curMp = 9999;
-    int bestAtk = pickBestOwnedCombatSkill(self, curMp, NULL, NULL);
+    int bestAtk = findBestOwnedCombatSkillIgnoringMana(self);
 
     int32_t curBasic = (g_off_hlp_skillBasicId > 0) ? *(int32_t *)((uintptr_t)helperObj + g_off_hlp_skillBasicId) : -99;
     bool basicOwnedAttack = (curBasic > 0 && curBasic != 65535 && !isSupportOrBuffSkillId(curBasic) &&
@@ -23979,6 +23982,26 @@ static inline void setAutoAttackTarget(void *self, int targetKey, bool lock) {
     if (g_offset_helperTarget > 0) *(int32_t *)((uintptr_t)self + g_offset_helperTarget) = targetKey;
 }
 
+// Gài mục tiêu đánh thường chuẩn theo đúng GameBootstrap.HelperEngage gốc của engine:
+// _selSkill = -1, _aimTarget = -1, _autoLock = 0, _pendingTarget = targetKey, _helperTarget = targetKey
+// để GameBootstrap.UpdatePendingAttack chạy trọn vẹn từ tiếp cận/dừng bước -> SendAttack(120) ->
+// PlayerController.Attack(AttackActionFor(false), targetWorldPos) + đạn tên bay + âm thanh vung vũ khí!
+static inline void armNormalAttackPendingTarget(void *self, int targetKey) {
+    if (!self) return;
+    if (targetKey >= 0 && (isSummonKeyFromBootstrap(self, targetKey) || isPlayerEntityKey(self, targetKey))) {
+        clearBootstrapTargetLock(self);
+        return;
+    }
+    if (!g_pkEngaged && g_offset_cfgPkHold > 0) {
+        *(bool *)((uintptr_t)self + g_offset_cfgPkHold) = false;
+    }
+    if (g_offset_selSkill > 0) *(int32_t *)((uintptr_t)self + g_offset_selSkill) = -1;
+    if (g_offset_aimTarget > 0) *(int32_t *)((uintptr_t)self + g_offset_aimTarget) = -1;
+    if (g_offset_autoLock > 0) *(uint8_t *)((uintptr_t)self + g_offset_autoLock) = 0;
+    if (g_offset_helperTarget > 0) *(int32_t *)((uintptr_t)self + g_offset_helperTarget) = targetKey;
+    if (g_offset_pendingTarget > 0) *(int32_t *)((uintptr_t)self + g_offset_pendingTarget) = targetKey;
+}
+
 static void ensureHelperRunning(void *self) {
     if (!self) return;
     
@@ -31779,7 +31802,7 @@ static int getSmartMpResumeThreshold(int *outMaxMp) {
 
 // Tự động tìm skill tấn công tốt nhất mà nhân vật THỰC SỰ ĐÃ CÓ (học hoặc skill vũ khí) VÀ đủ Mana + Stamina (AG/BP) để tung!
 // Nếu chưa có skill nào hoặc hết Mana / hết Stamina -> chuyển NGAY sang bắn thường liền mạch, không đứng đờ chờ hồi!
-static int pickBestOwnedCombatSkill(void *bootstrap, int curMp, int *outSkillIdx, const char **outSkillName) {
+static int pickBestOwnedCombatSkillEx(void *bootstrap, int curMp, int *outSkillIdx, const char **outSkillName, bool ignoreResourceCheck) {
     if (outSkillIdx) *outSkillIdx = -1;
     if (outSkillName) *outSkillName = "Đánh thường";
     if (!bootstrap) return 0;
@@ -31876,16 +31899,34 @@ static int pickBestOwnedCombatSkill(void *bootstrap, int curMp, int *outSkillIdx
         }
         if (wasUnknown || prevHasSkill != s_hasAnyOwnedSkill) {
             s_skillScanDone = true;
+            int realScanMp = ignoreResourceCheck ? getHeroCurrentMp(bootstrap) : curMp;
             NSString *skillListStr = (ownedNames.count > 0) ? [ownedNames componentsJoinedByString:@", "] : @"none";
-            if (s_hasAnyOwnedSkill == 1 && curMp >= minMp) {
+            if (s_hasAnyOwnedSkill == 1 && realScanMp >= minMp) {
                 s_inNormalAttackMode = false;
-                ROL_Log(@"[ROLAuto Combat] 🎯 Scan skill hoàn tất: [%@] (MP=%d, minCost=%d) -> Chuyển sang dùng Skill ngay!", skillListStr, curMp, minMp);
+                ROL_Log(@"[ROLAuto Combat] 🎯 Scan skill hoàn tất: [%@] (MP=%d, minCost=%d) -> Chuyển sang dùng Skill ngay!", skillListStr, realScanMp, minMp);
             } else if (s_hasAnyOwnedSkill == 1) {
-                ROL_Log(@"[ROLAuto Combat] 🎯 Scan skill hoàn tất: [%@] chưa đủ Mana (MP=%d < %d) -> Đánh thường chờ hồi!", skillListStr, curMp, minMp);
+                ROL_Log(@"[ROLAuto Combat] 🎯 Scan skill hoàn tất: [%@] chưa đủ Mana (MP=%d < %d) -> Đánh thường chờ hồi!", skillListStr, realScanMp, minMp);
             } else {
                 ROL_Log(@"[ROLAuto Combat] 🎯 Scan skill hoàn tất: KHÔNG có skill [%@] -> Đánh thường (quét lại sau 5s/khi đổi vũ khí)!", skillListStr);
             }
         }
+    }
+
+    if (ignoreResourceCheck) {
+        if (GameBootstrap_SkillIndexOf) {
+            for (size_t i = 0; i < sizeof(kCombatSkills) / sizeof(kCombatSkills[0]); i++) {
+                if (s_ownedSkillIndices[i] < 0) continue;
+                if (outSkillIdx) *outSkillIdx = s_ownedSkillIndices[i];
+                if (outSkillName) *outSkillName = kCombatSkills[i].name;
+                return kCombatSkills[i].sendId;
+            }
+        }
+        if (isHeroUsingBow(bootstrap)) {
+            if (outSkillIdx) *outSkillIdx = 0;
+            if (outSkillName) *outSkillName = "Triple Shot";
+            return 24;
+        }
+        return 0;
     }
 
     // Nếu scan chưa xong (mới khởi động, chưa resolve SkillIndexOf): Đánh thường để không đứng im
@@ -31982,6 +32023,14 @@ static int pickBestOwnedCombatSkill(void *bootstrap, int curMp, int *outSkillIdx
     }
     s_inNormalAttackMode = true;
     return 0;
+}
+
+static int pickBestOwnedCombatSkill(void *bootstrap, int curMp, int *outSkillIdx, const char **outSkillName) {
+    return pickBestOwnedCombatSkillEx(bootstrap, curMp, outSkillIdx, outSkillName, false);
+}
+
+static int findBestOwnedCombatSkillIgnoringMana(void *bootstrap) {
+    return pickBestOwnedCombatSkillEx(bootstrap, 0, NULL, NULL, true);
 }
 
 // TỰ ĐỘNG BUFF CHIÊU 220 (INFINITY ARROW - VÔ HẠN TIỄN) CHO FAIRY ELF / MUSE ELF (LEVEL >= 220)
@@ -32143,26 +32192,47 @@ static inline float getNaturalAttackInterval(void *bootstrap) {
     return (total < 0.19f) ? 0.19f : total;
 }
 
-static void playHeroVisualAttackAnim(void *bootstrap, void *player, int atkAction, int skillId) {
+static void playHeroVisualAttackAnim(void *bootstrap, void *player, int atkAction, int skillId, UnityVector3 targetWorldPos) {
     if (!player || (uintptr_t)player <= 0x100000000) return;
-    if (atkAction <= 0) atkAction = 2;
-    if (g_offset_atkAction > 0) {
-        *(int32_t *)((uintptr_t)player + g_offset_atkAction) = atkAction;
-    }
-    if (g_offset_atkSkill > 0) {
-        *(int32_t *)((uintptr_t)player + g_offset_atkSkill) = skillId;
-    }
     bool alreadyAtk = (PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
     if (alreadyAtk) return;
 
+    int realAction = atkAction;
     @try {
-        if (PlayerController_PlayAttack) {
+        if (skillId <= 0 && PlayerController_AttackActionFor) {
+            int resolvedAct = PlayerController_AttackActionFor(player, false, NULL);
+            if (resolvedAct > 0) realAction = resolvedAct;
+        } else if (skillId > 0 && PlayerController_SkillActionFor) {
+            int resolvedAct = 0;
+            if (s_skillActionForParamCount == 1) {
+                resolvedAct = ((int (*)(void *, int, const void *))PlayerController_SkillActionFor)(player, skillId, NULL);
+            } else {
+                resolvedAct = ((int (*)(void *, int, bool, const void *))PlayerController_SkillActionFor)(player, skillId, false, NULL);
+            }
+            if (resolvedAct > 0) realAction = resolvedAct;
+        }
+    } @catch (id ex) {}
+    if (realAction <= 0) realAction = 2;
+
+    if (g_offset_atkAction > 0) {
+        *(int32_t *)((uintptr_t)player + g_offset_atkAction) = realAction;
+    }
+    if (g_offset_atkSkill > 0) {
+        *(int32_t *)((uintptr_t)player + g_offset_atkSkill) = (skillId > 0) ? skillId : 0;
+    }
+
+    @try {
+        if (PlayerController_Attack) {
+            PlayerController_Attack(player, realAction, targetWorldPos, NULL);
+        }
+        alreadyAtk = (PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
+        if (!alreadyAtk && PlayerController_PlayAttack) {
             if (s_playAttackParamCount == 0) {
                 PlayerController_PlayAttack(player);
             } else if (s_playAttackParamCount == 1) {
-                ((void (*)(void *, int))PlayerController_PlayAttack)(player, atkAction);
+                ((void (*)(void *, int))PlayerController_PlayAttack)(player, realAction);
             } else if (s_playAttackParamCount == 2) {
-                ((void (*)(void *, int, bool))PlayerController_PlayAttack)(player, atkAction, false);
+                ((void (*)(void *, int, bool))PlayerController_PlayAttack)(player, realAction, false);
             }
         }
         alreadyAtk = (PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
@@ -32170,17 +32240,17 @@ static void playHeroVisualAttackAnim(void *bootstrap, void *player, int atkActio
             if (s_playAttackNowParamCount == 0) {
                 PlayerController_PlayAttackNow(player);
             } else if (s_playAttackNowParamCount == 1) {
-                ((void (*)(void *, int))PlayerController_PlayAttackNow)(player, atkAction);
+                ((void (*)(void *, int))PlayerController_PlayAttackNow)(player, realAction);
             } else if (s_playAttackNowParamCount == 2) {
-                ((void (*)(void *, int, bool))PlayerController_PlayAttackNow)(player, atkAction, false);
+                ((void (*)(void *, int, bool))PlayerController_PlayAttackNow)(player, realAction, false);
             }
         }
         alreadyAtk = (PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
         if (!alreadyAtk && PlayerController_PlayAction) {
             if (s_playActionParamCount == 1) {
-                ((void (*)(void *, int))PlayerController_PlayAction)(player, atkAction);
+                ((void (*)(void *, int))PlayerController_PlayAction)(player, realAction);
             } else if (s_playActionParamCount == 2) {
-                ((void (*)(void *, int, bool))PlayerController_PlayAction)(player, atkAction, false);
+                ((void (*)(void *, int, bool))PlayerController_PlayAction)(player, realAction, false);
             }
         }
     } @catch (id ex) {}
@@ -32250,17 +32320,18 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
     const char *chosenSkillName = "Đánh thường";
     int chosenSkillId = pickBestOwnedCombatSkill(bootstrap, curMp, &chosenSkillIdx, &chosenSkillName);
 
-    // Đồng bộ _aimTarget / _pendingTarget / _pkAuto và khoá vị trí mới nhất để RightButtonCast bắn chuẩn 100% tâm quái!
-    int curAimTgt = (g_offset_aimTarget > 0) ? *(int32_t *)((uintptr_t)bootstrap + g_offset_aimTarget) : -1;
-    setAutoAttackTarget(bootstrap, targetKey, true);
     if (g_offset_pkAuto > 0) {
         *(uint8_t *)((uintptr_t)bootstrap + g_offset_pkAuto) = 1;
     }
-    if ((curAimTgt != targetKey || heroUsingBow) && GameBootstrap_ArmMonsterLock && monCoord.x > 0) {
-        @try { GameBootstrap_ArmMonsterLock(bootstrap, targetKey, mPos); } @catch (id ex) {}
-    }
 
     if (chosenSkillId > 0) {
+        // CHỈ gọi ArmMonsterLock khi dùng SKILL (vì ArmMonsterLock xoá _pendingTarget = -1 để phục vụ RightButtonCast!)
+        int curAimTgt = (g_offset_aimTarget > 0) ? *(int32_t *)((uintptr_t)bootstrap + g_offset_aimTarget) : -1;
+        setAutoAttackTarget(bootstrap, targetKey, true);
+        if ((curAimTgt != targetKey || heroUsingBow) && GameBootstrap_ArmMonsterLock && monCoord.x > 0) {
+            @try { GameBootstrap_ArmMonsterLock(bootstrap, targetKey, mPos); } @catch (id ex) {}
+        }
+
         // CÓ SKILL & ĐỦ MANA: Ưu tiên SelectSkillBySend(sendId) để chọn đúng skill bất kể thứ tự phím nóng
         static void *s_lastFireBootstrap = NULL;
         if (bootstrap != s_lastFireBootstrap) {
@@ -32303,6 +32374,7 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
             }
             uint64_t postSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
             if (postSent == preSent && GameBootstrap_UpdatePendingAttack) {
+                if (g_offset_pendingTarget > 0) *(int32_t *)((uintptr_t)bootstrap + g_offset_pendingTarget) = targetKey;
                 @try { GameBootstrap_UpdatePendingAttack(bootstrap); } @catch (id ex) {}
                 postSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
             }
@@ -32312,7 +32384,7 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
             }
             if (postSent == preSent && !isDirectionalOrAreaSkill && MuLoginClient_SendSkill) {
                 int skillAtkAction = (player && g_offset_atkAction > 0) ? *(int *)((uintptr_t)player + g_offset_atkAction) : 0;
-                playHeroVisualAttackAnim(bootstrap, player, skillAtkAction, chosenSkillId);
+                playHeroVisualAttackAnim(bootstrap, player, skillAtkAction, chosenSkillId, mPos);
                 @try {
                     int skillDist = (heroPosLive.x > 0 && monCoord.x > 0)
                         ? (int)roundf(hypotf((float)(monCoord.x - heroPosLive.x), (float)(monCoord.y - heroPosLive.y)))
@@ -32331,17 +32403,16 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
         }
         return true;
     } else {
-        // HẾT MANA HOẶC CHƯA CÓ SKILL: BẮN THƯỜNG / ĐÁNH THƯỜNG CÓ ĐẦY ĐỦ ANIMATION ENGINE
+        // HẾT MANA HOẶC CHƯA CÓ SKILL: BẮN THƯỜNG / ĐÁNH THƯỜNG 100% NATIVE QUA GameBootstrap.UpdatePendingAttack
+        // (Tuyệt đối KHÔNG gọi ArmMonsterLock làm xoá _pendingTarget = -1 và KHÔNG bắn chay MuLoginClient.SendAttack bỏ qua animation!)
         if (s_lastSelectedCombatSkillId != 0) {
             s_lastSelectedCombatSkillId = 0;
             ROL_Log(@"[ROLAuto Combat] 🏹 Chuyển sang BẮN THƯỜNG / ĐÁNH THƯỜNG (MP=%d, bỏ chọn skill)", curMp);
             if (GameBootstrap_SelectSkillHotkey) {
                 @try { GameBootstrap_SelectSkillHotkey(bootstrap, -1); } @catch (id ex) {}
             }
-            if (g_offset_selSkill > 0) {
-                *(int32_t *)((uintptr_t)bootstrap + g_offset_selSkill) = -1;
-            }
         }
+        armNormalAttackPendingTarget(bootstrap, targetKey);
         if (player && g_offset_atkSkill > 0) {
             *(int32_t *)((uintptr_t)player + g_offset_atkSkill) = 0;
         }
@@ -32358,44 +32429,43 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
             }
         }
 
-        if (!isHelperActive(bootstrap)) {
-            if (player && PlayerController_get_IsMoving && PlayerController_get_IsMoving(player)) {
-                if (PlayerController_Halt) @try { PlayerController_Halt(player); } @catch (id ex) {}
-                if (GameBootstrap_HaltWalkOnTile) @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
-            }
-            int atkAction = (player && g_offset_atkAction > 0) ? *(int *)((uintptr_t)player + g_offset_atkAction) : 0;
-            if (atkAction <= 0) atkAction = 2;
-            uint64_t preSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
-
-            // Thử kích hoạt chuỗi đánh thường native của GameBootstrap trước để động tác vung vũ khí/giương cung chuẩn xác 100% trên màn hình!
-            if (GameBootstrap_MeleeAttackAction) {
-                @try {
-                    if (s_meleeAttackParamCount == 0) {
-                        GameBootstrap_MeleeAttackAction(bootstrap);
-                    } else if (s_meleeAttackParamCount == 1) {
-                        ((void (*)(void *, int))GameBootstrap_MeleeAttackAction)(bootstrap, targetKey);
-                    }
-                } @catch (id ex) {}
-            }
-            uint64_t postSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
-            if (postSent == preSent && GameBootstrap_UpdatePendingAttack) {
-                @try { GameBootstrap_UpdatePendingAttack(bootstrap); } @catch (id ex) {}
-                postSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
-            }
-            playHeroVisualAttackAnim(bootstrap, player, atkAction, 0);
-            if (postSent == preSent && MuLoginClient_SendAttack) {
-                @try {
-                    if (s_sendAttackParamCount == 3) {
-                        MuLoginClient_SendAttack(lClient, targetKey, atkAction, atkDir);
-                    } else if (s_sendAttackParamCount == 2) {
-                        ((void (*)(void *, int, int))MuLoginClient_SendAttack)(lClient, targetKey, atkAction);
-                    } else if (s_sendAttackParamCount == 1) {
-                        ((void (*)(void *, int))MuLoginClient_SendAttack)(lClient, targetKey);
-                    }
-                } @catch (id ex) {}
-            }
+        uint64_t preSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
+        if (GameBootstrap_UpdatePendingAttack) {
+            @try { GameBootstrap_UpdatePendingAttack(bootstrap); } @catch (id ex) {}
         }
-        return true;
+        uint64_t postSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
+        if (postSent > preSent) {
+            // UpdatePendingAttack gốc đã gửi SendAttack(120) + chạy PlayerController.Attack(AttackActionFor(false), targetPos) + tên bay + âm thanh!
+            if (player && PlayerController_get_IsAttacking && !PlayerController_get_IsAttacking(player)) {
+                playHeroVisualAttackAnim(bootstrap, player, 0, 0, mPos);
+            }
+            return true;
+        }
+
+        // Nếu UpdatePendingAttack đang chờ _castSettleUntil (~0.20s sau khi dừng bước), chờ hết animation vung vũ khí,
+        // hoặc đang tự bước 0.5 ô vào tầm cận chiến: giữ nguyên _pendingTarget = targetKey để frame kế tiếp của
+        // GameBootstrap.Update() tự tung đòn có đầy đủ animation 3D + mũi tên bay, KHÔNG gửi gói SendAttack chay không hình!
+        armNormalAttackPendingTarget(bootstrap, targetKey);
+        NSTimeInterval nowNorm = [NSDate timeIntervalSinceReferenceDate];
+        bool isMovingNow = (player && PlayerController_get_IsMoving && PlayerController_get_IsMoving(player));
+        bool isAtkNow = (player && PlayerController_get_IsAttacking && PlayerController_get_IsAttacking(player));
+        bool stalledWithoutNative = (!GameBootstrap_UpdatePendingAttack) ||
+            (!isMovingNow && !isAtkNow && (nowNorm - s_pktBuckets[ROLPktAttack].lastSentAt >= 1.15) && rolPktCanAttemptQuick(ROLPktAttack, nowNorm));
+        if (stalledWithoutNative && MuLoginClient_SendAttack) {
+            uint64_t preFallbackAtk = s_pktBuckets[ROLPktAttack].sentTotal;
+            playHeroVisualAttackAnim(bootstrap, player, 0, 0, mPos);
+            @try {
+                if (s_sendAttackParamCount == 3) {
+                    MuLoginClient_SendAttack(lClient, targetKey, 120, atkDir);
+                } else if (s_sendAttackParamCount == 2) {
+                    ((void (*)(void *, int, int))MuLoginClient_SendAttack)(lClient, targetKey, 120);
+                } else if (s_sendAttackParamCount == 1) {
+                    ((void (*)(void *, int))MuLoginClient_SendAttack)(lClient, targetKey);
+                }
+            } @catch (id ex) {}
+            return (s_pktBuckets[ROLPktAttack].sentTotal > preFallbackAtk);
+        }
+        return false;
     }
 }
 
@@ -33490,11 +33560,15 @@ static bool tryRunPatrolCombatOrLoot(
     // vì quái chưa tấn công hero nên isMonsterInCombat=false dù quái đứng sát!
     bool forceFirstTarget = (curAutoTgt < 0 && nearestKey >= 0 && !needsApproach);
     if ((targetChanged || forceFirstTarget) && nearestKey >= 0) {
-        setAutoAttackTarget(self, nearestKey, true);
-        if (nearestMonCoord.x > 0 && player && PlayerController_TileCenter) {
-            UnityVector3 mPosLock = PlayerController_TileCenter(player, nearestMonCoord.x, nearestMonCoord.y);
-            if (GameBootstrap_ArmMonsterLock) {
-                @try { GameBootstrap_ArmMonsterLock(self, nearestKey, mPosLock); } @catch (id ex) {}
+        if (s_inNormalAttackMode) {
+            armNormalAttackPendingTarget(self, nearestKey);
+        } else {
+            setAutoAttackTarget(self, nearestKey, true);
+            if (nearestMonCoord.x > 0 && player && PlayerController_TileCenter) {
+                UnityVector3 mPosLock = PlayerController_TileCenter(player, nearestMonCoord.x, nearestMonCoord.y);
+                if (GameBootstrap_ArmMonsterLock) {
+                    @try { GameBootstrap_ArmMonsterLock(self, nearestKey, mPosLock); } @catch (id ex) {}
+                }
             }
         }
         curAutoTgt = nearestKey;
@@ -33630,8 +33704,20 @@ static bool tryRunPatrolCombatOrLoot(
         }
     } else {
         // CHẾ ĐỘ CHIẾN ĐẤU TRỰC TIẾP MƯỢT MÀ: Tôn trọng animation đang đánh & nhịp nghỉ tự nhiên giữa các đòn
+        // Đồng bộ nhịp nếu UpdatePendingAttack của GameBootstrap.Update() vừa tung đòn đánh thường native giữa 2 tick!
+        if (s_inNormalAttackMode && s_pktBuckets[ROLPktAttack].lastSentAt > s_lastAttackFiredTime) {
+            s_lastAttackFiredTime = s_pktBuckets[ROLPktAttack].lastSentAt;
+            s_nextSkillAtkInterval = getNaturalAttackInterval(self);
+            if (player && PlayerController_get_IsAttacking) {
+                isAttacking = PlayerController_get_IsAttacking(player);
+            }
+        }
         if (nearestKey >= 0 && curAutoTgt != nearestKey) {
-            setAutoAttackTarget(self, nearestKey, true);
+            if (s_inNormalAttackMode) {
+                armNormalAttackPendingTarget(self, nearestKey);
+            } else {
+                setAutoAttackTarget(self, nearestKey, true);
+            }
         }
 
         float atkInterval = s_nextSkillAtkInterval;
@@ -45511,6 +45597,23 @@ static BOOL setup_game_hooks() {
             PlayerController_Halt = (void (*)(void *))(*(void **)mHalt);
             ROL_Log(@"[ROLAuto] Resolved PlayerController.Halt: %p", PlayerController_Halt);
         }
+
+        const MethodInfo *mAtkActFor = p_il2cpp_class_get_method_from_name(playerClass, "AttackActionFor", 1);
+        if (mAtkActFor) {
+            PlayerController_AttackActionFor = (int (*)(void *, bool, const void *))(*(void **)mAtkActFor);
+            ROL_Log(@"[ROLAuto] Resolved PlayerController.AttackActionFor: %p", PlayerController_AttackActionFor);
+        }
+        const MethodInfo *mSkillActFor = p_il2cpp_class_get_method_from_name(playerClass, "SkillActionFor", 2);
+        if (mSkillActFor) {
+            PlayerController_SkillActionFor = *(void **)mSkillActFor;
+            s_skillActionForParamCount = 2;
+            ROL_Log(@"[ROLAuto] Resolved PlayerController.SkillActionFor: %p (params: 2)", PlayerController_SkillActionFor);
+        }
+        const MethodInfo *mPlayerAttack = p_il2cpp_class_get_method_from_name(playerClass, "Attack", 2);
+        if (mPlayerAttack) {
+            PlayerController_Attack = (void (*)(void *, int, UnityVector3, const void *))(*(void **)mPlayerAttack);
+            ROL_Log(@"[ROLAuto] Resolved PlayerController.Attack: %p", PlayerController_Attack);
+        }
         
         // Iteration fallback if direct lookup returned NULL for any method
         void *mIter = NULL;
@@ -45520,9 +45623,31 @@ static BOOL setup_game_hooks() {
             if (!mName) continue;
             if (strstr(mName, "Move") || strstr(mName, "Path") || strstr(mName, "Joy") ||
                 strstr(mName, "Halt") || strstr(mName, "Tile") || strstr(mName, "Walk") ||
-                strstr(mName, "Snap") || strstr(mName, "Position") || strstr(mName, "PlayAttack") ||
+                strstr(mName, "Snap") || strstr(mName, "Position") || strstr(mName, "Attack") ||
                 strcmp(mName, "PlayAction") == 0) {
                 logMethodDetails("PlayerController", iterInfo);
+            }
+            if (strcmp(mName, "AttackActionFor") == 0 && !PlayerController_AttackActionFor) {
+                uint32_t pc = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(iterInfo) : 1;
+                if (pc == 1) {
+                    PlayerController_AttackActionFor = (int (*)(void *, bool, const void *))(*(void **)iterInfo);
+                    ROL_Log(@"[ROLAuto Method] Fallback resolved PlayerController.AttackActionFor: %p", PlayerController_AttackActionFor);
+                }
+            }
+            if (strcmp(mName, "SkillActionFor") == 0 && !PlayerController_SkillActionFor) {
+                uint32_t pc = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(iterInfo) : 2;
+                if (pc == 1 || pc == 2) {
+                    PlayerController_SkillActionFor = *(void **)iterInfo;
+                    s_skillActionForParamCount = pc;
+                    ROL_Log(@"[ROLAuto Method] Fallback resolved PlayerController.SkillActionFor: %p (params: %u)", PlayerController_SkillActionFor, pc);
+                }
+            }
+            if (strcmp(mName, "Attack") == 0 && !PlayerController_Attack) {
+                uint32_t pc = p_il2cpp_method_get_param_count ? p_il2cpp_method_get_param_count(iterInfo) : 2;
+                if (pc == 2) {
+                    PlayerController_Attack = (void (*)(void *, int, UnityVector3, const void *))(*(void **)iterInfo);
+                    ROL_Log(@"[ROLAuto Method] Fallback resolved PlayerController.Attack: %p", PlayerController_Attack);
+                }
             }
             if (strcmp(mName, "get_IsAttacking") == 0 && !PlayerController_get_IsAttacking) {
                 PlayerController_get_IsAttacking = (bool (*)(void *))(*(void **)iterInfo);
