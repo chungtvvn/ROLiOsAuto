@@ -24,6 +24,7 @@
 #import <sys/stat.h>
 #import <sys/utsname.h>
 #import <sys/sysctl.h>
+#import <sys/mount.h>
 #import <mach/machine.h>
 #import <fcntl.h>
 #import <errno.h>
@@ -366,7 +367,8 @@ typedef enum {
     ROLCircMorningWake      = 1, // Sáng sớm thức dậy: dạo bãi kiểm tra đồ rồi bật Helper đi làm/ăn sáng
     ROLCircDaytimeActive    = 2, // Ban ngày: đi tuần tra & thao tác tay nhiều hơn, xen kẽ bật Helper ngắn-vừa
     ROLCircEveningPrime     = 3, // Tối cao điểm: tuần tra săn quái chủ động nhất, phản xạ nhanh, hay đảo bãi
-    ROLCircPreSleepWindDown = 4  // Khuya trước khi ngủ: tìm bãi vắng đông quái rồi bật Helper cắm qua đêm
+    ROLCircPreSleepWindDown = 4, // Khuya trước khi ngủ: tìm bãi vắng đông quái rồi bật Helper cắm qua đêm
+    ROLCircMealOrFocus      = 5  // Ăn trưa/ăn tối/bận việc ngắn trong ngày: chuyển cắm Helper 19-53p hoặc nghỉ ngơi tự nhiên
 } ROLCircadianPhase;
 
 typedef enum {
@@ -392,6 +394,8 @@ typedef struct {
     double settleMaxSec;
 } ROLCircadianBioProfile;
 
+static inline uint32_t rolHashMix32(uint32_t x);
+static double rolNextUniqueShortRange(double minVal, double maxVal, double *ioLastVal, double minGap);
 static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg);
 static const char *rolCircadianPhaseName(ROLCircadianPhase ph);
 static const char *rolChronotypeName(ROLChronotype ct);
@@ -3705,26 +3709,28 @@ static void ensurePlaySessionBreakScheduleInitialized(void) {
         }
     }
 
-    // Lập lịch & kiểm tra ca nghỉ ngẫu nhiên theo nhịp sinh học (cá thể hóa từng máy + từng ngày + chống lặp phiên trước):
-    // - Thời lượng mỗi ca chơi biến thiên rộng ~4.4h .. 13.6h, không bao giờ trùng hay sát ca liền trước (< 42 phút)
-    // - Ban ngày/tối có các ca chơi vừa (4.4-8.5h) xen kẽ ca treo dài; ban đêm có thể cắm MU Helper xuyên đêm tự nhiên!
+    // Lập lịch & kiểm tra ca nghỉ ngẫu nhiên theo nhịp sinh học (cá thể hóa từng máy + từng ngày + chống lặp 2 phiên trước):
     ROLSettings *brkCfg = [ROLSettings shared];
     ROLCircadianBioProfile bioInit = getCircadianBioProfile(brkCfg);
     int prevPlaySec = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"rol_last_play_target_sec"];
-    int playSeconds = 28800;
-    for (int attempt = 0; attempt < 16; attempt++) {
+    int prevPlaySec2 = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"rol_prev2_play_target_sec"];
+    int playSeconds = 21600;
+    for (int attempt = 0; attempt < 22; attempt++) {
         uint32_t mix = (uint32_t)[(brkCfg.customDeviceId ?: @"rol") hash] ^
                        (uint32_t)[(brkCfg.characterName ?: @"hero") hash] ^
-                       (uint32_t)((long long)nowUnix / 43200LL) ^
+                       (uint32_t)((long long)nowUnix / 28800LL) ^
                        arc4random();
         double u1 = (double)(mix & 0xFFFFu) / 65535.0;
         double u2 = (double)((mix >> 16) & 0xFFFFu) / 65535.0;
-        double minH = (bioInit.phase == ROLCircDeepSleep || bioInit.phase == ROLCircPreSleepWindDown) ? 6.4 : 4.4;
-        double maxH = (bioInit.phase == ROLCircDeepSleep || bioInit.phase == ROLCircPreSleepWindDown) ? 13.8 : 11.4;
-        double candSec = (minH + (0.55 * u1 + 0.45 * u2) * (maxH - minH)) * 3600.0 + (double)(arc4random_uniform(590)) - 295.0;
+        double minH = (bioInit.phase == ROLCircDeepSleep || bioInit.phase == ROLCircPreSleepWindDown) ? 6.5 : 2.4;
+        double maxH = (bioInit.phase == ROLCircDeepSleep || bioInit.phase == ROLCircPreSleepWindDown) ? 12.8 : 7.8;
+        double candSec = (minH + (0.52 * u1 + 0.48 * u2) * (maxH - minH)) * 3600.0 + (double)(arc4random_uniform(900)) - 450.0;
         playSeconds = (int)lround(candSec);
-        if (prevPlaySec <= 0 || abs(playSeconds - prevPlaySec) >= 2520) break;
+        bool ok1 = (prevPlaySec <= 0 || abs(playSeconds - prevPlaySec) >= 2280);
+        bool ok2 = (prevPlaySec2 <= 0 || abs(playSeconds - prevPlaySec2) >= 1800);
+        if (ok1 && ok2) break;
     }
+    [[NSUserDefaults standardUserDefaults] setInteger:prevPlaySec forKey:@"rol_prev2_play_target_sec"];
     [[NSUserDefaults standardUserDefaults] setInteger:playSeconds forKey:@"rol_last_play_target_sec"];
     s_playSessionStartUnix = nowUnix;
     s_nextScheduledBreakUnix = nowUnix + (double)playSeconds;
@@ -5225,6 +5231,7 @@ static const char *rolCircadianPhaseName(ROLCircadianPhase ph) {
         case ROLCircDaytimeActive:    return "daytime_active";
         case ROLCircEveningPrime:     return "evening_prime";
         case ROLCircPreSleepWindDown: return "pre_sleep_winddown";
+        case ROLCircMealOrFocus:      return "meal_or_focus_afk";
         default:                      return "daytime_active";
     }
 }
@@ -5284,67 +5291,98 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
     prof.localHourFrac = localHour;
     prof.bioHourFrac = bioHour;
 
-    if (bioHour >= 0.50 && bioHour < 6.25) {
-        // ĐÊM KHUYA NGỦ SÂU (00:30 .. 06:15 giờ sinh học):
-        // Như người thật cắm sạc để MU Helper tự farm qua đêm 38..118 phút/lượt; chỉ đi dạo cực ngắn 1.1..3.4 phút khi cần đổi bãi KS/vắng!
+    // Sinh khung giờ ăn trưa / ăn tối / bận việc chiều độc nhất theo từng (máy + nhân vật + ngày) để mỗi ngày mỗi máy có nhịp ăn ngủ khác nhau!
+    uint32_t mealMix1 = rolHashMix32(daySeed ^ 0xA341316Cu);
+    uint32_t mealMix2 = rolHashMix32(daySeed ^ 0xC8013EA4u);
+    uint32_t hourSeed = rolHashMix32(daySeed ^ ((uint32_t)floor(bioHour) * 0x9E3779B1u));
+    double lunchStart = 11.15 + ((double)(mealMix1 & 0xFFu) / 255.0) * 2.25;
+    double lunchDur   = 0.48 + ((double)((mealMix1 >> 8) & 0xFFu) / 255.0) * 0.67;
+    double dinnerStart = 18.10 + ((double)(mealMix2 & 0xFFu) / 255.0) * 2.55;
+    double dinnerDur   = 0.55 + ((double)((mealMix2 >> 8) & 0xFFu) / 255.0) * 0.70;
+    bool hasAfternoonFocus = (((mealMix1 >> 20) % 100u) < 54u);
+    double focusStart = 14.00 + ((double)((mealMix1 >> 16) & 0xFu) / 15.0) * 2.75;
+    double focusDur   = 0.60 + ((double)((mealMix2 >> 16) & 0xFFu) / 255.0) * 0.95;
+
+    bool inMealOrFocus = (bioHour >= lunchStart && bioHour < (lunchStart + lunchDur)) ||
+                         (bioHour >= dinnerStart && bioHour < (dinnerStart + dinnerDur)) ||
+                         (hasAfternoonFocus && bioHour >= focusStart && bioHour < (focusStart + focusDur));
+
+    double hourPatrolMult = 0.78 + ((double)(hourSeed & 0xFFu) / 255.0) * 0.48;
+    double hourHelperMult = 0.76 + ((double)((hourSeed >> 8) & 0xFFu) / 255.0) * 0.52;
+
+    if (bioHour >= 0.35 && bioHour < 6.25) {
+        // ĐÊM KHUYA NGỦ SÂU (00:21 .. 06:15 giờ sinh học):
+        // Cắm sạc để MU Helper tự farm LIÊN TỤC 1 bãi suốt đêm 3.0..7.0 tiếng; chỉ đi dạo cực ngắn 45..135s nếu bị KS hoặc hết quái!
         prof.phase = ROLCircDeepSleep;
-        prof.patrolMinSec = 68.0;
-        prof.patrolMaxSec = 206.0;
-        prof.helperMinSec = 2280.0;
-        prof.helperMaxSec = 7080.0;
-        prof.touchDensityMult = 0.14f;
-        prof.reactionMult = 1.18f;
+        prof.patrolMinSec = 45.0;
+        prof.patrolMaxSec = 135.0;
+        prof.helperMinSec = 10800.0;
+        prof.helperMaxSec = 25200.0;
+        prof.touchDensityMult = 0.06f;
+        prof.reactionMult = 1.22f;
         prof.extraRoamProbPct = 0u;
-        prof.settleMinSec = 15.0;
-        prof.settleMaxSec = 32.0;
-    } else if (bioHour >= 6.25 && bioHour < 9.00) {
-        // SÁNG SỚM THỨC DẬY (06:15 .. 09:00): kiểm tra máy, đi tuần tra vừa phải 5.5..15.5p rồi cắm Helper 11..32p
+        prof.settleMinSec = 14.0;
+        prof.settleMaxSec = 28.0;
+    } else if (inMealOrFocus) {
+        // ĂN UỐNG / NGHỈ TRƯA / BẬN VIỆC NGẮN: dạo nhanh 2..5p tìm bãi ổn định rồi cắm MU Helper 19..53 phút ít chạm màn hình
+        prof.phase = ROLCircMealOrFocus;
+        prof.patrolMinSec = 110.0;
+        prof.patrolMaxSec = 310.0;
+        prof.helperMinSec = 1140.0 * hourHelperMult;
+        prof.helperMaxSec = 3180.0 * hourHelperMult;
+        prof.touchDensityMult = 0.24f;
+        prof.reactionMult = 1.12f;
+        prof.extraRoamProbPct = 4u;
+        prof.settleMinSec = 16.0;
+        prof.settleMaxSec = 34.0;
+    } else if (bioHour >= 6.25 && bioHour < 9.15) {
+        // SÁNG SỚM THỨC DẬY (06:15 .. 09:09): kiểm tra máy, đi tuần tra vừa phải rồi cắm Helper chuẩn bị đi làm/ăn sáng
         prof.phase = ROLCircMorningWake;
-        prof.patrolMinSec = 330.0;
-        prof.patrolMaxSec = 930.0;
-        prof.helperMinSec = 660.0;
-        prof.helperMaxSec = 1920.0;
-        prof.touchDensityMult = 1.04f;
+        prof.patrolMinSec = 280.0 * hourPatrolMult;
+        prof.patrolMaxSec = 880.0 * hourPatrolMult;
+        prof.helperMinSec = 600.0 * hourHelperMult;
+        prof.helperMaxSec = 1980.0 * hourHelperMult;
+        prof.touchDensityMult = 1.02f;
         prof.reactionMult = 0.99f;
         prof.extraRoamProbPct = 18u;
-        prof.settleMinSec = 22.0;
+        prof.settleMinSec = 21.0;
         prof.settleMaxSec = 46.0;
-    } else if (bioHour >= 9.00 && bioHour < 18.00) {
-        // BAN NGÀY HOẠT ĐỘNG (09:00 .. 18:00): đi tuần tra nhiều hơn hẳn (7.5..22.5p), bật Helper ngắn-vừa (6.0..20.5p)
+    } else if (bioHour >= 9.15 && bioHour < 18.00) {
+        // BAN NGÀY HOẠT ĐỘNG (09:09 .. 18:00): đi tuần tra & đảo bãi đa dạng từng giờ, xen kẽ bật Helper ngắn-vừa ngẫu nhiên
         prof.phase = ROLCircDaytimeActive;
-        prof.patrolMinSec = 450.0;
-        prof.patrolMaxSec = 1350.0;
-        prof.helperMinSec = 360.0;
-        prof.helperMaxSec = 1230.0;
-        prof.touchDensityMult = 1.22f;
+        prof.patrolMinSec = 360.0 * hourPatrolMult;
+        prof.patrolMaxSec = 1380.0 * hourPatrolMult;
+        prof.helperMinSec = 300.0 * hourHelperMult;
+        prof.helperMaxSec = 1320.0 * hourHelperMult;
+        prof.touchDensityMult = 1.18f;
         prof.reactionMult = 0.94f;
-        prof.extraRoamProbPct = (chrono == ROLChronoFlexWorker) ? 34u : 28u;
-        prof.settleMinSec = 24.0;
+        prof.extraRoamProbPct = (chrono == ROLChronoFlexWorker) ? 34u : 26u;
+        prof.settleMinSec = 22.0;
         prof.settleMaxSec = 52.0;
-    } else if (bioHour >= 18.00 && bioHour < 22.75) {
-        // TỐI CAO ĐIỂM CHƠI TAY (18:00 .. 22:45): tuần tra săn quái chủ động nhất (9.5..26.5p), Helper ngắn (4.8..16.0p), thao tác tay dày & nhạy
+    } else if (bioHour >= 18.00 && bioHour < 22.65) {
+        // TỐI CAO ĐIỂM CHƠI TAY (18:00 .. 22:39): tuần tra săn quái chủ động nhất, Helper ngắn-vừa, thao tác tay sống động
         prof.phase = ROLCircEveningPrime;
-        prof.patrolMinSec = 570.0;
-        prof.patrolMaxSec = 1590.0;
-        prof.helperMinSec = 288.0;
-        prof.helperMaxSec = 960.0;
-        prof.touchDensityMult = 1.36f;
+        prof.patrolMinSec = 480.0 * hourPatrolMult;
+        prof.patrolMaxSec = 1620.0 * hourPatrolMult;
+        prof.helperMinSec = 260.0 * hourHelperMult;
+        prof.helperMaxSec = 1020.0 * hourHelperMult;
+        prof.touchDensityMult = 1.34f;
         prof.reactionMult = 0.89f;
-        prof.extraRoamProbPct = 36u;
-        prof.settleMinSec = 26.0;
-        prof.settleMaxSec = 54.0;
+        prof.extraRoamProbPct = 35u;
+        prof.settleMinSec = 24.0;
+        prof.settleMaxSec = 55.0;
     } else {
-        // KHUYA TRƯỚC GIỜ NGỦ (22:45 .. 00:30): dạo nhẹ 3.0..8.5p chọn bãi vắng đông quái rồi bật Helper dài 24..68p chuẩn bị ngủ
+        // KHUYA TRƯỚC GIỜ NGỦ (22:39 .. 00:21): dạo nhẹ 2.5..7.5p chọn bãi vắng đông quái rồi bật Helper dài 45..165p chuẩn bị ngủ
         prof.phase = ROLCircPreSleepWindDown;
-        prof.patrolMinSec = 180.0;
-        prof.patrolMaxSec = 510.0;
-        prof.helperMinSec = 1440.0;
-        prof.helperMaxSec = 4080.0;
-        prof.touchDensityMult = 0.58f;
-        prof.reactionMult = 1.10f;
-        prof.extraRoamProbPct = 6u;
-        prof.settleMinSec = 17.0;
-        prof.settleMaxSec = 38.0;
+        prof.patrolMinSec = 150.0;
+        prof.patrolMaxSec = 450.0;
+        prof.helperMinSec = 2700.0;
+        prof.helperMaxSec = 9900.0;
+        prof.touchDensityMult = 0.42f;
+        prof.reactionMult = 1.12f;
+        prof.extraRoamProbPct = 5u;
+        prof.settleMinSec = 16.0;
+        prof.settleMaxSec = 36.0;
     }
     return prof;
 }
@@ -5542,7 +5580,8 @@ static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
                 break;
         }
         s_humanPersona.tempoScale = fminf(1.30f, fmaxf(0.79f, baseTempo));
-        s_humanPersonaNextDriftAt = now + rolHumanRand(420.0, 1140.0);
+        static double s_lastPersonaDriftSec = 720.0;
+        s_humanPersonaNextDriftAt = now + rolNextUniqueShortRange(310.0, 1280.0, &s_lastPersonaDriftSec, 75.0);
 
         ROL_Log(@"[ROLHuman] 🧬 Cá tính ngày %@ (phiên #%u) seed=0x%08x arch=%s hand=%s pan=(%.2f,%.2f) tempo=%.2fx moveGap=%.2fs react=%.0fms hpPot=%.0f%% mpPot=%.0f%% stride=%d..%d",
                 dailyKey, s_personaSessionSeq, s_humanPersona.seed,
@@ -5554,15 +5593,22 @@ static ROLHumanPersona getHumanPersona(ROLSettings *cfg) {
                 s_humanPersona.hpPotionBasePct, s_humanPersona.mpPotionBasePct,
                 s_humanPersona.preferredMinStride, s_humanPersona.preferredMaxStride);
     } else if (s_humanPersonaNextDriftAt > 0 && now >= s_humanPersonaNextDriftAt) {
-        // Trôi đa chiều tự nhiên mỗi 7-19 phút (mỏi tay, đổi nhịp phản xạ, đổi ngưỡng uống bình, đổi góc áp sát)
-        s_humanPersonaNextDriftAt = now + rolHumanRand(420.0, 1140.0);
+        // Trôi đa chiều tự nhiên theo từng giờ & chu kỳ ngẫu nhiên 5..21 phút (mỏi tay, đổi nhịp phản xạ, đổi ngưỡng uống bình, mật độ chạm)
+        static double s_lastPersonaDriftLoopSec = 680.0;
+        s_humanPersonaNextDriftAt = now + rolNextUniqueShortRange(310.0, 1280.0, &s_lastPersonaDriftLoopSec, 80.0);
         s_humanPersonaEpoch++;
-        s_humanPersona.seed = rolHashMix32(s_humanPersona.seed ^ arc4random());
+        uint32_t hourSalt = (uint32_t)((long long)[[NSDate date] timeIntervalSince1970] / 3600LL);
+        s_humanPersona.seed = rolHashMix32(s_humanPersona.seed ^ arc4random() ^ (hourSalt * 0x9E3779B1u));
         float minU = (s_humanPersona.handedness > 0) ? 0.50f : 0.22f;
         float maxU = (s_humanPersona.handedness > 0) ? 0.77f : 0.48f;
-        s_humanPersona.panCenterU = fminf(maxU, fmaxf(minU, s_humanPersona.panCenterU + (float)rolHumanRand(-0.052, 0.052)));
-        s_humanPersona.panCenterV = fminf(0.58f, fmaxf(0.30f, s_humanPersona.panCenterV + (float)rolHumanRand(-0.052, 0.052)));
-        s_humanPersona.tempoScale = fminf(1.30f, fmaxf(0.78f, s_humanPersona.tempoScale + (float)rolHumanRand(-0.068, 0.068)));
+        s_humanPersona.panCenterU = fminf(maxU, fmaxf(minU, s_humanPersona.panCenterU + (float)rolHumanRand(-0.062, 0.062)));
+        s_humanPersona.panCenterV = fminf(0.59f, fmaxf(0.29f, s_humanPersona.panCenterV + (float)rolHumanRand(-0.058, 0.058)));
+        s_humanPersona.tempoScale = fminf(1.32f, fmaxf(0.77f, s_humanPersona.tempoScale + (float)rolHumanRand(-0.075, 0.075)));
+        s_humanPersona.touchDensityScale = fminf(1.45f, fmaxf(0.65f, s_humanPersona.touchDensityScale + (float)rolHumanRand(-0.14, 0.14)));
+        s_humanPersona.swipeSpeedPtPerSec = fminf(890.0f, fmaxf(335.0f, s_humanPersona.swipeSpeedPtPerSec + (float)rolHumanRand(-75.0, 75.0)));
+        s_humanPersona.tapHoldBaseSec = fminf(0.142f, fmaxf(0.044f, s_humanPersona.tapHoldBaseSec + (float)rolHumanRand(-0.015, 0.015)));
+        s_humanPersona.ambientGapMinSec = fminf(40.0f, fmaxf(14.0f, s_humanPersona.ambientGapMinSec + (float)rolHumanRand(-4.5, 4.5)));
+        s_humanPersona.ambientGapMaxSec = fmaxf(s_humanPersona.ambientGapMinSec + 18.0f, fminf(98.0f, s_humanPersona.ambientGapMaxSec + (float)rolHumanRand(-9.0, 9.0)));
         s_humanPersona.moveGapBaseSec = fminf(0.78f, fmaxf(0.40f, s_humanPersona.moveGapBaseSec + (float)rolHumanRand(-0.048, 0.048)));
         s_humanPersona.targetReactBaseSec = fminf(0.38f, fmaxf(0.14f, s_humanPersona.targetReactBaseSec + (float)rolHumanRand(-0.032, 0.032)));
         s_humanPersona.lootReactBaseSec = fminf(0.46f, fmaxf(0.19f, s_humanPersona.lootReactBaseSec + (float)rolHumanRand(-0.035, 0.035)));
@@ -8944,6 +8990,21 @@ static void hook_MuLoginClient_SendWhisper(void *client, void *targetIdStr, void
             s_lastBlockedNetEvent = @"SendWhisper_bot_cmd";
             ROL_Log(@"[ROLChat Guard] 🛡️ Chặn SendWhisper chứa lệnh nội bộ bot: '%@'", msg);
             return;
+        }
+        ROLSettings *cfg = [ROLSettings shared];
+        if (cfg && cfg.isBotRunning && !isUserManuallyInteracting()) {
+            static NSString *s_lastAutoWhisperMsg = nil;
+            static NSTimeInterval s_lastAutoWhisperAt = 0;
+            NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+            if ((s_lastAutoWhisperMsg && [msg isEqualToString:s_lastAutoWhisperMsg] && (now - s_lastAutoWhisperAt) < 25.0) ||
+                (now - s_lastAutoWhisperAt) < 3.5) {
+                __sync_fetch_and_add(&s_blockedChatLeakCount, 1);
+                s_lastBlockedNetEvent = @"SendWhisper_burst";
+                ROL_Log(@"[ROLChat Guard] 🛡️ Chặn lặp/burst SendWhisper ngoài thao tác tay!");
+                return;
+            }
+            s_lastAutoWhisperMsg = [msg copy];
+            s_lastAutoWhisperAt = now;
         }
     }
     if (orig_MuLoginClient_SendWhisper) orig_MuLoginClient_SendWhisper(client, targetIdStr, msgStr, methodInfo);
@@ -15079,10 +15140,14 @@ static UIDeviceBatteryState hook_UIDevice_batteryState(id self, SEL _cmd) {
     return orig_UIDevice_batteryState ? orig_UIDevice_batteryState(self, _cmd) : UIDeviceBatteryStateUnplugged;
 }
 
+static inline bool isCallerInOwnDylib(void *retAddr);
+static inline bool isCallerInUnityFramework(void *retAddr);
+
 static unsigned long long (*orig_NSProcessInfo_physicalMemory)(id self, SEL _cmd) = NULL;
 static unsigned long long hook_NSProcessInfo_physicalMemory(id self, SEL _cmd) {
-    // Trên máy thật 2GB/A9 (iPhone 6s/7/SE1): LUÔN trả RAM thật để Metal & Unity không cấp phát vượt bộ nhớ vật lý gây BIF0 GPU page fault!
-    if (g_isLegacyLowRamDevice) {
+    bool callerUF = isCallerInUnityFramework(__builtin_return_address(0));
+    // Trên máy thật 2GB/A9 (iPhone 6s/7/SE1): chỉ giữ RAM thật cho iOS/Metal; với UnityFramework (probe/telemetry) luôn trả RAM theo hồ sơ máy giả lập!
+    if (g_isLegacyLowRamDevice && !callerUF) {
         if (g_realPhysicalMemoryBytes > 0) return g_realPhysicalMemoryBytes;
         if (orig_NSProcessInfo_physicalMemory) return orig_NSProcessInfo_physicalMemory(self, _cmd);
     }
@@ -15093,8 +15158,9 @@ static unsigned long long hook_NSProcessInfo_physicalMemory(id self, SEL _cmd) {
 
 static NSUInteger (*orig_NSProcessInfo_processorCount)(id self, SEL _cmd) = NULL;
 static NSUInteger hook_NSProcessInfo_processorCount(id self, SEL _cmd) {
-    // Trên máy thật 2 nhân A9: giữ đúng số nhân thật để Unity JobSystem / IL2CPP Threadpool không tạo thừa 6 luồng gây nghẽn RAM/CPU
-    if (g_isLegacyLowRamDevice && orig_NSProcessInfo_processorCount) {
+    bool callerUF = isCallerInUnityFramework(__builtin_return_address(0));
+    // Trên máy thật 2 nhân A9: giữ số nhân thật cho Apple/Metal/GCD; với UnityFramework luôn trả số nhân đồng bộ với customMachine!
+    if (g_isLegacyLowRamDevice && !callerUF && orig_NSProcessInfo_processorCount) {
         return orig_NSProcessInfo_processorCount(self, _cmd);
     }
     int c = [ROLSettings shared].customCpuCount;
@@ -15111,6 +15177,25 @@ static NSString *hook_NSProcessInfo_hostName(id self, SEL _cmd) {
 
 static NSProcessInfoThermalState (*orig_NSProcessInfo_thermalState)(id self, SEL _cmd) = NULL;
 static NSProcessInfoThermalState hook_NSProcessInfo_thermalState(id self, SEL _cmd) {
+    if (!isCallerInOwnDylib(__builtin_return_address(0))) {
+        ROLSettings *cfg = s_globalSettings ?: [ROLSettings shared];
+        uint32_t devSeed = rolFnv1a32([(cfg.customDeviceId ?: @"rol") UTF8String]);
+        ROLCircadianBioProfile bio = getCircadianBioProfile(cfg);
+        if (bio.phase == ROLCircDeepSleep) {
+            return NSProcessInfoThermalStateNominal;
+        }
+        // Chu kỳ ấm/mát tự nhiên 11..23 phút riêng từng máy khi chơi game 3D (tránh 18 máy Nominal giống hệt nhau 24/7)
+        double now = [NSDate timeIntervalSinceReferenceDate];
+        double period = 660.0 + (double)(devSeed % 720u);
+        double phase = (double)(devSeed % 3600u);
+        double wave = sin(((now + phase) / period) * (2.0 * M_PI));
+        if (bio.phase == ROLCircEveningPrime && wave > 0.94) {
+            return NSProcessInfoThermalStateSerious;
+        }
+        if (wave > 0.42) {
+            return NSProcessInfoThermalStateFair;
+        }
+    }
     return NSProcessInfoThermalStateNominal;
 }
 
@@ -15390,7 +15475,8 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
             *oldlenp = needed;
             return 0;
         }
-        if (!g_isLegacyLowRamDevice &&
+        bool callerUF = isCallerInUnityFramework(__builtin_return_address(0));
+        if ((!g_isLegacyLowRamDevice || callerUF) &&
             (strcmp(name, "hw.ncpu") == 0 || strcmp(name, "hw.logicalcpu") == 0 ||
              strcmp(name, "hw.physicalcpu") == 0 || strcmp(name, "hw.activecpu") == 0 ||
              strcmp(name, "hw.logicalcpu_max") == 0 || strcmp(name, "hw.physicalcpu_max") == 0) &&
@@ -15398,7 +15484,7 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
             int val = cfg.customCpuCount;
             return rolSysctlWriteBytes(&val, sizeof(int), oldp, oldlenp);
         }
-        if (!g_isLegacyLowRamDevice &&
+        if ((!g_isLegacyLowRamDevice || callerUF) &&
             (strcmp(name, "hw.memsize") == 0 || strcmp(name, "hw.physmem") == 0) &&
             cfg.customMemBytes >= (2ULL * 1024ULL * 1024ULL * 1024ULL)) {
             uint64_t mval = cfg.customMemBytes;
@@ -15413,7 +15499,31 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
                 return rolSysctlWriteBytes(&u32, sizeof(uint32_t), oldp, oldlenp);
             }
         }
-        bool callerUF = isCallerInUnityFramework(__builtin_return_address(0));
+        if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "hw.nperflevels") == 0) {
+            int lvls = 2;
+            return rolSysctlWriteBytes(&lvls, sizeof(int), oldp, oldlenp);
+        }
+        if ((!g_isLegacyLowRamDevice || callerUF) &&
+            (strcmp(name, "hw.perflevel0.physicalcpu") == 0 || strcmp(name, "hw.perflevel0.logicalcpu") == 0)) {
+            int pCores = (cfg.customCpuCount >= 6) ? 2 : 2;
+            return rolSysctlWriteBytes(&pCores, sizeof(int), oldp, oldlenp);
+        }
+        if ((!g_isLegacyLowRamDevice || callerUF) &&
+            (strcmp(name, "hw.perflevel1.physicalcpu") == 0 || strcmp(name, "hw.perflevel1.logicalcpu") == 0) &&
+            cfg.customCpuCount > 2) {
+            int eCores = cfg.customCpuCount - 2;
+            return rolSysctlWriteBytes(&eCores, sizeof(int), oldp, oldlenp);
+        }
+        if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "hw.pagesize") == 0) {
+            uint64_t pg = 16384;
+            size_t sz = (!oldp || *oldlenp >= sizeof(uint64_t)) ? sizeof(uint64_t) : sizeof(uint32_t);
+            uint32_t pg32 = 16384;
+            return rolSysctlWriteBytes((sz == sizeof(uint64_t)) ? (const void *)&pg : (const void *)&pg32, sz, oldp, oldlenp);
+        }
+        if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "hw.tbfrequency") == 0) {
+            uint64_t tb = 24000000ULL;
+            return rolSysctlWriteBytes(&tb, sizeof(uint64_t), oldp, oldlenp);
+        }
         if ((!g_isLegacyLowRamDevice || callerUF) && strcmp(name, "hw.cputype") == 0) {
             int val = CPU_TYPE_ARM64;
             return rolSysctlWriteBytes(&val, sizeof(int), oldp, oldlenp);
@@ -15487,6 +15597,7 @@ static int (*orig_lstat)(const char *path, struct stat *buf) = NULL;
 static FILE *(*orig_fopen)(const char *path, const char *mode) = NULL;
 static int (*orig_link)(const char *path1, const char *path2) = NULL;
 static int (*orig_symlink)(const char *path1, const char *path2) = NULL;
+static int (*orig_statfs)(const char *path, struct statfs *buf) = NULL;
 static char *(*orig_uf_collectEnvIssues)(int includeDbg) = NULL;
 static void *(*orig_AntiCheatEnv_GetNativeProbeStr)(int flags, void *methodInfo) = NULL;
 
@@ -15859,6 +15970,47 @@ static BOOL hook_NSFileManager_fileExistsAtPath(id self, SEL _cmd, NSString *pat
     return orig_NSFileManager_fileExistsAtPath ? orig_NSFileManager_fileExistsAtPath(self, _cmd, path) : NO;
 }
 
+static NSString *(*orig_MTLDevice_name)(id self, SEL _cmd) = NULL;
+static NSString *hook_MTLDevice_name(id self, SEL _cmd) {
+    if (!isCallerInOwnDylib(__builtin_return_address(0)) && isCallerInUnityFramework(__builtin_return_address(0))) {
+        ROLSettings *cfg = s_globalSettings ?: [ROLSettings shared];
+        if (cfg.customGpuName.length > 0) {
+            return cfg.customGpuName;
+        }
+    }
+    return orig_MTLDevice_name ? orig_MTLDevice_name(self, _cmd) : @"Apple GPU";
+}
+
+static inline void rolComputeSpoofedDiskBytes(ROLSettings *cfg, uint64_t *outTotalBytes, uint64_t *outFreeBytes) {
+    int gb = (cfg && cfg.customDiskTotalGb >= 64) ? cfg.customDiskTotalGb : 128;
+    uint64_t total = (uint64_t)gb * 1000000000ULL;
+    uint32_t seed = rolFnv1a32([(cfg && cfg.customDeviceId.length > 0 ? cfg.customDeviceId : @"rol") UTF8String]);
+    // Tỷ lệ dung lượng trống tự nhiên 31%..68% riêng từng máy + dao động nhẹ vài chục MB theo thời gian thực
+    double baseFreeFrac = 0.31 + ((double)(seed % 370u) / 1000.0);
+    double driftBytes = sin([NSDate timeIntervalSinceReferenceDate] / 1840.0 + (double)(seed & 0xFFu)) * (38.0 * 1024.0 * 1024.0);
+    int64_t freeB = (int64_t)((double)total * baseFreeFrac + driftBytes);
+    if (freeB < (int64_t)(8ULL * 1000000000ULL)) freeB = (int64_t)(8ULL * 1000000000ULL);
+    if (freeB > (int64_t)(total - 10ULL * 1000000000ULL)) freeB = (int64_t)(total - 10ULL * 1000000000ULL);
+    if (outTotalBytes) *outTotalBytes = total;
+    if (outFreeBytes) *outFreeBytes = (uint64_t)freeB;
+}
+
+static NSDictionary<NSFileAttributeKey, id> *(*orig_NSFileManager_attributesOfFileSystemForPath)(id self, SEL _cmd, NSString *path, NSError **error) = NULL;
+static NSDictionary<NSFileAttributeKey, id> *hook_NSFileManager_attributesOfFileSystemForPath(id self, SEL _cmd, NSString *path, NSError **error) {
+    NSDictionary<NSFileAttributeKey, id> *realAttrs = orig_NSFileManager_attributesOfFileSystemForPath
+        ? orig_NSFileManager_attributesOfFileSystemForPath(self, _cmd, path, error) : nil;
+    if (realAttrs && !isCallerInOwnDylib(__builtin_return_address(0)) && isCallerInUnityFramework(__builtin_return_address(0))) {
+        ROLSettings *cfg = s_globalSettings ?: [ROLSettings shared];
+        uint64_t totalB = 0, freeB = 0;
+        rolComputeSpoofedDiskBytes(cfg, &totalB, &freeB);
+        NSMutableDictionary<NSFileAttributeKey, id> *patched = [realAttrs mutableCopy];
+        patched[NSFileSystemSize] = @(totalB);
+        patched[NSFileSystemFreeSize] = @(freeB);
+        return patched;
+    }
+    return realAttrs;
+}
+
 static BOOL (*orig_NSFileManager_fileExistsAtPathIsDir)(id, SEL, NSString *, BOOL *) = NULL;
 static BOOL hook_NSFileManager_fileExistsAtPathIsDir(id self, SEL _cmd, NSString *path, BOOL *isDir) {
     if (path && !isCallerInOwnDylib(__builtin_return_address(0)) && isHiddenTweakOrJbToken(path.UTF8String)) {
@@ -15936,12 +16088,13 @@ static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, vo
                     if (!oldp) { *oldlenp = needed; return 0; }
                     if (*oldlenp >= needed) { memcpy(oldp, hwStr, needed); *oldlenp = needed; return 0; }
                 }
-                if (!g_isLegacyLowRamDevice && name[1] == HW_NCPU && cfg.customCpuCount > 0) {
+                bool callerUF = isCallerInUnityFramework(__builtin_return_address(0));
+                if ((!g_isLegacyLowRamDevice || callerUF) && name[1] == HW_NCPU && cfg.customCpuCount > 0) {
                     int n = cfg.customCpuCount;
                     return rolSysctlWriteBytes(&n, sizeof(int), oldp, oldlenp);
                 }
 #ifdef HW_MEMSIZE
-                if (!g_isLegacyLowRamDevice && name[1] == HW_MEMSIZE && cfg.customMemBytes >= (2ULL * 1024ULL * 1024ULL * 1024ULL)) {
+                if ((!g_isLegacyLowRamDevice || callerUF) && name[1] == HW_MEMSIZE && cfg.customMemBytes >= (2ULL * 1024ULL * 1024ULL * 1024ULL)) {
                     uint64_t m = cfg.customMemBytes;
                     return rolSysctlWriteBytes(&m, sizeof(uint64_t), oldp, oldlenp);
                 }
@@ -16058,6 +16211,20 @@ static int hook_symlink(const char *path1, const char *path2) {
     return orig_symlink ? orig_symlink(path1, path2) : -1;
 }
 
+static int hook_statfs(const char *path, struct statfs *buf) {
+    int rc = orig_statfs ? orig_statfs(path, buf) : -1;
+    if (rc == 0 && buf && !isCallerInOwnDylib(__builtin_return_address(0)) && isCallerInUnityFramework(__builtin_return_address(0))) {
+        ROLSettings *cfg = s_globalSettings ?: [ROLSettings shared];
+        uint64_t totalB = 0, freeB = 0;
+        rolComputeSpoofedDiskBytes(cfg, &totalB, &freeB);
+        uint64_t bsize = (buf->f_bsize > 0) ? (uint64_t)buf->f_bsize : 4096ULL;
+        buf->f_blocks = (uint64_t)(totalB / bsize);
+        buf->f_bfree = (uint64_t)(freeB / bsize);
+        buf->f_bavail = (uint64_t)(freeB / bsize);
+    }
+    return rc;
+}
+
 static void hookPendingUnityEnvFnIfReady(void) {
     if (s_ufPendingEnvFn && !orig_uf_collectEnvIssues) {
         uintptr_t target = s_ufPendingEnvFn;
@@ -16163,8 +16330,30 @@ static void installAntiCheatStealthHooks(void) {
     if (symlinkPtr && !orig_symlink) {
         MSHookFunction(symlinkPtr, (void *)hook_symlink, (void **)&orig_symlink);
     }
+    void *statfsPtr = dlsym(RTLD_DEFAULT, "statfs");
+    if (statfsPtr && !orig_statfs) {
+        MSHookFunction(statfsPtr, (void *)hook_statfs, (void **)&orig_statfs);
+    }
+    void *mtlCreatePtr = dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice");
+    if (mtlCreatePtr && !orig_MTLDevice_name) {
+        typedef id (*MTLCreateFn)(void);
+        @try {
+            id mtlDev = ((MTLCreateFn)mtlCreatePtr)();
+            Class mtlCls = mtlDev ? [mtlDev class] : Nil;
+            Method mMtlName = mtlCls ? class_getInstanceMethod(mtlCls, @selector(name)) : NULL;
+            if (mMtlName) {
+                orig_MTLDevice_name = (NSString *(*)(id, SEL))method_getImplementation(mMtlName);
+                method_setImplementation(mMtlName, (IMP)hook_MTLDevice_name);
+            }
+        } @catch (id exMtl) {}
+    }
     Class fmCls = objc_getClass("NSFileManager");
     if (fmCls) {
+        Method mFsAttr = class_getInstanceMethod(fmCls, @selector(attributesOfFileSystemForPath:error:));
+        if (mFsAttr && !orig_NSFileManager_attributesOfFileSystemForPath) {
+            orig_NSFileManager_attributesOfFileSystemForPath = (NSDictionary<NSFileAttributeKey, id> *(*)(id, SEL, NSString *, NSError **))method_getImplementation(mFsAttr);
+            method_setImplementation(mFsAttr, (IMP)hook_NSFileManager_attributesOfFileSystemForPath);
+        }
         Method mFe1 = class_getInstanceMethod(fmCls, @selector(fileExistsAtPath:));
         if (mFe1 && !orig_NSFileManager_fileExistsAtPath) {
             orig_NSFileManager_fileExistsAtPath = (BOOL (*)(id, SEL, NSString *))method_getImplementation(mFe1);
@@ -16235,9 +16424,6 @@ static int hook_SystemInfo_get_processorCount(void) {
 
 static int (*orig_SystemInfo_get_systemMemorySize)(void) = NULL;
 static int hook_SystemInfo_get_systemMemorySize(void) {
-    if (g_isLegacyLowRamDevice && orig_SystemInfo_get_systemMemorySize) {
-        return orig_SystemInfo_get_systemMemorySize();
-    }
     uint64_t mem = [ROLSettings shared].customMemBytes;
     if (mem >= (1024ULL * 1024ULL * 1024ULL)) {
         return (int)(mem / (1024ULL * 1024ULL));
@@ -16298,9 +16484,6 @@ static void* hook_SystemInfo_get_graphicsDeviceVersion(void) {
 
 static int (*orig_SystemInfo_get_graphicsMemorySize)(void) = NULL;
 static int hook_SystemInfo_get_graphicsMemorySize(void) {
-    if (g_isLegacyLowRamDevice && orig_SystemInfo_get_graphicsMemorySize) {
-        return orig_SystemInfo_get_graphicsMemorySize();
-    }
     uint64_t memMb = [ROLSettings shared].customMemBytes / (1024ULL * 1024ULL);
     if (memMb >= 6000) return 2048;
     if (memMb >= 3000) return 1024;
@@ -16529,9 +16712,11 @@ static void injectHumanTouch(float u, float v, NSString *action, bool allowWakeB
     }
 
     ROLHumanPersona persona = getHumanPersona([ROLSettings shared]);
-    double holdDur = (double)persona.tapHoldBaseSec * rolHumanRand(0.75, 1.38);
-    if (holdDur < 0.042) holdDur = 0.042;
-    if (holdDur > 0.175) holdDur = 0.175;
+    static double s_lastTapHoldMs = 74.0;
+    double holdMs = rolNextUniqueShortRange((double)persona.tapHoldBaseSec * 720.0, (double)persona.tapHoldBaseSec * 1450.0, &s_lastTapHoldMs, 7.5);
+    double holdDur = holdMs / 1000.0;
+    if (holdDur < 0.041) holdDur = 0.041;
+    if (holdDur > 0.185) holdDur = 0.185;
     armInjectedTouchGuard(holdDur);
 
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -16681,24 +16866,34 @@ static void injectHumanSwipe(float u1, float v1, float u2, float v2, NSString *t
             return;
         }
 
-        // Quỹ đạo cong Bezier bậc 2 mô phỏng cổ tay / ngón cái người thật + vận tốc ease-in/out
-        float curveMag = (persona.arcCurvature + (float)rolHumanRand(-0.055, 0.055)) * distPt;
+        // Quỹ đạo cong Bezier bậc 2 bất đối xứng mô phỏng cổ tay / ngón cái người thật + gia tốc phi tuyến biến thiên
+        float curveMag = (persona.arcCurvature + (float)rolHumanRand(-0.072, 0.072)) * distPt;
         float perpX = -dy / distPt;
         float perpY = dx / distPt;
-        float midBias = (float)rolHumanRand(0.38, 0.62);
+        float midBias = (float)rolHumanRand(0.28, 0.72);
         CGPoint pc = CGPointMake(p0.x + dx * midBias + perpX * curveMag,
                                  p0.y + dy * midBias + perpY * curveMag);
 
-        int steps = (int)lroundf(distPt / 16.0f) + (int)arc4random_uniform(3);
-        if (steps < 5) steps = 5;
-        if (steps > (g_isLegacyLowRamDevice ? 7 : 13)) steps = (g_isLegacyLowRamDevice ? 7 : 13);
+        int steps = (int)lroundf(distPt / (float)rolHumanRand(13.0, 21.0)) + (int)arc4random_uniform(4);
+        if (steps < 4) steps = 4;
+        if (steps > (g_isLegacyLowRamDevice ? 8 : 15)) steps = (g_isLegacyLowRamDevice ? 8 : 15);
 
-        double totalDur = (double)distPt / ((double)persona.swipeSpeedPtPerSec * rolHumanRand(0.80, 1.25));
-        if (totalDur < 0.11) totalDur = 0.11;
-        if (totalDur > 0.56) totalDur = 0.56;
-        armInjectedTouchGuard(totalDur);
+        static double s_lastSwipeDurMs = 260.0;
+        double rawDurMs = ((double)distPt / ((double)persona.swipeSpeedPtPerSec * rolHumanRand(0.74, 1.34))) * 1000.0;
+        if (rawDurMs < 110.0) rawDurMs = 110.0;
+        if (rawDurMs > 620.0) rawDurMs = 620.0;
+        if (fabs(rawDurMs - s_lastSwipeDurMs) < 18.0) {
+            rawDurMs += (arc4random_uniform(2) == 0 ? 24.0 : -24.0);
+        }
+        s_lastSwipeDurMs = rawDurMs;
+        double totalDur = fmin(0.64, fmax(0.105, rawDurMs / 1000.0));
+        armInjectedTouchGuard(totalDur + 0.05);
 
-        // Chuẩn bị sẵn mảng điểm Bezier + rung vi mô ngón tay + mốc thời gian không đều
+        // Chuẩn bị sẵn mảng điểm Bezier + rung vi mô ngón tay + mốc thời gian phi tuyến riêng từng nét vuốt
+        float easeSkew = (float)rolHumanRand(0.82, 1.24);
+        bool hasMidHesitation = (steps >= 6 && arc4random_uniform(100) < 28);
+        int hesitateIdx = hasMidHesitation ? (2 + (int)arc4random_uniform((uint32_t)(steps - 3))) : -1;
+
         NSMutableArray<NSValue *> *pts = [NSMutableArray arrayWithCapacity:(NSUInteger)(steps + 1)];
         NSMutableArray<NSNumber *> *times = [NSMutableArray arrayWithCapacity:(NSUInteger)(steps + 1)];
         [pts addObject:[NSValue valueWithCGPoint:p0]];
@@ -16706,22 +16901,24 @@ static void injectHumanSwipe(float u1, float v1, float u2, float v2, NSString *t
 
         for (int i = 1; i <= steps; i++) {
             float uRaw = (float)i / (float)steps;
-            float t = uRaw * uRaw * (3.0f - 2.0f * uRaw);
+            float uWarped = powf(uRaw, easeSkew);
+            float t = uWarped * uWarped * (3.0f - 2.0f * uWarped);
             float oneMinusT = 1.0f - t;
             float bx = oneMinusT * oneMinusT * (float)p0.x + 2.0f * oneMinusT * t * (float)pc.x + t * t * (float)p2.x;
             float by = oneMinusT * oneMinusT * (float)p0.y + 2.0f * oneMinusT * t * (float)pc.y + t * t * (float)p2.y;
             if (i < steps) {
                 float taper = sinf(uRaw * (float)M_PI);
-                bx += (float)rolHumanRand(-persona.tremorAmpPt, persona.tremorAmpPt) * (0.4f + 0.6f * taper);
-                by += (float)rolHumanRand(-persona.tremorAmpPt, persona.tremorAmpPt) * (0.4f + 0.6f * taper);
+                bx += (float)rolHumanRand(-persona.tremorAmpPt * 1.15, persona.tremorAmpPt * 1.15) * (0.35f + 0.65f * taper);
+                by += (float)rolHumanRand(-persona.tremorAmpPt * 1.15, persona.tremorAmpPt * 1.15) * (0.35f + 0.65f * taper);
             }
             bx = fminf(w - 1.0f, fmaxf(1.0f, bx));
             by = fminf(h - 1.0f, fmaxf(1.0f, by));
             [pts addObject:[NSValue valueWithCGPoint:CGPointMake(bx, by)]];
 
-            double dtFrac = (i == steps) ? 1.0 : ((double)uRaw + rolHumanRand(-0.035, 0.035));
+            double extraLag = (i == hesitateIdx) ? rolHumanRand(0.04, 0.09) : 0.0;
+            double dtFrac = (i == steps) ? 1.0 : ((double)uRaw + rolHumanRand(-0.048, 0.048) + extraLag);
             double prevT = times.lastObject.doubleValue;
-            double stepT = MAX(prevT + 0.011, MIN(totalDur, dtFrac * totalDur));
+            double stepT = MAX(prevT + 0.010, MIN(totalDur, dtFrac * totalDur));
             [times addObject:@(stepT)];
         }
 
@@ -16829,31 +17026,49 @@ static void emitCorrelatedHumanInput(int actionKind, float dirX, float dirY) {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
 
     static NSTimeInterval s_lastCorrAt[5] = { 0, 0, 0, 0, 0 };
+    static NSTimeInterval s_nextCorrAllowedAt[5] = { 0, 0, 0, 0, 0 };
     static NSTimeInterval s_lastAnyCorrAt = 0;
+    static NSTimeInterval s_corrQuietUntil = 0;
+    static uint32_t s_corrBurstCount = 0;
     if (actionKind < 0 || actionKind > 4) return;
+    if (now < s_corrQuietUntil) return;
     double bioTempo = (double)p.tempoScale * (double)bio.reactionMult;
-    if (now - s_lastAnyCorrAt < (0.48 * bioTempo)) return;
+    if (now - s_lastAnyCorrAt < (0.42 * bioTempo * rolHumanRand(0.82, 1.48))) return;
+    if (now < s_nextCorrAllowedAt[actionKind]) return;
 
-    double baseGap = (actionKind == 0) ? 2.4 :
-                     ((actionKind == 1) ? 3.2 :
-                     ((actionKind == 2) ? 1.9 :
-                     ((actionKind == 3) ? 2.8 : 2.2)));
-    float effTouchScale = fmaxf(0.18f, p.touchDensityScale * bio.touchDensityMult);
-    double minGap = baseGap * bioTempo / (double)fmaxf(0.45f, effTouchScale);
-    if (now - s_lastCorrAt[actionKind] < minGap) return;
+    double baseGap = (actionKind == 0) ? 2.1 :
+                     ((actionKind == 1) ? 2.9 :
+                     ((actionKind == 2) ? 1.7 :
+                     ((actionKind == 3) ? 2.5 : 2.0)));
+    float effTouchScale = fmaxf(0.14f, p.touchDensityScale * bio.touchDensityMult);
+    // Tạo sóng biến thiên theo giờ & từng chùm thao tác để khoảng cách chạm không bao giờ đều đặn cố định
+    double waveMult = rolHumanRand(0.68, 1.78);
+    double dynMinGap = (baseGap * waveMult * bioTempo) / (double)fmaxf(0.45f, effTouchScale);
 
-    // Xác suất phát cử chỉ biến thiên theo cả persona.seed lẫn giờ sinh học (ban ngày/tối năng động, đêm khuya ít chạm)
-    uint32_t baseProb = (actionKind == 0) ? 44u :
-                        ((actionKind == 1) ? 38u :
-                        ((actionKind == 2) ? 46u :
-                        ((actionKind == 3) ? 52u : 34u)));
-    uint32_t seedOffset = (p.seed >> ((actionKind * 5) % 24)) % 19u;
+    // Xác suất phát cử chỉ biến thiên theo cả persona.seed, giờ trong ngày lẫn nhịp sinh học
+    uint32_t hourBucket = (uint32_t)((long long)[[NSDate date] timeIntervalSince1970] / 3600LL);
+    uint32_t mixSeed = rolHashMix32(p.seed ^ (hourBucket * 0x517CC1B7u) ^ (uint32_t)(actionKind * 131));
+    uint32_t baseProb = (actionKind == 0) ? 40u :
+                        ((actionKind == 1) ? 35u :
+                        ((actionKind == 2) ? 43u :
+                        ((actionKind == 3) ? 48u : 32u)));
+    uint32_t seedOffset = mixSeed % 23u;
     uint32_t effProb = (uint32_t)lroundf((float)(baseProb + seedOffset) * effTouchScale);
-    if (effProb > 90u) effProb = 90u;
-    if (arc4random_uniform(100) >= effProb) return;
+    if (effProb > 88u) effProb = 88u;
+    if (arc4random_uniform(100) >= effProb) {
+        s_nextCorrAllowedAt[actionKind] = now + rolHumanRand(0.8, 2.6);
+        return;
+    }
 
     s_lastCorrAt[actionKind] = now;
+    s_nextCorrAllowedAt[actionKind] = now + dynMinGap;
     s_lastAnyCorrAt = now;
+    s_corrBurstCount++;
+    uint32_t burstLimit = 3u + (mixSeed % 5u);
+    if (s_corrBurstCount >= burstLimit && arc4random_uniform(100) < 38) {
+        s_corrBurstCount = 0;
+        s_corrQuietUntil = now + rolHumanRand(3.8, 10.5) * bioTempo;
+    }
     if (actionKind == 0) {
         // Chạm nhẹ gần vùng ngón cái tay đánh/skill (vùng an toàn không bấm nhầm nút hệ thống)
         float anchorU = (p.handedness > 0 ? 0.71f : 0.63f) + ((float)((p.seed >> 3) & 0x1Fu) - 16.0f) * 0.002f;
@@ -22281,6 +22496,21 @@ static void hook_MuLoginClient_SendChat(void *client, void *ilStr) {
                 s_lastBlockedNetEvent = @"SendChat_bot_cmd";
                 ROL_Log(@"[ROLChat Command] 🛡️ Chặn SendChat chứa lệnh bot nhạy cảm: '%@'", trimmed);
                 return;
+            }
+            ROLSettings *cfgChat = [ROLSettings shared];
+            if (cfgChat && cfgChat.isBotRunning && !isUserManuallyInteracting()) {
+                static NSString *s_lastAutoChatMsg = nil;
+                static NSTimeInterval s_lastAutoChatAt = 0;
+                NSTimeInterval nowChat = [NSDate timeIntervalSinceReferenceDate];
+                if ((s_lastAutoChatMsg && [trimmed isEqualToString:s_lastAutoChatMsg] && (nowChat - s_lastAutoChatAt) < 18.0) ||
+                    (nowChat - s_lastAutoChatAt) < 3.0) {
+                    __sync_fetch_and_add(&s_blockedChatLeakCount, 1);
+                    s_lastBlockedNetEvent = @"SendChat_burst";
+                    ROL_Log(@"[ROLChat Guard] 🛡️ Chặn lặp/burst SendChat tự động ngoài thao tác tay!");
+                    return;
+                }
+                s_lastAutoChatMsg = [trimmed copy];
+                s_lastAutoChatAt = nowChat;
             }
         }
     }
@@ -34355,9 +34585,9 @@ static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg
         double maxGap = (bioBrk.phase == ROLCircDeepSleep) ? 21600.0 : 7080.0;
         s_nextInWorldRestAt = now + rolNextUniqueShortRange(minGap, maxGap, &s_lastSoftRestGapSec, 420.0) * (double)rp.tempoScale;
     } else if (now >= s_nextInWorldRestAt && !isHeroActivelyTakingDamage() && getHeroHpPercent() >= 84.0f && g_botState == ROLBotStateFarming) {
-        if (bioBrk.phase == ROLCircDeepSleep && cfg.combatMode == 0 && isHelperActive(bootstrap)) {
-            // Đang ngủ đêm và treo MU Helper ổn định -> dời lịch nghỉ tay sang buổi sáng thức dậy
-            s_nextInWorldRestAt = now + rolHumanRand(3600.0, 7200.0);
+        if ((bioBrk.phase == ROLCircDeepSleep || bioBrk.phase == ROLCircMealOrFocus) && cfg.combatMode == 0 && isHelperActive(bootstrap)) {
+            // Đang ngủ đêm hoặc đang ăn uống treo MU Helper ổn định -> giữ nguyên Helper cắm bãi, dời lịch nghỉ tay
+            s_nextInWorldRestAt = now + rolHumanRand(2700.0, 6300.0);
         } else {
             double restSec = ((arc4random_uniform(100) < 54)
                 ? rolNextUniqueShortRange(16.0, 52.0, &s_lastSoftRestDurSec, 6.5)
@@ -34381,12 +34611,12 @@ static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg
     if (s_nextScheduledBreakUnix <= 0 || nowUnix < s_nextScheduledBreakUnix) return false;
     if (isHeroActivelyTakingDamage()) return false;
 
-    // Nếu tới hạn thoát nghỉ đúng lúc người chơi đang ngủ sâu (01:00..05:45 bio) và đang treo MU Helper êm:
-    // 75% trường hợp người ngủ thật sẽ để máy cắm Helper tới sáng mới tắt/nghỉ!
-    if (bioBrk.phase == ROLCircDeepSleep && cfg.combatMode == 0 && isHelperActive(bootstrap) && arc4random_uniform(100) < 75) {
-        double deferSec = rolHumanRand(3300.0, 10800.0);
+    // Nếu tới hạn thoát nghỉ đúng lúc người chơi đang ngủ sâu (00:21..06:15 bio) và đang treo MU Helper êm:
+    // 95% trường hợp người ngủ thật sẽ để máy cắm bãi 1 mạch tới sáng mới nghỉ!
+    if ((bioBrk.phase == ROLCircDeepSleep || bioBrk.phase == ROLCircPreSleepWindDown) && cfg.combatMode == 0 && isHelperActive(bootstrap) && arc4random_uniform(100) < 95) {
+        double deferSec = rolHumanRand(5400.0, 14400.0);
         s_nextScheduledBreakUnix = nowUnix + deferSec;
-        ROL_Log(@"[ROLAuto AntiBan] 🌙 Đang pha ngủ đêm treo MU Helper -> Giữ máy treo tự nhiên thêm %.1f phút tới sáng!", deferSec / 60.0);
+        ROL_Log(@"[ROLAuto AntiBan] 🌙 Đang pha ngủ đêm treo MU Helper -> Giữ máy cắm bãi liên tục thêm %.1f phút tới sáng!", deferSec / 60.0);
         return false;
     }
 
@@ -34411,13 +34641,15 @@ static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg
 
     int playedMin = (int)((nowUnix - s_playSessionStartUnix) / 60.0);
     uint32_t brkMode = arc4random_uniform(100);
-    int minRestSec = 210, maxRestSec = 570;
+    int minRestSec = 190, maxRestSec = 590;
     if (bioBrk.phase == ROLCircDeepSleep) {
-        minRestSec = 1080; maxRestSec = 2760; // Đêm rớt phiên: nghỉ 18..46 phút
-    } else if (brkMode >= 48 && brkMode < 84) {
-        minRestSec = 720; maxRestSec = 1680;  // Nghỉ ăn trưa/tối/cà phê: 12..28 phút
-    } else if (brkMode >= 84) {
-        minRestSec = 1800; maxRestSec = 3120; // Nghỉ dài giải lao: 30..52 phút
+        minRestSec = 1140; maxRestSec = 2940; // Đêm rớt phiên: nghỉ 19..49 phút
+    } else if (bioBrk.phase == ROLCircMealOrFocus) {
+        minRestSec = 960; maxRestSec = 2520;  // Đúng giờ ăn/bận việc: nghỉ ngơi 16..42 phút
+    } else if (brkMode >= 46 && brkMode < 82) {
+        minRestSec = 780; maxRestSec = 1920;  // Giải lao uống nước / bận vặt: 13..32 phút
+    } else if (brkMode >= 82) {
+        minRestSec = 1680; maxRestSec = 3480; // Nghỉ dài giải lao: 28..58 phút
     }
     NSString *detail = [NSString stringWithFormat:@"Đã chơi %d phút (%s)", playedMin, rolCircadianPhaseName(bioBrk.phase)];
     triggerCooldownExitWithRange(@"scheduled_rest", 0, detail, minRestSec, maxRestSec);
@@ -34441,75 +34673,110 @@ static inline float clampSafeGroundV(float v) {
 }
 
 static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
-    uint32_t panCutoff = (persona.archetype == ROLArchetypeExplorerCam) ? 66u :
-                         ((persona.archetype == ROLArchetypeAgileTapper) ? 42u : 52u);
-    uint32_t tapCutoff = (persona.archetype == ROLArchetypeAgileTapper) ? 84u : 80u;
-    uint32_t roll = arc4random_uniform(100);
-    if (roll < panCutoff) {
-        float u1 = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.065, 0.065));
-        float v1 = clampSafeGroundV(persona.panCenterV + (float)rolHumanRand(-0.060, 0.060));
+    ROLSettings *cfgG = [ROLSettings shared];
+    bool helperDriving = (cfgG && cfgG.combatMode == 0 && cfgG.enableMuHelper);
+
+    // Chọn loại cử chỉ không lặp (0=bezier pan, 1=peek&return, 2=neutral tap/sky drift, 3=double-tap / joy nudge)
+    static int s_recentGestureKinds[4] = { -1, -1, -1, -1 };
+    static int s_recentGestureIdx = 0;
+    int lastG1 = s_recentGestureKinds[(s_recentGestureIdx + 3) % 4];
+    int lastG2 = s_recentGestureKinds[(s_recentGestureIdx + 2) % 4];
+    int gKind = 0;
+    for (int tries = 0; tries < 10; tries++) {
+        uint32_t roll = arc4random_uniform(100);
+        int cand = 0;
+        if (helperDriving) {
+            // Khi Helper chạy tại chỗ: đa dạng xoay nhìn 1 phía (0), ngó sang rồi liếc lại (1), hoặc nhích nhẹ góc nhìn (2/3) mà tuyệt đối không tap ground/joystick!
+            if (roll < 42) cand = 0;
+            else if (roll < 74) cand = 1;
+            else cand = 2;
+        } else {
+            uint32_t panCutoff = (persona.archetype == ROLArchetypeExplorerCam) ? 44u :
+                                 ((persona.archetype == ROLArchetypeAgileTapper) ? 28u : 36u);
+            uint32_t peekCutoff = panCutoff + ((persona.archetype == ROLArchetypeExplorerCam) ? 28u : 22u);
+            uint32_t tapCutoff = peekCutoff + ((persona.archetype == ROLArchetypeAgileTapper) ? 26u : 22u);
+            if (roll < panCutoff) cand = 0;
+            else if (roll < peekCutoff) cand = 1;
+            else if (roll < tapCutoff) cand = 2;
+            else cand = 3;
+        }
+        if (!(cand == lastG1 && cand == lastG2) && (tries >= 5 || cand != lastG1)) {
+            gKind = cand;
+            break;
+        }
+        gKind = cand;
+    }
+    s_recentGestureKinds[s_recentGestureIdx % 4] = gKind;
+    s_recentGestureIdx++;
+
+    if (gKind == 0 || (helperDriving && gKind == 2)) {
+        float u1 = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.075, 0.075));
+        float v1 = clampSafeGroundV(persona.panCenterV + (float)rolHumanRand(-0.068, 0.068));
         float dirX = (arc4random_uniform(100) < 60) ? (float)(-persona.handedness) : (float)persona.handedness;
-        float spanU = (float)rolHumanRand(0.075, 0.165);
-        float spanV = (float)rolHumanRand(-0.048, 0.048);
+        float spanU = (float)rolHumanRand(0.055, 0.175);
+        float spanV = (float)rolHumanRand(-0.052, 0.052);
         float u2 = clampSafeGroundU(u1 + dirX * spanU);
         float v2 = clampSafeGroundV(v1 + spanV);
-        if (fabsf(u2 - u1) < 0.045f) u2 = clampSafeGroundU(u1 + ((u1 > 0.50f) ? -0.09f : 0.09f));
+        if (fabsf(u2 - u1) < 0.040f) u2 = clampSafeGroundU(u1 + ((u1 > 0.50f) ? -0.085f : 0.085f));
 
-        injectHumanSwipe(u1, v1, u2, v2, @"human_pan_bezier", false);
+        injectHumanSwipe(u1, v1, u2, v2, helperDriving ? @"human_helper_pan" : @"human_pan_bezier", false);
         s_humanSimActionCount++;
         s_humanAmbientActionCount++;
         s_humanSimLastAction = [NSString stringWithFormat:@"bezier_pan(%.2f,%.2f->%.2f,%.2f)", u1, v1, u2, v2];
         ROL_Log(@"[ROLAuto HumanSim] 🖐️ [%s/%s] Bezier pan (%.2f,%.2f)->(%.2f,%.2f)",
                 rolArchetypeName(persona.archetype), persona.handedness > 0 ? "R" : "L", u1, v1, u2, v2);
+    } else if (gKind == 1) {
+        // Liếc nhanh xung quanh kiểm tra bãi/người rồi trượt nhẹ một phần trở lại không đối xứng
+        float u1 = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.06, 0.06));
+        float v1 = clampSafeGroundV(persona.panCenterV + (float)rolHumanRand(-0.05, 0.05));
+        float dirX = (arc4random_uniform(2) == 0) ? 1.0f : -1.0f;
+        float spanU = (float)rolHumanRand(0.095, 0.190);
+        float u2 = clampSafeGroundU(u1 + dirX * spanU);
+        float v2 = clampSafeGroundV(v1 + (float)rolHumanRand(-0.042, 0.042));
+        injectHumanSwipe(u1, v1, u2, v2, @"human_peek_out", false);
+        s_humanSimActionCount++;
+        s_humanAmbientActionCount++;
+        s_humanSimLastAction = [NSString stringWithFormat:@"peek_cam(%.2f->%.2f)", u1, u2];
 
-        uint32_t glanceProb = (persona.archetype == ROLArchetypeExplorerCam) ? 36u : 24u;
-        if (arc4random_uniform(100) < glanceProb) {
-            float bu1 = clampSafeGroundU(u2 + (float)rolHumanRand(-0.035, 0.035));
-            float bv1 = clampSafeGroundV(v2 + (float)rolHumanRand(-0.030, 0.030));
-            float bu2 = clampSafeGroundU(bu1 - dirX * (float)rolHumanRand(0.045, 0.095));
-            float bv2 = clampSafeGroundV(bv1 + (float)rolHumanRand(-0.030, 0.030));
-            double followDelay = rolHumanRand(0.45, 1.15) * (double)persona.tempoScale;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(followDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        double glancePause = rolHumanRand(0.55, 1.85) * (double)persona.tempoScale;
+        float retRatio = (float)rolHumanRand(0.42, 0.88);
+        float bu1 = clampSafeGroundU(u2 + (float)rolHumanRand(-0.032, 0.032));
+        float bv1 = clampSafeGroundV(v2 + (float)rolHumanRand(-0.028, 0.028));
+        float bu2 = clampSafeGroundU(bu1 - dirX * spanU * retRatio);
+        float bv2 = clampSafeGroundV(bv1 + (float)rolHumanRand(-0.028, 0.028));
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(glancePause * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!isUserManuallyInteracting()) {
+                injectHumanSwipe(bu1, bv1, bu2, bv2, @"human_peek_back", false);
+            }
+        });
+    } else if (gKind == 2) {
+        float u = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.095, 0.095));
+        float v = clampSafeGroundV(persona.panCenterV + (float)rolHumanRand(-0.080, 0.080));
+        injectHumanTouch(u, v, @"human_sim_tap", false);
+        s_humanSimActionCount++;
+        s_humanAmbientActionCount++;
+        s_humanSimLastAction = [NSString stringWithFormat:@"tap(%.2f,%.2f)", u, v];
+        if (arc4random_uniform(100) < 28) {
+            double gap2 = rolHumanRand(0.16, 0.34) * (double)persona.tempoScale;
+            float uB = clampSafeGroundU(u + (float)rolHumanRand(-0.022, 0.022));
+            float vB = clampSafeGroundV(v + (float)rolHumanRand(-0.018, 0.018));
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gap2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (!isUserManuallyInteracting()) {
-                    injectHumanSwipe(bu1, bv1, bu2, bv2, @"human_pan_glance_back", false);
+                    injectHumanTouch(uB, vB, @"human_sim_tap2", false);
                 }
             });
         }
     } else {
-        ROLSettings *cfgG = [ROLSettings shared];
-        bool helperDriving = (cfgG && cfgG.combatMode == 0 && cfgG.enableMuHelper);
-        if (helperDriving) {
-            // Khi MU Helper đang điều khiển tại chỗ: CHỈ xoay nhẹ camera trên vùng trời/nền trống, không tap ground hay kéo joystick!
-            float u1 = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.055, 0.055));
-            float v1 = clampSafeGroundV(persona.panCenterV + (float)rolHumanRand(-0.050, 0.050));
-            float dirX = (arc4random_uniform(2) == 0) ? 1.0f : -1.0f;
-            float u2 = clampSafeGroundU(u1 + dirX * (float)rolHumanRand(0.065, 0.125));
-            float v2 = clampSafeGroundV(v1 + (float)rolHumanRand(-0.035, 0.035));
-            injectHumanSwipe(u1, v1, u2, v2, @"human_pan_bezier", false);
-            s_humanSimActionCount++;
-            s_humanAmbientActionCount++;
-            s_humanSimLastAction = [NSString stringWithFormat:@"helper_cam(%.2f,%.2f->%.2f,%.2f)", u1, v1, u2, v2];
-            return;
-        }
-        if (roll < tapCutoff) {
-            float u = clampSafeGroundU(persona.panCenterU + (float)rolHumanRand(-0.085, 0.085));
-            float v = clampSafeGroundV(persona.panCenterV + (float)rolHumanRand(-0.075, 0.075));
-            injectHumanTouch(u, v, @"human_sim_tap", false);
-            s_humanSimActionCount++;
-            s_humanAmbientActionCount++;
-            s_humanSimLastAction = [NSString stringWithFormat:@"tap(%.2f,%.2f)", u, v];
-        } else {
-            float u1 = (float)rolHumanRand(0.135, 0.185);
-            float v1 = (float)rolHumanRand(0.715, 0.785);
-            float u2 = fminf(0.22f, fmaxf(0.10f, u1 + ((arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(0.025, 0.052))));
-            float v2 = fminf(0.83f, fmaxf(0.68f, v1 + ((arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(0.020, 0.045))));
-            injectHumanSwipe(u1, v1, u2, v2, @"human_joy_nudge", false);
-            s_humanSimActionCount++;
-            s_humanAmbientActionCount++;
-            s_humanSimLastAction = [NSString stringWithFormat:@"joy_bezier(%.2f,%.2f->%.2f,%.2f)", u1, v1, u2, v2];
-            ROL_Log(@"[ROLAuto HumanSim] 🕹️ [%s] Kéo nhẹ joystick Bezier (%.2f,%.2f)->(%.2f,%.2f)",
-                    rolArchetypeName(persona.archetype), u1, v1, u2, v2);
-        }
+        float u1 = (float)rolHumanRand(0.130, 0.190);
+        float v1 = (float)rolHumanRand(0.710, 0.790);
+        float u2 = fminf(0.225f, fmaxf(0.095f, u1 + ((arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(0.024, 0.056))));
+        float v2 = fminf(0.835f, fmaxf(0.675f, v1 + ((arc4random_uniform(2) == 0 ? 1.0f : -1.0f) * (float)rolHumanRand(0.020, 0.048))));
+        injectHumanSwipe(u1, v1, u2, v2, @"human_joy_nudge", false);
+        s_humanSimActionCount++;
+        s_humanAmbientActionCount++;
+        s_humanSimLastAction = [NSString stringWithFormat:@"joy_bezier(%.2f,%.2f->%.2f,%.2f)", u1, v1, u2, v2];
+        ROL_Log(@"[ROLAuto HumanSim] 🕹️ [%s] Kéo nhẹ joystick Bezier (%.2f,%.2f)->(%.2f,%.2f)",
+                rolArchetypeName(persona.archetype), u1, v1, u2, v2);
     }
 }
 
@@ -34556,16 +34823,18 @@ static void maybeSimulateHumanScreenInteraction(void *bootstrap, ROLSettings *cf
     ROLHumanPersona persona = getHumanPersona(cfg);
     // 1.5 Lập lịch các khoảng nghỉ thoáng tay siêu ngắn (0.8..2.6s mỗi 2.5..6.5 phút, hoàn toàn riêng biệt từng máy)
     // chỉ kích hoạt khi nhân vật an toàn (HP >= 82%, không bị đánh, đang farm bình thường)
+    static double s_lastMicroPauseGapSec = 240.0;
     if (s_nextMicroPauseCheckAt == 0) {
-        s_nextMicroPauseCheckAt = now + rolHumanRand(persona.microBreakMinSec * 0.65, persona.microBreakMaxSec * 0.85);
+        s_nextMicroPauseCheckAt = now + rolNextUniqueShortRange(persona.microBreakMinSec * 0.55, persona.microBreakMaxSec * 0.85, &s_lastMicroPauseGapSec, 22.0);
     } else if (now >= s_nextMicroPauseCheckAt) {
-        s_nextMicroPauseCheckAt = now + rolHumanRand(persona.microBreakMinSec, persona.microBreakMaxSec);
+        s_nextMicroPauseCheckAt = now + rolNextUniqueShortRange(persona.microBreakMinSec, persona.microBreakMaxSec, &s_lastMicroPauseGapSec, 28.0);
         if (g_botState == ROLBotStateFarming && !isHeroActivelyTakingDamage() && getHeroHpPercent() >= 82.0f) {
-            bool comfortRest = (getHeroHpPercent() >= 86.0f && arc4random_uniform(100) < 22);
+            bool comfortRest = (getHeroHpPercent() >= 86.0f && arc4random_uniform(100) < 24);
+            static double s_lastPauseDurSec = 1.8;
             double pauseDur = comfortRest
-                ? (rolHumanRand(3.6, 7.6) * (double)persona.tempoScale)
-                : (rolHumanRand(0.95, 2.65) * (double)persona.tempoScale);
-            if (pauseDur > 8.5) pauseDur = 8.5;
+                ? (rolNextUniqueShortRange(3.4, 8.2, &s_lastPauseDurSec, 0.7) * (double)persona.tempoScale)
+                : (rolNextUniqueShortRange(0.9, 2.75, &s_lastPauseDurSec, 0.35) * (double)persona.tempoScale);
+            if (pauseDur > 9.0) pauseDur = 9.0;
             s_humanMicroPauseUntil = now + pauseDur;
             s_humanMicroBreakCount++;
             s_humanSimActionCount++;
@@ -34578,19 +34847,24 @@ static void maybeSimulateHumanScreenInteraction(void *bootstrap, ROLSettings *cf
     }
 
     static NSTimeInterval s_nextHumanSimAt = 0;
+    static double s_lastAmbientGapSec = 36.0;
     ROLCircadianBioProfile bioSim = getCircadianBioProfile(cfg);
-    double circadianGapMult = (double)fmaxf(0.65f, 1.0f / fmaxf(0.14f, bioSim.touchDensityMult));
+    double circadianGapMult = (double)fmaxf(0.65f, 1.0f / fmaxf(0.08f, bioSim.touchDensityMult));
+    double minAmbGap = (double)persona.ambientGapMinSec * (double)persona.tempoScale * circadianGapMult;
+    double maxAmbGap = (double)persona.ambientGapMaxSec * (double)persona.tempoScale * circadianGapMult;
     if (s_nextHumanSimAt == 0) {
-        s_nextHumanSimAt = now + rolHumanRand(persona.ambientGapMinSec * 0.55, persona.ambientGapMaxSec * 0.65) * (double)persona.tempoScale * circadianGapMult;
+        s_nextHumanSimAt = now + rolNextUniqueShortRange(minAmbGap * 0.45, maxAmbGap * 0.72, &s_lastAmbientGapSec, 4.5);
         return;
     }
     if (now < s_nextHumanSimAt) return;
-    s_nextHumanSimAt = now + rolHumanRand(persona.ambientGapMinSec, persona.ambientGapMaxSec) * (double)persona.tempoScale * circadianGapMult;
+    s_nextHumanSimAt = now + rolNextUniqueShortRange(minAmbGap, maxAmbGap, &s_lastAmbientGapSec, fmax(4.5, (maxAmbGap - minAmbGap) * 0.14));
 
     bool bsActive = (BatterySaver_get_Active ? BatterySaver_get_Active() : false);
     if (bsActive) {
-        // Đêm khuya đang ngủ sâu & bật BatterySaver: người ngủ không liên tục xoay camera trên điện thoại!
-        if (bioSim.phase == ROLCircDeepSleep && arc4random_uniform(100) < 88) {
+        // Ngủ đêm / ăn uống bận việc khi bật BatterySaver: hầu như không xoay camera giả tạo!
+        uint32_t quietSkipPct = (bioSim.phase == ROLCircDeepSleep) ? 94u :
+                                ((bioSim.phase == ROLCircMealOrFocus || bioSim.phase == ROLCircPreSleepWindDown) ? 80u : 22u);
+        if (arc4random_uniform(100) < quietSkipPct) {
             return;
         }
         // Chỉ khi game bật lớp phủ BatterySaver gốc mới không phát touch ra UI, xoay góc nhìn mượt qua 11..19 frame
