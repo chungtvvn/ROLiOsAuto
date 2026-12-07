@@ -1271,7 +1271,9 @@ static void wipeGameCachesAndLocalData() {
         @"/private/var/tmp/rol_play_session.json",
         @"/private/var/tmp/rol_patrol_waypoints.json",
         @"/private/var/tmp/rol_selected_server.conf",
-        @"/var/mobile/Library/Preferences/rol_selected_server.conf"
+        @"/var/mobile/Library/Preferences/rol_selected_server.conf",
+        @"/private/var/tmp/rol_safari_account.json",
+        @"/var/jb/tmp/rol_safari_account.json"
     ];
     for (NSString *p in sharedTmpReset) {
         unlink(p.UTF8String);
@@ -1308,8 +1310,15 @@ static ASWebAuthenticationSession *hook_ASWebAuthenticationSession_initWithURL(i
     ASWebAuthenticationSession *session = orig_ASWebAuthenticationSession_initWithURL ? orig_ASWebAuthenticationSession_initWithURL(self, _cmd, url, callbackURLScheme, wrappedHandler) : nil;
     if (session) {
         if (@available(iOS 13.0, *)) {
-            session.prefersEphemeralWebBrowserSession = YES;
-            ROL_Log(@"[ROLOAuth] 🔒 ĐÃ ÉP prefersEphemeralWebBrowserSession = YES: Trình duyệt mở ở chế độ ẨN DANH 100%% (cô lập hoàn toàn, không chia sẻ bất kỳ cookie/session Google cũ nào của thiết bị)!");
+            BOOL hasImportedSafariAcc = [[NSFileManager defaultManager] fileExistsAtPath:@"/var/jb/tmp/rol_safari_account.json"] ||
+                                        [[NSFileManager defaultManager] fileExistsAtPath:@"/private/var/tmp/rol_safari_account.json"];
+            if (hasImportedSafariAcc) {
+                session.prefersEphemeralWebBrowserSession = NO;
+                ROL_Log(@"[ROLOAuth] 🔗 Phát hiện tài khoản Google đã nạp trên Safari -> Mở OAuth dùng chung phiên Safari!");
+            } else {
+                session.prefersEphemeralWebBrowserSession = YES;
+                ROL_Log(@"[ROLOAuth] 🔒 ĐÃ ÉP prefersEphemeralWebBrowserSession = YES: Trình duyệt mở ở chế độ ẨN DANH 100%% (cô lập hoàn toàn, không chia sẻ bất kỳ cookie/session Google cũ nào của thiết bị)!");
+            }
         }
     }
     return session;

@@ -16,7 +16,8 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 # Tự động biên dịch & gộp App ngoài game (ROLControl.app), Daemon Proxy (rol_sysproxy) và Watchdog (rol_watchdog.sh)
 # thành 1 gói .deb All-in-One duy nhất mỗi khi chạy `make package`!
 before-stage::
-	@echo "==> Đồng bộ App ngoài game (ROLControl.app), rol_sysproxy và rol_watchdog.sh vào gói All-in-One..."
+	@echo "==> Đồng bộ App ngoài game (ROLControl.app), rol_sysproxy, ROLSafariAuth và rol_watchdog.sh vào gói All-in-One..."
+	@bash safari_auth/build.sh
 	@if [ ! -x ../rol_control/build/ROLControl.app/ROLControl ] || [ ! -x ../rol_control/build/rol_sysproxy ] || \
 	    [ ../rol_control/ROLControlApp.mm -nt ../rol_control/build/ROLControl.app/ROLControl ] || \
 	    [ ../rol_control/rol_sysproxy.mm -nt ../rol_control/build/rol_sysproxy ] || \

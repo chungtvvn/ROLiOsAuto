@@ -1,8 +1,12 @@
 #!/bin/sh
 export PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
-# Cấp quyền chuẩn cho App ROLControl, Daemon rol_sysproxy và Watchdog
-chmod 0755 /var/jb/usr/bin/rol_sysproxy /var/jb/usr/bin/rol_watchdog.sh /var/jb/Applications/ROLControl.app/ROLControl 2>/dev/null || true
+# Cấp quyền chuẩn cho App ROLControl, Daemon rol_sysproxy, ROLSafariAuth và Watchdog
+mkdir -p /var/jb/tmp 2>/dev/null || true
+chmod 1777 /var/jb/tmp 2>/dev/null || true
+chmod 0755 /var/jb/usr/bin/rol_sysproxy /var/jb/usr/bin/rol_watchdog.sh /var/jb/Applications/ROLControl.app/ROLControl /var/jb/Library/MobileSubstrate/DynamicLibraries/ROLSafariAuth.dylib 2>/dev/null || true
+chmod 0644 /var/jb/Library/MobileSubstrate/DynamicLibraries/ROLSafariAuth.plist 2>/dev/null || true
+killall -9 MobileSafari SafariViewService 2>/dev/null || true
 chmod 0644 /var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist /var/jb/Library/LaunchDaemons/com.blue.rolwatchdog.plist 2>/dev/null || true
 chown root:wheel /var/jb/Library/LaunchDaemons/com.blue.rolsysproxy.plist /var/jb/Library/LaunchDaemons/com.blue.rolwatchdog.plist 2>/dev/null || true
 chown -R root:wheel /var/jb/Applications/ROLControl.app 2>/dev/null || true
