@@ -848,6 +848,9 @@ static NSString *getPersistentPatrolWaypointsPath() {
 static NSString *getPersistentInGameSignalPath() {
     return [getContainerDocumentsPath() stringByAppendingPathComponent:@"rol_in_game"];
 }
+static NSString *getPersistentAutoDimSignalPath() {
+    return [getContainerDocumentsPath() stringByAppendingPathComponent:@"rol_auto_dim_active"];
+}
 static bool s_inGameWorldActive = false;
 // Hàng đợi I/O nền tuần tự: ghi các file tín hiệu định kỳ (in_game / heartbeat) KHÔNG chặn Unity main thread.
 // Tuần tự (FIFO) => thứ tự ghi YES/NO luôn đúng như thứ tự gọi trên main thread.
@@ -8098,7 +8101,9 @@ static inline void writeAutoDimDaemonFlag(BOOL active) {
     s_lastAutoDimWritten = val;
     s_lastAutoDimWriteAt = nowW;
     NSString *ns = val ? @"1\n" : @"0\n";
+    NSString *docPath = getPersistentAutoDimSignalPath();
     dispatch_async(ROL_GetSignalIoQueue(), ^{
+        [ns writeToFile:docPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         [ns writeToFile:@"/var/mobile/Library/Preferences/rol_auto_dim_active" atomically:NO encoding:NSUTF8StringEncoding error:nil];
         chmod("/var/mobile/Library/Preferences/rol_auto_dim_active", 0666);
         FILE *f = fopen("/private/var/tmp/rol_auto_dim_active", "w");
@@ -35099,7 +35104,7 @@ static void updateSmartPatrolAndHelperScreenBrightness(ROLSettings *cfg, NSTimeI
     int curMapNow = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : -1;
     bool inTownNow = (curMapNow >= 0) ? isInsideTownSafezone(curMapNow, cfg.currentCoord) : false;
 
-    bool atTrainingSpotReady = (g_botState == ROLBotStateFarming && !inTownNow);
+    bool atTrainingSpotReady = ((g_botState == ROLBotStateFarming || g_botState == ROLBotStatePatrolling) && !inTownNow);
     bool navigatingOutInField = (g_botState == ROLBotStateNavigatingToSpot && !inTownNow);
 
     if (!atTrainingSpotReady && !navigatingOutInField) {

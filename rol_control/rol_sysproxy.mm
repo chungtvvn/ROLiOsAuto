@@ -1240,20 +1240,15 @@ static void clearSystemRamNow() {
 }
 
 static bool isAutoDimActive() {
-    // Kiểm tra file có mtime mới nhất giữa Preferences và /private/var/tmp
-    struct stat stPref = {}, stTmp = {};
-    bool hasPref = (stat(kAutoDimPrefPath, &stPref) == 0);
-    bool hasTmp  = (stat(kAutoDimFlagPath, &stTmp) == 0);
-    const char *chosen = NULL;
-    if (hasPref && hasTmp) {
-        chosen = (stPref.st_mtime >= stTmp.st_mtime) ? kAutoDimPrefPath : kAutoDimFlagPath;
-    } else if (hasPref) {
-        chosen = kAutoDimPrefPath;
-    } else if (hasTmp) {
-        chosen = kAutoDimFlagPath;
-    }
-    if (!chosen) return false;
-    FILE *f = fopen(chosen, "r");
+    // Kiểm tra file có mtime mới nhất giữa Preferences, /private/var/tmp và Documents bên trong Sandbox của game
+    time_t dimMtime = 0;
+    NSString *chosen = findNewestFileMatching(
+        @[ [NSString stringWithUTF8String:kAutoDimPrefPath], [NSString stringWithUTF8String:kAutoDimFlagPath] ],
+        "rol_auto_dim_active",
+        &dimMtime
+    );
+    if (!chosen || dimMtime == 0) return false;
+    FILE *f = fopen(chosen.UTF8String, "r");
     if (!f) return false;
     char ch = 0;
     size_t n = fread(&ch, 1, 1, f);
