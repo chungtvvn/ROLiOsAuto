@@ -1265,22 +1265,26 @@ static bool s_hwBacklightDimmedByDaemon = false;
 
 static void syncHardwareBrightnessState(bool inGameNow) {
     bool wantDim = (inGameNow && isAutoDimActive());
-    if (wantDim == s_hwBacklightDimmedByDaemon) return;
     @try {
         static void *bksHandle = NULL;
         static void (*BKSBright)(float, int) = NULL;
+        static float (*BKSGetBright)(void) = NULL;
         if (!bksHandle) {
             bksHandle = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
             if (bksHandle) {
                 BKSBright = (void (*)(float, int))dlsym(bksHandle, "BKSDisplayBrightnessSet");
+                BKSGetBright = (float (*)(void))dlsym(bksHandle, "BKSDisplayBrightnessGetCurrent");
             }
         }
         if (BKSBright) {
             if (wantDim) {
-                BKSBright(0.0f, 1);
-                s_hwBacklightDimmedByDaemon = true;
-            } else {
-                // Khôi phục đèn nền phần cứng ngay khi người dùng chạm tay / tạm dừng Auto / game văng ra ngoài (tránh màn đen tưởng treo máy!)
+                float curHw = BKSGetBright ? BKSGetBright() : (s_hwBacklightDimmedByDaemon ? 0.0f : 0.5f);
+                if (!s_hwBacklightDimmedByDaemon || curHw > 0.015f) {
+                    BKSBright(0.0f, 1);
+                    s_hwBacklightDimmedByDaemon = true;
+                }
+            } else if (s_hwBacklightDimmedByDaemon) {
+                // Khôi phục đèn nền phần cứng ngay khi người dùng chạm tay / tạm dừng Auto / game văng ra ngoài
                 BKSBright(0.45f, 1);
                 s_hwBacklightDimmedByDaemon = false;
             }
@@ -1401,7 +1405,7 @@ int main(int argc, char *argv[]) {
                     lastMtimeDimPref = stDimPref.st_mtime;
                     dimChanged = true;
                 }
-                if (dimChanged || (curInGame != lastInGameState)) {
+                if (dimChanged || (curInGame != lastInGameState) || (tick % 2 == 0)) {
                     syncHardwareBrightnessState(curInGame);
                 }
                 time_t curContainerMtime = 0;

@@ -5279,8 +5279,8 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.touchDensityMult = 0.14f;
         prof.reactionMult = 1.18f;
         prof.extraRoamProbPct = 0u;
-        prof.settleMinSec = 16.5;
-        prof.settleMaxSec = 39.5;
+        prof.settleMinSec = 15.0;
+        prof.settleMaxSec = 32.0;
     } else if (bioHour >= 6.25 && bioHour < 9.00) {
         // SÁNG SỚM THỨC DẬY (06:15 .. 09:00): kiểm tra máy, đi tuần tra vừa phải 5.5..15.5p rồi cắm Helper 11..32p
         prof.phase = ROLCircMorningWake;
@@ -5291,8 +5291,8 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.touchDensityMult = 1.04f;
         prof.reactionMult = 0.99f;
         prof.extraRoamProbPct = 18u;
-        prof.settleMinSec = 28.0;
-        prof.settleMaxSec = 68.0;
+        prof.settleMinSec = 22.0;
+        prof.settleMaxSec = 46.0;
     } else if (bioHour >= 9.00 && bioHour < 18.00) {
         // BAN NGÀY HOẠT ĐỘNG (09:00 .. 18:00): đi tuần tra nhiều hơn hẳn (7.5..22.5p), bật Helper ngắn-vừa (6.0..20.5p)
         prof.phase = ROLCircDaytimeActive;
@@ -5303,8 +5303,8 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.touchDensityMult = 1.22f;
         prof.reactionMult = 0.94f;
         prof.extraRoamProbPct = (chrono == ROLChronoFlexWorker) ? 34u : 28u;
-        prof.settleMinSec = 33.0;
-        prof.settleMaxSec = 86.0;
+        prof.settleMinSec = 24.0;
+        prof.settleMaxSec = 52.0;
     } else if (bioHour >= 18.00 && bioHour < 22.75) {
         // TỐI CAO ĐIỂM CHƠI TAY (18:00 .. 22:45): tuần tra săn quái chủ động nhất (9.5..26.5p), Helper ngắn (4.8..16.0p), thao tác tay dày & nhạy
         prof.phase = ROLCircEveningPrime;
@@ -5315,8 +5315,8 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.touchDensityMult = 1.36f;
         prof.reactionMult = 0.89f;
         prof.extraRoamProbPct = 36u;
-        prof.settleMinSec = 36.0;
-        prof.settleMaxSec = 94.0;
+        prof.settleMinSec = 26.0;
+        prof.settleMaxSec = 54.0;
     } else {
         // KHUYA TRƯỚC GIỜ NGỦ (22:45 .. 00:30): dạo nhẹ 3.0..8.5p chọn bãi vắng đông quái rồi bật Helper dài 24..68p chuẩn bị ngủ
         prof.phase = ROLCircPreSleepWindDown;
@@ -5327,8 +5327,8 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.touchDensityMult = 0.58f;
         prof.reactionMult = 1.10f;
         prof.extraRoamProbPct = 6u;
-        prof.settleMinSec = 19.0;
-        prof.settleMaxSec = 48.0;
+        prof.settleMinSec = 17.0;
+        prof.settleMaxSec = 38.0;
     }
     return prof;
 }
@@ -8036,11 +8036,32 @@ static inline void writeUltraSmoothDaemonFlag(BOOL enabled) {
     }
 }
 
+static inline void applyInProcessHardwareBrightness(float level) {
+    @try {
+        static void *s_bksHandle = NULL;
+        static void (*s_BKSBright)(float, int) = NULL;
+        static bool s_bksTried = false;
+        if (!s_bksTried) {
+            s_bksTried = true;
+            s_bksHandle = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_LAZY);
+            if (s_bksHandle) {
+                s_BKSBright = (void (*)(float, int))dlsym(s_bksHandle, "BKSDisplayBrightnessSet");
+            }
+        }
+        if (s_BKSBright) {
+            s_BKSBright(level, 1);
+        }
+    } @catch (id ex) {}
+}
+
 static inline void writeAutoDimDaemonFlag(BOOL active) {
     static int s_lastAutoDimWritten = -1;
+    static NSTimeInterval s_lastAutoDimWriteAt = 0;
+    NSTimeInterval nowW = [NSDate timeIntervalSinceReferenceDate];
     int val = active ? 1 : 0;
-    if (s_lastAutoDimWritten == val) return;
+    if (s_lastAutoDimWritten == val && (nowW - s_lastAutoDimWriteAt < 10.0)) return;
     s_lastAutoDimWritten = val;
+    s_lastAutoDimWriteAt = nowW;
     NSString *ns = val ? @"1\n" : @"0\n";
     dispatch_async(ROL_GetSignalIoQueue(), ^{
         [ns writeToFile:@"/var/mobile/Library/Preferences/rol_auto_dim_active" atomically:NO encoding:NSUTF8StringEncoding error:nil];
@@ -8075,6 +8096,7 @@ static void setScreenDimmed(bool dim) {
             if (![UIApplication sharedApplication].idleTimerDisabled) {
                 [UIApplication sharedApplication].idleTimerDisabled = YES;
             }
+            applyInProcessHardwareBrightness(0.90f);
             if ([UIScreen mainScreen].brightness < 0.80f) {
                 [UIScreen mainScreen].brightness = 0.90f;
             }
@@ -8087,10 +8109,10 @@ static void setScreenDimmed(bool dim) {
             if (![UIApplication sharedApplication].idleTimerDisabled) {
                 [UIApplication sharedApplication].idleTimerDisabled = YES;
             }
-            if (fabs([UIScreen mainScreen].brightness) > 0.02f) {
-                [UIScreen mainScreen].brightness = 0.0f;
-            }
+            applyInProcessHardwareBrightness(0.0f);
+            [UIScreen mainScreen].brightness = 0.0f;
         } else {
+            applyInProcessHardwareBrightness(0.45f);
             if ([UIScreen mainScreen].brightness < 0.28f) {
                 [UIScreen mainScreen].brightness = 0.50f;
             }
@@ -8194,10 +8216,11 @@ static void applyUltraSmoothEngineAndClearRam(bool purgeRam, bool triggerDaemonS
 }
 
 static void checkAndRestoreMultiPointBrightness() {
-    if (s_multiPointBrightnessDimmed) {
+    if (s_multiPointBrightnessDimmed || s_patrolMinBrightnessActive) {
         s_multiPointBrightnessDimmed = false;
+        s_patrolMinBrightnessActive = false;
         setScreenDimmed(false);
-        ROL_Log(@"[ROLAuto Screen] 💡 Đã khôi phục độ sáng màn hình (40%%)!");
+        ROL_Log(@"[ROLAuto Screen] 💡 Đã khôi phục độ sáng màn hình (45%%)!");
     }
 }
 
@@ -25907,10 +25930,6 @@ static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
     s_hybridPhaseStart = 0;
     s_hybridPhaseDurationSec = 0;
     s_hybridPatrolExtendCount = 0;
-    if (s_multiPointBrightnessDimmed) {
-        s_multiPointBrightnessDimmed = false;
-        setScreenDimmed(false);
-    }
     ROL_Log(@"[ROLAuto HybridCycle] 🗺️ [%@] Bắt đầu pha Tuần Tra dạo quét quái trên %@ (%d trạm, R=%d) -> Sau đó tự chọn bãi quái đông bật MU Helper!",
             cfg.characterName ?: @"?", mapName, totalAdded, cfg.farmRadius);
 }
@@ -30878,7 +30897,7 @@ static void hook_UIWindow_sendEvent(UIWindow *self, SEL _cmd, UIEvent *event) {
                 }
                 g_forceWake3dCameraNow = true;
                 s_lastPatrolOverlayWakeAt = now;
-                s_patrolUserTouchWakeSec = rolHumanRand(18.0, 29.0);
+                s_patrolUserTouchWakeSec = rolHumanRand(10.0, 15.0);
                 if (s_multiPointBrightnessDimmed || s_partyBrightnessReduced || s_patrolMinBrightnessActive || [UIScreen mainScreen].brightness < 0.08f) {
                     s_multiPointBrightnessDimmed = false;
                     s_partyBrightnessReduced = false;
@@ -34913,12 +34932,17 @@ static void hook_GameBootstrap_OnGUI(void *self) {
 //   -> Vòng lặp Update() / di chuyển đa điểm / né quái / bơm máu / nhặt đồ vẫn chạy 100% tốc độ CPU!
 //   -> Ngay khoảnh khắc người chơi chạm màn hình, tạm dừng Auto hoặc mở Live Screen, khôi phục tức thì!
 // ==============================================================================
-// Quản lý độ sáng màn hình thông minh khi Tuần Tra & Di Chuyển:
-// - Hạ độ sáng UIKit xuống mức tối thiểu tuyệt đối ([UIScreen mainScreen].brightness = 0.0f -> 0% thanh trượt iOS)
-//   để tiết kiệm pin tối đa và bảo vệ màn hình chống nóng/lưu ảnh.
-// - Đồng thời giữ writeAutoDimDaemonFlag(NO) + KHÔNG bật BatterySaver + giữ nguyên Camera 3D để màn hình
-//   KHÔNG BAO GIỜ bị tắt đèn nền đen xì (0 nit), vẫn nhìn thấy nhân vật tuần tra mờ rõ và chạm tay là sáng lên 50% ngay!
+// Quản lý độ sáng màn hình thông minh sau khi tới bãi train & khi tuần tra:
+// - Hạ độ sáng đèn nền phần cứng (writeAutoDimDaemonFlag(YES) + BKSDisplayBrightnessSet(0.0f, 1) + UIScreen.brightness = 0.0f)
+//   ngay sau ~3.5s kể từ khi đến bãi train ở TẤT CẢ các chế độ (Cắm MU Helper tại chỗ lẫn Tuần tra đa điểm / Bán kính,
+//   bất kể checkbox BatterySaver đang bật hay tắt) để tiết kiệm pin tối đa và bảo vệ màn hình!
+// - Khi đang đi tuần tra (combatMode != 0): vẫn giữ tắt lớp phủ BatterySaver đen và giữ nguyên Camera 3D (không tắt cullingMask)
+//   nên không bao giờ bị lỗi màn hình đen xì; chạm tay thật vào màn hình sẽ sáng lên 45-50% tức thì!
 static void updateSmartPatrolAndHelperScreenBrightness(ROLSettings *cfg, NSTimeInterval now) {
+    if (!s_inGameWorldActive) {
+        s_inGameWorldActive = true;
+        writeInGameSignalFiles(YES);
+    }
     bool panelVisible = (g_floatingBall && g_floatingBall.panel && !g_floatingBall.panel.hidden && g_floatingBall.panel.alpha > 0.05f);
     bool userTouchWake = (s_activeGameTouchCount > 0) ||
                          (s_lastRealUserTouchTime > 0 && (now - s_lastRealUserTouchTime < s_patrolUserTouchWakeSec)) ||
@@ -34926,7 +34950,7 @@ static void updateSmartPatrolAndHelperScreenBrightness(ROLSettings *cfg, NSTimeI
     bool remoteViewing = (g_lastRemoteScreenReqTime > 0 && (now - g_lastRemoteScreenReqTime < 15.0));
     bool beaconActive = isIpBeaconActiveNow();
 
-    if (beaconActive || !cfg || !cfg.isBotRunning || !s_inGameWorldActive || panelVisible || userTouchWake || remoteViewing) {
+    if (beaconActive || !cfg || !cfg.isBotRunning || panelVisible || userTouchWake || remoteViewing) {
         if (s_patrolMinBrightnessActive || s_multiPointBrightnessDimmed) {
             s_patrolMinBrightnessActive = false;
             s_multiPointBrightnessDimmed = false;
@@ -34936,37 +34960,30 @@ static void updateSmartPatrolAndHelperScreenBrightness(ROLSettings *cfg, NSTimeI
         return;
     }
 
-    bool nativeBsOn = (BatterySaver_get_Active ? BatterySaver_get_Active() : false);
-    if (cfg.combatMode == 0 && g_botState == ROLBotStateFarming && nativeBsOn) {
-        // Đang cắm MU Helper tại chỗ và đã vào chế độ BatterySaver toàn phần
-        s_patrolMinBrightnessActive = false;
+    int curMapNow = g_bootstrapInstance ? getCurrentMapIndex(g_bootstrapInstance) : -1;
+    bool inTownNow = (curMapNow >= 0) ? isInsideTownSafezone(curMapNow, cfg.currentCoord) : false;
+
+    bool atTrainingSpotReady = (g_botState == ROLBotStateFarming && !inTownNow &&
+                                (s_farmingStartTime == 0 || (now - s_farmingStartTime >= 3.5)));
+    bool navigatingOutInField = (g_botState == ROLBotStateNavigatingToSpot && !inTownNow);
+
+    if (!atTrainingSpotReady && !navigatingOutInField) {
         return;
     }
 
-    bool shouldMinDimPatrol = (cfg.combatMode != 0) ||
-                              (g_botState == ROLBotStateNavigatingToSpot) ||
-                              (g_botState == ROLBotStateFarming && !nativeBsOn && s_farmingStartTime > 0 && (now - s_farmingStartTime >= 12.0));
-    if (!shouldMinDimPatrol) return;
-
-    static NSTimeInterval s_lastPatrolBrightnessEnforceAt = 0;
-    if (!s_patrolMinBrightnessActive || (now - s_lastPatrolBrightnessEnforceAt >= 2.2)) {
+    static NSTimeInterval s_lastBrightnessEnforceAt = 0;
+    if (!s_patrolMinBrightnessActive || (now - s_lastBrightnessEnforceAt >= 2.5)) {
         bool firstEnter = !s_patrolMinBrightnessActive;
         s_patrolMinBrightnessActive = true;
-        s_multiPointBrightnessDimmed = false;
-        s_lastPatrolBrightnessEnforceAt = now;
-        // Giữ cờ daemon = NO để rol_sysproxy KHÔNG tắt chết đèn nền phần cứng 0-nit gây đen xì màn hình!
-        writeAutoDimDaemonFlag(NO);
-        g_forceWake3dCameraNow = true;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (![UIApplication sharedApplication].idleTimerDisabled) {
-                [UIApplication sharedApplication].idleTimerDisabled = YES;
-            }
-            if ([UIScreen mainScreen].brightness > 0.005f) {
-                [UIScreen mainScreen].brightness = 0.0f;
-            }
-        });
+        s_multiPointBrightnessDimmed = true;
+        s_lastBrightnessEnforceAt = now;
+        if (cfg.combatMode != 0) {
+            g_forceWake3dCameraNow = true;
+        }
+        setScreenDimmed(true);
         if (firstEnter) {
-            ROL_Log(@"[ROLAuto Screen] 🔅 Chế độ tuần tra / di chuyển -> Giảm độ sáng màn hình xuống tối đa (0%% slider, giữ nguyên hiển thị 3D) để tiết kiệm pin & bảo vệ màn hình!");
+            ROL_Log(@"[ROLAuto Screen] 🔅 Đã tới bãi train / đang tuần tra (combatMode=%ld) -> Tự động hạ độ sáng màn hình xuống tối đa (0%%) để tiết kiệm pin & bảo vệ màn hình!",
+                    (long)cfg.combatMode);
         }
     }
 }
@@ -38762,13 +38779,12 @@ run_main_fsm:
                     }
                 }
             } else {
-                // KHI ĐI TUẦN TRA ĐA ĐIỂM (combatMode != 0):
-                // TẮT BatterySaver để giữ nguyên khung hình 3D không bị đen xì, đồng thời hạ độ sáng màn hình xuống mức tối thiểu (0% slider) để tiết kiệm pin & bảo vệ màn hình!
+                // KHI ĐI TUẦN TRA ĐA ĐIỂM (combatMode != 0) HOẶC KHI TẮT AUTO BATTERY SAVER:
+                // Tắt lớp phủ BatterySaver để giữ nguyên khung hình 3D không bị đen xì, đồng thời hạ đèn nền màn hình xuống mức tối đa (0%) ngay sau 3.5s tới bãi train!
                 if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
                     BatterySaver_Exit();
                     s_batterySaverAutoEntered = false;
                 }
-                s_multiPointBrightnessDimmed = false;
                 g_forceWake3dCameraNow = true;
                 updateSmartPatrolAndHelperScreenBrightness(cfg, now);
             }
@@ -38992,11 +39008,8 @@ run_main_fsm:
                             if (BatterySaver_Exit) BatterySaver_Exit();
                             ensureHelperStopped(self);
                             s_batterySaverAutoEntered = false;
-                            s_multiPointBrightnessDimmed = false;
-                            s_patrolMinBrightnessActive = false;
-                            writeAutoDimDaemonFlag(NO);
                             g_forceWake3dCameraNow = true;
-                            s_farmingStartTime = now;
+                            s_farmingStartTime = now - 5.0;
                             s_spotCompetitorPresentSince = 0;
 
                             // Đổi hướng & nạp phân khu tuần tra mới để đi dạo quét bãi quái đông tiếp theo!
