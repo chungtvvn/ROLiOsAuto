@@ -394,11 +394,39 @@ typedef struct {
     double settleMaxSec;
 } ROLCircadianBioProfile;
 
+typedef enum {
+    ROLNightStateDaytime          = 0, // Ban ngày trước 23:00 VN
+    ROLNightStatePreBedtimeScout  = 1, // Sau 23:00 VN nhưng chưa tới giờ ngủ random riêng của máy hôm nay -> dạo quét ổ quái đông
+    ROLNightStateSleepActive      = 2, // Đang trong khung giờ ngủ đêm VN (4-8h random riêng từng máy/ngày) -> tìm bãi đông liên tục & bật Helper ngủ
+    ROLNightStateWokeUp           = 3  // Đã ngủ đủ 4-8h của đêm nay -> thức dậy nhịp ban ngày
+} ROLNightSleepState;
+
+typedef struct {
+    ROLNightSleepState state;
+    double vnHourFrac;          // Giờ Việt Nam chính xác (UTC+7, 0.0 .. 24.0)
+    long long nightStart23Unix; // Mốc 23:00:00 giờ VN của đêm hiện tại
+    long long sleepStartUnix;   // Giờ bắt đầu bật Helper đi ngủ (sau 23:00 VN, unique mỗi máy/ngày)
+    long long sleepEndUnix;     // Giờ kết thúc ngủ (sleepStart + 4..8h random không lặp)
+    double durationSec;         // Tổng thời lượng ngủ đêm nay (14400 .. 28800 giây = 4..8 giờ)
+    double remainingSec;        // Số giây ngủ còn lại nếu đang trong giấc ngủ
+    bool isPost23Window;        // Đang từ 23:00 VN tới sáng (< 11:00 VN)
+    bool inSleepHelperWindow;   // Đã tới giờ ngủ & chưa hết giấc
+    bool sleepCompleted;        // Đã ngủ xong ca đêm nay
+    char nightKey[16];          // YYYY-MM-DD của đêm bắt đầu lúc 23:00 VN
+    char sleepStartLabel[16];   // HH:MM giờ VN
+    char sleepEndLabel[16];     // HH:MM giờ VN
+    TileCoord lastNightSpot;    // Tọa độ ngủ gần nhất (tránh ngủ trùng bãi liên tiếp)
+} ROLNightSleepStatus;
+
 static inline uint32_t rolHashMix32(uint32_t x);
 static double rolNextUniqueShortRange(double minVal, double maxVal, double *ioLastVal, double minGap);
 static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg);
+static ROLNightSleepStatus getVietnamNightSleepStatus(ROLSettings *cfg);
+static void markVietnamNightSleepCompleted(ROLSettings *cfg, TileCoord campedSpot, int mapIdx);
+static void recordVietnamNightSleepCampSpot(ROLSettings *cfg, TileCoord campedSpot, int mapIdx);
 static const char *rolCircadianPhaseName(ROLCircadianPhase ph);
 static const char *rolChronotypeName(ROLChronotype ct);
+static const char *rolNightSleepStateName(ROLNightSleepState st);
 static volatile bool s_patrolMinBrightnessActive = false;
 static volatile NSTimeInterval s_lastPatrolOverlayWakeAt = 0;
 static double s_patrolUserTouchWakeSec = 22.0;
@@ -5166,6 +5194,26 @@ static void rolBumpHumanSessionEntropy(const char *reasonTag) {
             s_personaSessionSeq, reasonTag ? reasonTag : "session", s_personaSessionEntropy);
 }
 
+static inline uint64_t rolNightSplitMix64(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+static inline void rolBreakTimeInVietnamTz(time_t rawUnix, struct tm *outTm) {
+    NSInteger vnOff = 7 * 3600;
+    @try {
+        NSTimeZone *tz = [NSTimeZone timeZoneWithName:@"Asia/Ho_Chi_Minh"];
+        if (tz) vnOff = [tz secondsFromGMTForDate:[NSDate dateWithTimeIntervalSince1970:(double)rawUnix]];
+    } @catch (id ex) {}
+    time_t shifted = rawUnix + (time_t)vnOff;
+    if (outTm) {
+        memset(outTm, 0, sizeof(*outTm));
+        gmtime_r(&shifted, outTm);
+    }
+}
+
 static inline void rolBreakTimeInSpoofedTz(time_t rawUnix, ROLSettings *cfg, struct tm *outTm) {
     ROLSettings *useCfg = cfg ?: s_globalSettings;
     NSString *tzName = (useCfg && useCfg.customTimezone.length > 0) ? useCfg.customTimezone : @"Asia/Ho_Chi_Minh";
@@ -5246,8 +5294,311 @@ static const char *rolChronotypeName(ROLChronotype ct) {
     }
 }
 
+static const char *rolNightSleepStateName(ROLNightSleepState st) {
+    switch (st) {
+        case ROLNightStatePreBedtimeScout: return "pre_bedtime_scout";
+        case ROLNightStateSleepActive:     return "sleeping_helper";
+        case ROLNightStateWokeUp:          return "woke_up";
+        default:                           return "daytime";
+    }
+}
+
+typedef struct {
+    BOOL loaded;
+    NSString *identityTag;
+    NSString *nightKey;
+    long long nightStart23Unix;
+    long long sleepStartUnix;
+    long long sleepEndUnix;
+    double durationSec;
+    BOOL completed;
+    TileCoord campedSpot;
+    int campedMapIdx;
+    NSMutableArray<NSDictionary *> *history; // Tối đa 7 đêm gần nhất để chống lặp giờ ngủ & thời lượng
+} ROLNightSleepPlanStore;
+
+static ROLNightSleepPlanStore s_nightSleepStore = {};
+
+static NSString *getNightSleepPlanStoragePath(void) {
+    NSString *docs = getContainerDocumentsPath();
+    if (docs.length > 0) {
+        return [docs stringByAppendingPathComponent:@"rol_night_sleep_plan.json"];
+    }
+    return @"/private/var/tmp/rol_night_sleep_plan.json";
+}
+
+static void saveNightSleepPlanLocked(void) {
+    @try {
+        NSMutableDictionary *root = [NSMutableDictionary dictionary];
+        root[@"identity"] = s_nightSleepStore.identityTag ?: @"";
+        root[@"night_key"] = s_nightSleepStore.nightKey ?: @"";
+        root[@"night_start_23_unix"] = @(s_nightSleepStore.nightStart23Unix);
+        root[@"sleep_start_unix"] = @(s_nightSleepStore.sleepStartUnix);
+        root[@"sleep_end_unix"] = @(s_nightSleepStore.sleepEndUnix);
+        root[@"duration_sec"] = @(s_nightSleepStore.durationSec);
+        root[@"completed"] = @(s_nightSleepStore.completed);
+        root[@"camp_x"] = @(s_nightSleepStore.campedSpot.x);
+        root[@"camp_y"] = @(s_nightSleepStore.campedSpot.y);
+        root[@"camp_map"] = @(s_nightSleepStore.campedMapIdx);
+        if (s_nightSleepStore.history) {
+            root[@"history"] = s_nightSleepStore.history;
+        }
+        NSData *d = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
+        if (d) {
+            NSString *p = getNightSleepPlanStoragePath();
+            [d writeToFile:p atomically:YES];
+            chmod(p.UTF8String, 0666);
+        }
+    } @catch (id ex) {}
+}
+
+static void ensureNightSleepPlanForVietnamTime(ROLSettings *cfg, time_t nowUnix, struct tm *vnNow) {
+    if (!cfg) cfg = s_globalSettings ?: [ROLSettings shared];
+    NSString *devKey = (cfg && cfg.customDeviceId.length > 0) ? cfg.customDeviceId : @"dev";
+    NSString *chrKey = (cfg && cfg.characterName.length > 0 && ![cfg.characterName isEqualToString:@"Đang cập nhật..."])
+        ? cfg.characterName : @"hero";
+    NSString *acctKey = [[NSUserDefaults standardUserDefaults] stringForKey:@"wom.auth.current"] ?: @"acct";
+    NSString *idTag = [NSString stringWithFormat:@"%@|%@|%@", devKey, acctKey, chrKey];
+
+    // Xác định đêm hiện tại theo giờ Việt Nam: từ 23:00 hôm nay tới 10:59 sáng mai cùng 1 nightKey!
+    bool isPost23 = (vnNow->tm_hour >= 23 || vnNow->tm_hour < 11);
+    struct tm anchorTm = *vnNow;
+    if (vnNow->tm_hour < 11) {
+        time_t yestUnix = nowUnix - 13 * 3600;
+        rolBreakTimeInVietnamTz(yestUnix, &anchorTm);
+    }
+    NSString *targetNightKey = [NSString stringWithFormat:@"%04d-%02d-%02d",
+                                anchorTm.tm_year + 1900, anchorTm.tm_mon + 1, anchorTm.tm_mday];
+
+    if (!s_nightSleepStore.loaded) {
+        s_nightSleepStore.loaded = YES;
+        s_nightSleepStore.history = [NSMutableArray array];
+        NSData *d = [NSData dataWithContentsOfFile:getNightSleepPlanStoragePath()];
+        if (d) {
+            NSDictionary *json = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+            if ([json isKindOfClass:[NSDictionary class]]) {
+                s_nightSleepStore.identityTag = [json[@"identity"] isKindOfClass:[NSString class]] ? json[@"identity"] : @"";
+                s_nightSleepStore.nightKey = [json[@"night_key"] isKindOfClass:[NSString class]] ? json[@"night_key"] : @"";
+                s_nightSleepStore.nightStart23Unix = [json[@"night_start_23_unix"] longLongValue];
+                s_nightSleepStore.sleepStartUnix = [json[@"sleep_start_unix"] longLongValue];
+                s_nightSleepStore.sleepEndUnix = [json[@"sleep_end_unix"] longLongValue];
+                s_nightSleepStore.durationSec = [json[@"duration_sec"] doubleValue];
+                s_nightSleepStore.completed = [json[@"completed"] boolValue];
+                s_nightSleepStore.campedSpot = (TileCoord){ [json[@"camp_x"] intValue], [json[@"camp_y"] intValue] };
+                s_nightSleepStore.campedMapIdx = [json[@"camp_map"] intValue];
+                NSArray *hist = [json[@"history"] isKindOfClass:[NSArray class]] ? json[@"history"] : nil;
+                if (hist) [s_nightSleepStore.history addObjectsFromArray:hist];
+            }
+        }
+    }
+
+    if (!isPost23) {
+        return; // Ban ngày 11:00..22:59 VN: chưa bước vào đêm mới
+    }
+
+    if ([s_nightSleepStore.nightKey isEqualToString:targetNightKey] &&
+        [s_nightSleepStore.identityTag isEqualToString:idTag] &&
+        s_nightSleepStore.sleepStartUnix > 0 &&
+        s_nightSleepStore.durationSec >= 14400.0 && s_nightSleepStore.durationSec <= 28800.0) {
+        return;
+    }
+
+    // Lưu đêm trước vào lịch sử trước khi sinh lịch ngủ mới hoàn toàn khác biệt cho đêm nay
+    if (s_nightSleepStore.nightKey.length > 0 && s_nightSleepStore.sleepStartUnix > 0 &&
+        s_nightSleepStore.nightStart23Unix > 0 &&
+        ![s_nightSleepStore.nightKey isEqualToString:targetNightKey]) {
+        NSDictionary *prevRec = @{
+            @"night_key": s_nightSleepStore.nightKey,
+            @"start_offset_sec": @(s_nightSleepStore.sleepStartUnix - s_nightSleepStore.nightStart23Unix),
+            @"duration_sec": @(s_nightSleepStore.durationSec),
+            @"camp_x": @(s_nightSleepStore.campedSpot.x),
+            @"camp_y": @(s_nightSleepStore.campedSpot.y),
+            @"camp_map": @(s_nightSleepStore.campedMapIdx)
+        };
+        [s_nightSleepStore.history addObject:prevRec];
+        while (s_nightSleepStore.history.count > 7) {
+            [s_nightSleepStore.history removeObjectAtIndex:0];
+        }
+    }
+
+    // Tính chính xác mốc 23:00:00 VN của anchorTm (100% theo giờ VN UTC+7)
+    long long curSecOfDayVN = (long long)vnNow->tm_hour * 3600LL + (long long)vnNow->tm_min * 60LL + (long long)vnNow->tm_sec;
+    long long base23Unix = (vnNow->tm_hour >= 23)
+        ? ((long long)nowUnix - (curSecOfDayVN - 23LL * 3600LL))
+        : ((long long)nowUnix - (curSecOfDayVN + 3600LL));
+
+    uint32_t idHash = rolFnv1a32([idTag UTF8String]);
+    ROLChronotype chrono = (ROLChronotype)(idHash % 4u);
+
+    // Dải giờ đi ngủ sau 23:00 VN (từng máy mỗi đêm random lệch hoàn toàn khác nhau):
+    // - EarlyBird:  23:03 .. 00:26 VN (+180s .. +5160s)
+    // - Standard:   23:14 .. 01:12 VN (+840s .. +7920s)
+    // - FlexWorker: 23:08 .. 01:36 VN (+480s .. +9360s)
+    // - NightOwl:   23:38 .. 02:14 VN (+2280s .. +11640s)
+    double minOffSec = 840.0, maxOffSec = 7920.0;
+    if (chrono == ROLChronoEarlyBird)       { minOffSec = 180.0;  maxOffSec = 5160.0; }
+    else if (chrono == ROLChronoNightOwl)   { minOffSec = 2280.0; maxOffSec = 11640.0; }
+    else if (chrono == ROLChronoFlexWorker) { minOffSec = 480.0;  maxOffSec = 9360.0; }
+
+    long long chosenStartOffset = (long long)minOffSec;
+    double chosenDurSec = 21600.0; // Fallback 6h
+    NSInteger histCnt = (NSInteger)s_nightSleepStore.history.count;
+    double bestScore = -1e18;
+
+    for (int attempt = 0; attempt < 32; attempt++) {
+        uint64_t seed = ((uint64_t)idHash << 32) ^
+                        ((uint64_t)rolFnv1a32([targetNightKey UTF8String])) ^
+                        ((uint64_t)arc4random() << 16) ^
+                        mach_absolute_time() ^
+                        ((uint64_t)(attempt + 1) * 0x9E3779B97F4A7C15ULL);
+        uint64_t h1 = rolNightSplitMix64(seed);
+        uint64_t h2 = rolNightSplitMix64(h1 ^ mach_absolute_time());
+        uint64_t h3 = rolNightSplitMix64(h2 ^ arc4random());
+
+        double uStart = 0.55 * ((double)(h1 & 0xFFFFFFULL) / (double)0xFFFFFFULL) +
+                        0.45 * ((double)((h1 >> 24) & 0xFFFFFFULL) / (double)0xFFFFFFULL);
+        long long candStartOff = (long long)llround(minOffSec + uStart * (maxOffSec - minOffSec));
+
+        // Phân bố 3 vùng thời lượng ngủ trong 4.0h .. 8.0h (14400 .. 28800 giây)
+        double bandPick = (double)(h2 & 0xFFULL) / 255.0;
+        double uDur = 0.52 * ((double)((h2 >> 8) & 0xFFFFFFULL) / (double)0xFFFFFFULL) +
+                      0.48 * ((double)(h3 & 0xFFFFFFULL) / (double)0xFFFFFFULL);
+        double bandT = 0.0;
+        if (bandPick < 0.28)      bandT = 0.01 + 0.31 * uDur; // 4.04h .. 5.28h
+        else if (bandPick < 0.68) bandT = 0.32 + 0.37 * uDur; // 5.28h .. 6.76h
+        else                      bandT = 0.69 + 0.30 * uDur; // 6.76h .. 7.96h
+        double candDur = 14400.0 + bandT * 14400.0 + (double)((int)(h3 >> 32) % 300) - 150.0;
+        if (candDur < 14400.0) candDur = 14400.0 + (double)(arc4random_uniform(480));
+        if (candDur > 28800.0) candDur = 28800.0 - (double)(arc4random_uniform(480));
+
+        // Nếu đang ở giữa đêm (ví dụ cài mới/bật máy lúc 00:55 VN), dời giờ bắt đầu thành sau hiện tại 1..19 phút (lệch pha giữa các máy) nếu trước 04:00 VN
+        long long elapsedSince23 = (long long)nowUnix - base23Unix;
+        if (candStartOff < elapsedSince23 - 120 && elapsedSince23 < 5 * 3600LL) {
+            candStartOff = elapsedSince23 + 45LL + (long long)((h3 >> 40) % 1080ULL);
+        }
+
+        double minStartDiff = 99999.0;
+        double minDurDiff = 99999.0;
+        int lookBack = (int)MIN(histCnt, 6);
+        for (int k = 0; k < lookBack; k++) {
+            NSDictionary *rec = s_nightSleepStore.history[histCnt - 1 - k];
+            double hOff = [rec[@"start_offset_sec"] doubleValue];
+            double hDur = [rec[@"duration_sec"] doubleValue];
+            double sd = fabs((double)candStartOff - hOff);
+            double dd = fabs(candDur - hDur);
+            if (sd < minStartDiff) minStartDiff = sd;
+            if (dd < minDurDiff) minDurDiff = dd;
+        }
+        bool stepDup = false;
+        if (histCnt >= 2) {
+            double d1 = [s_nightSleepStore.history[histCnt - 1][@"duration_sec"] doubleValue];
+            double d2 = [s_nightSleepStore.history[histCnt - 2][@"duration_sec"] doubleValue];
+            if (fabs((candDur - d1) - (d1 - d2)) < 900.0) stepDup = true;
+        }
+
+        double qual = minStartDiff * 0.8 + minDurDiff + (stepDup ? -2500.0 : 0.0);
+        if (qual > bestScore) {
+            bestScore = qual;
+            chosenStartOffset = candStartOff;
+            chosenDurSec = candDur;
+        }
+        if (minStartDiff >= 1140.0 && minDurDiff >= 1680.0 && !stepDup) {
+            chosenStartOffset = candStartOff;
+            chosenDurSec = candDur;
+            break;
+        }
+    }
+
+    s_nightSleepStore.identityTag = idTag;
+    s_nightSleepStore.nightKey = targetNightKey;
+    s_nightSleepStore.nightStart23Unix = base23Unix;
+    s_nightSleepStore.sleepStartUnix = base23Unix + chosenStartOffset;
+    s_nightSleepStore.durationSec = chosenDurSec;
+    s_nightSleepStore.sleepEndUnix = s_nightSleepStore.sleepStartUnix + (long long)llround(chosenDurSec);
+    s_nightSleepStore.completed = NO;
+    s_nightSleepStore.campedSpot = (TileCoord){0, 0};
+    s_nightSleepStore.campedMapIdx = -1;
+    saveNightSleepPlanLocked();
+
+    struct tm stTm = {}, endTm = {};
+    rolBreakTimeInVietnamTz((time_t)s_nightSleepStore.sleepStartUnix, &stTm);
+    rolBreakTimeInVietnamTz((time_t)s_nightSleepStore.sleepEndUnix, &endTm);
+    ROL_Log(@"[ROLNightSleep] 🌙 Lập lịch ngủ riêng [%@ | %s]: Bắt đầu %02d:%02d VN -> Thức dậy %02d:%02d VN (%.2f giờ / %d phút, đêm %@)!",
+            chrKey, rolChronotypeName(chrono),
+            stTm.tm_hour, stTm.tm_min, endTm.tm_hour, endTm.tm_min,
+            chosenDurSec / 3600.0, (int)llround(chosenDurSec / 60.0), targetNightKey);
+}
+
+static ROLNightSleepStatus getVietnamNightSleepStatus(ROLSettings *cfg) {
+    time_t rawNow = time(NULL);
+    struct tm vnTm = {};
+    rolBreakTimeInVietnamTz(rawNow, &vnTm);
+    ensureNightSleepPlanForVietnamTime(cfg, rawNow, &vnTm);
+
+    ROLNightSleepStatus st;
+    memset(&st, 0, sizeof(st));
+    st.vnHourFrac = (double)vnTm.tm_hour + ((double)vnTm.tm_min / 60.0) + ((double)vnTm.tm_sec / 3600.0);
+    st.isPost23Window = (vnTm.tm_hour >= 23 || vnTm.tm_hour < 11);
+    st.nightStart23Unix = s_nightSleepStore.nightStart23Unix;
+    st.sleepStartUnix = s_nightSleepStore.sleepStartUnix;
+    st.sleepEndUnix = s_nightSleepStore.sleepEndUnix;
+    st.durationSec = s_nightSleepStore.durationSec;
+    st.sleepCompleted = (s_nightSleepStore.completed ? true : false);
+    if (s_nightSleepStore.history.count > 0) {
+        NSDictionary *lastH = s_nightSleepStore.history.lastObject;
+        st.lastNightSpot = (TileCoord){ [lastH[@"camp_x"] intValue], [lastH[@"camp_y"] intValue] };
+    }
+    strlcpy(st.nightKey, (s_nightSleepStore.nightKey ?: @"").UTF8String, sizeof(st.nightKey));
+
+    if (s_nightSleepStore.sleepStartUnix > 0) {
+        struct tm sTm = {}, eTm = {};
+        rolBreakTimeInVietnamTz((time_t)s_nightSleepStore.sleepStartUnix, &sTm);
+        rolBreakTimeInVietnamTz((time_t)s_nightSleepStore.sleepEndUnix, &eTm);
+        snprintf(st.sleepStartLabel, sizeof(st.sleepStartLabel), "%02d:%02d", sTm.tm_hour, sTm.tm_min);
+        snprintf(st.sleepEndLabel, sizeof(st.sleepEndLabel), "%02d:%02d", eTm.tm_hour, eTm.tm_min);
+    } else {
+        strlcpy(st.sleepStartLabel, "--:--", sizeof(st.sleepStartLabel));
+        strlcpy(st.sleepEndLabel, "--:--", sizeof(st.sleepEndLabel));
+    }
+
+    if (!st.isPost23Window) {
+        st.state = ROLNightStateDaytime;
+    } else if (st.sleepCompleted || (long long)rawNow >= st.sleepEndUnix) {
+        st.state = ROLNightStateWokeUp;
+        st.sleepCompleted = true;
+    } else if ((long long)rawNow < st.sleepStartUnix) {
+        st.state = ROLNightStatePreBedtimeScout;
+    } else {
+        st.state = ROLNightStateSleepActive;
+        st.inSleepHelperWindow = true;
+        st.remainingSec = MAX(0.0, (double)(st.sleepEndUnix - (long long)rawNow));
+    }
+    return st;
+}
+
+static void recordVietnamNightSleepCampSpot(ROLSettings *cfg, TileCoord campedSpot, int mapIdx) {
+    (void)getVietnamNightSleepStatus(cfg);
+    if (campedSpot.x > 0 && campedSpot.y > 0) {
+        s_nightSleepStore.campedSpot = campedSpot;
+        s_nightSleepStore.campedMapIdx = mapIdx;
+        saveNightSleepPlanLocked();
+    }
+}
+
+static void markVietnamNightSleepCompleted(ROLSettings *cfg, TileCoord campedSpot, int mapIdx) {
+    (void)getVietnamNightSleepStatus(cfg);
+    if (!s_nightSleepStore.completed) {
+        s_nightSleepStore.completed = YES;
+        if (campedSpot.x > 0 && campedSpot.y > 0) {
+            s_nightSleepStore.campedSpot = campedSpot;
+            s_nightSleepStore.campedMapIdx = mapIdx;
+        }
+        saveNightSleepPlanLocked();
+    }
+}
+
 static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
-    if (!cfg) cfg = [ROLSettings shared];
+    if (!cfg) cfg = s_globalSettings ?: [ROLSettings shared];
     NSString *devKey = (cfg && cfg.customDeviceId.length > 0) ? cfg.customDeviceId : @"dev";
     NSString *chrKey = (cfg && cfg.characterName.length > 0 && ![cfg.characterName isEqualToString:@"Đang cập nhật..."])
         ? cfg.characterName : @"hero";
@@ -5256,7 +5607,7 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
 
     time_t rawNow = time(NULL);
     struct tm lt;
-    rolBreakTimeInSpoofedTz(rawNow, cfg, &lt);
+    rolBreakTimeInVietnamTz(rawNow, &lt);
     double localHour = (double)lt.tm_hour + ((double)lt.tm_min / 60.0) + ((double)lt.tm_sec / 3600.0);
     bool isWeekend = (lt.tm_wday == 0 || lt.tm_wday == 6);
 
@@ -5264,25 +5615,26 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
                                     idHash, lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday] UTF8String]);
 
     ROLChronotype chrono = (ROLChronotype)(idHash % 4u);
-    // Độ lệch nhịp sinh học cố định theo từng nhân vật (-1.35h .. +1.85h)
+    ROLNightSleepStatus nightSt = getVietnamNightSleepStatus(cfg);
+
+    // Độ lệch nhịp sinh học ban ngày theo từng nhân vật
     double chronoShiftH = 0.0;
     switch (chrono) {
         case ROLChronoEarlyBird:
-            chronoShiftH = 0.75 + ((double)((idHash >> 4) & 0xFFu) / 255.0) * 0.65; // Đi ngủ sớm hơn ~45-85p, dậy sớm
+            chronoShiftH = 0.55 + ((double)((idHash >> 4) & 0xFFu) / 255.0) * 0.55;
             break;
         case ROLChronoNightOwl:
-            chronoShiftH = -1.85 + ((double)((idHash >> 4) & 0xFFu) / 255.0) * 0.75; // Thức khuya tới 1h30-2h30 sáng
+            chronoShiftH = -1.15 + ((double)((idHash >> 4) & 0xFFu) / 255.0) * 0.65;
             break;
         case ROLChronoFlexWorker:
-            chronoShiftH = -0.55 + ((double)((idHash >> 4) & 0xFFu) / 255.0) * 1.10;
+            chronoShiftH = -0.45 + ((double)((idHash >> 4) & 0xFFu) / 255.0) * 0.90;
             break;
         default:
-            chronoShiftH = -0.35 + ((double)((idHash >> 4) & 0xFFu) / 255.0) * 0.70;
+            chronoShiftH = -0.30 + ((double)((idHash >> 4) & 0xFFu) / 255.0) * 0.60;
             break;
     }
-    // Biến thiên tự nhiên mỗi ngày (±36 phút) và cuối tuần thức khuya hơn (~38 phút)
-    double dailyDriftH = (((double)(daySeed & 0xFFFFu) / 65535.0) - 0.5) * 1.20;
-    double weekendShiftH = isWeekend ? (-0.63 * (((double)((daySeed >> 16) & 0xFFu) / 255.0) * 0.5 + 0.75)) : 0.0;
+    double dailyDriftH = (((double)(daySeed & 0xFFFFu) / 65535.0) - 0.5) * 1.10;
+    double weekendShiftH = isWeekend ? (-0.50 * (((double)((daySeed >> 16) & 0xFFu) / 255.0) * 0.5 + 0.75)) : 0.0;
     double bioHour = fmod(localHour + chronoShiftH + dailyDriftH + weekendShiftH + 48.0, 24.0);
 
     ROLCircadianBioProfile prof;
@@ -5291,7 +5643,6 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
     prof.localHourFrac = localHour;
     prof.bioHourFrac = bioHour;
 
-    // Sinh khung giờ ăn trưa / ăn tối / bận việc chiều độc nhất theo từng (máy + nhân vật + ngày) để mỗi ngày mỗi máy có nhịp ăn ngủ khác nhau!
     uint32_t mealMix1 = rolHashMix32(daySeed ^ 0xA341316Cu);
     uint32_t mealMix2 = rolHashMix32(daySeed ^ 0xC8013EA4u);
     uint32_t hourSeed = rolHashMix32(daySeed ^ ((uint32_t)floor(bioHour) * 0x9E3779B1u));
@@ -5303,28 +5654,39 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
     double focusStart = 14.00 + ((double)((mealMix1 >> 16) & 0xFu) / 15.0) * 2.75;
     double focusDur   = 0.60 + ((double)((mealMix2 >> 16) & 0xFFu) / 255.0) * 0.95;
 
-    bool inMealOrFocus = (bioHour >= lunchStart && bioHour < (lunchStart + lunchDur)) ||
+    bool inMealOrFocus = !nightSt.isPost23Window && (
+                         (bioHour >= lunchStart && bioHour < (lunchStart + lunchDur)) ||
                          (bioHour >= dinnerStart && bioHour < (dinnerStart + dinnerDur)) ||
-                         (hasAfternoonFocus && bioHour >= focusStart && bioHour < (focusStart + focusDur));
+                         (hasAfternoonFocus && bioHour >= focusStart && bioHour < (focusStart + focusDur)));
 
     double hourPatrolMult = 0.78 + ((double)(hourSeed & 0xFFu) / 255.0) * 0.48;
     double hourHelperMult = 0.76 + ((double)((hourSeed >> 8) & 0xFFu) / 255.0) * 0.52;
 
-    if (bioHour >= 0.35 && bioHour < 6.25) {
-        // ĐÊM KHUYA NGỦ SÂU (00:21 .. 06:15 giờ sinh học):
-        // Cắm sạc để MU Helper tự farm LIÊN TỤC 1 bãi suốt đêm 3.0..7.0 tiếng; chỉ đi dạo cực ngắn 45..135s nếu bị KS hoặc hết quái!
+    if (nightSt.inSleepHelperWindow) {
+        // CHẾ ĐỘ NGỦ ĐÊM SAU 23H GIỜ VN: random 4.0..8.0 tiếng (14400..28800s) riêng mỗi máy mỗi ngày, tuần tra cực ngắn tìm ổ quái đông rồi bật MU Helper ngủ dài!
         prof.phase = ROLCircDeepSleep;
-        prof.patrolMinSec = 45.0;
-        prof.patrolMaxSec = 135.0;
-        prof.helperMinSec = 10800.0;
-        prof.helperMaxSec = 25200.0;
-        prof.touchDensityMult = 0.06f;
-        prof.reactionMult = 1.22f;
+        prof.patrolMinSec = 35.0;
+        prof.patrolMaxSec = 95.0;
+        prof.helperMinSec = 14400.0;
+        prof.helperMaxSec = 28800.0;
+        prof.touchDensityMult = 0.05f;
+        prof.reactionMult = 1.24f;
         prof.extraRoamProbPct = 0u;
-        prof.settleMinSec = 14.0;
-        prof.settleMaxSec = 28.0;
+        prof.settleMinSec = 12.0;
+        prof.settleMaxSec = 24.0;
+    } else if (nightSt.state == ROLNightStatePreBedtimeScout) {
+        // ĐÃ QUA 23H00 GIỜ VN, CHỜ ĐẾN GIỜ NGỦ RIÊNG CỦA MÁY HÔM NAY: đi tuần tra khảo sát ổ quái đông liên tục trên map!
+        prof.phase = ROLCircPreSleepWindDown;
+        prof.patrolMinSec = 95.0;
+        prof.patrolMaxSec = 230.0;
+        prof.helperMinSec = 900.0;
+        prof.helperMaxSec = 2100.0;
+        prof.touchDensityMult = 0.52f;
+        prof.reactionMult = 1.08f;
+        prof.extraRoamProbPct = 8u;
+        prof.settleMinSec = 16.0;
+        prof.settleMaxSec = 32.0;
     } else if (inMealOrFocus) {
-        // ĂN UỐNG / NGHỈ TRƯA / BẬN VIỆC NGẮN: dạo nhanh 1.5..4p tìm bãi ổn định rồi cắm MU Helper 22..62 phút ít chạm màn hình
         prof.phase = ROLCircMealOrFocus;
         prof.patrolMinSec = 90.0;
         prof.patrolMaxSec = 250.0;
@@ -5335,8 +5697,7 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.extraRoamProbPct = 4u;
         prof.settleMinSec = 16.0;
         prof.settleMaxSec = 34.0;
-    } else if (bioHour >= 6.25 && bioHour < 9.15) {
-        // SÁNG SỚM THỨC DẬY (06:15 .. 09:09): kiểm tra máy, đi tuần tra vừa phải rồi cắm Helper 16..52 phút chuẩn bị đi làm/ăn sáng
+    } else if (localHour >= 5.0 && localHour < 9.5) {
         prof.phase = ROLCircMorningWake;
         prof.patrolMinSec = 150.0 * hourPatrolMult;
         prof.patrolMaxSec = 460.0 * hourPatrolMult;
@@ -5347,8 +5708,7 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.extraRoamProbPct = 14u;
         prof.settleMinSec = 20.0;
         prof.settleMaxSec = 44.0;
-    } else if (bioHour >= 9.15 && bioHour < 18.00) {
-        // BAN NGÀY HOẠT ĐỘNG (09:09 .. 18:00): dạo bãi vừa phải (3..10p), ưu tiên tăng mạnh thời gian cắm MU Helper random không lặp (19..70 phút)
+    } else if (localHour >= 9.5 && localHour < 18.0) {
         prof.phase = ROLCircDaytimeActive;
         prof.patrolMinSec = 180.0 * hourPatrolMult;
         prof.patrolMaxSec = 590.0 * hourPatrolMult;
@@ -5359,8 +5719,7 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.extraRoamProbPct = (chrono == ROLChronoFlexWorker) ? 20u : 13u;
         prof.settleMinSec = 20.0;
         prof.settleMaxSec = 48.0;
-    } else if (bioHour >= 18.00 && bioHour < 22.65) {
-        // TỐI CAO ĐIỂM CHƠI TAY (18:00 .. 22:39): tuần tra săn quái chủ động xen kẽ MU Helper 12..44 phút tự nhiên
+    } else {
         prof.phase = ROLCircEveningPrime;
         prof.patrolMinSec = 220.0 * hourPatrolMult;
         prof.patrolMaxSec = 760.0 * hourPatrolMult;
@@ -5371,18 +5730,6 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.extraRoamProbPct = 20u;
         prof.settleMinSec = 22.0;
         prof.settleMaxSec = 50.0;
-    } else {
-        // KHUYA TRƯỚC GIỜ NGỦ (22:39 .. 00:21): dạo nhẹ 2.5..7.5p chọn bãi vắng đông quái rồi bật Helper dài 45..165p chuẩn bị ngủ
-        prof.phase = ROLCircPreSleepWindDown;
-        prof.patrolMinSec = 150.0;
-        prof.patrolMaxSec = 450.0;
-        prof.helperMinSec = 2700.0;
-        prof.helperMaxSec = 9900.0;
-        prof.touchDensityMult = 0.42f;
-        prof.reactionMult = 1.12f;
-        prof.extraRoamProbPct = 5u;
-        prof.settleMinSec = 16.0;
-        prof.settleMaxSec = 36.0;
     }
     return prof;
 }
@@ -6602,39 +6949,118 @@ static NSDictionary *snapshotDailyReportForStatus(void) {
     }
 }
 
-// Bộ nhớ Bãi Quái Đông đã nghiên cứu (Learned Dense Monster Hotspots per Map)
+// Bộ nhớ Bãi Quái Đông xuất hiện liên tục đã nghiên cứu (Learned Continuous Dense Hotspots per Map)
 struct ROLMapHotspot {
     int mapId;
     TileCoord coord;
     float densityScore;
+    float peakDensity;
+    int waveCount;
     NSTimeInterval lastSeenAt;
+    NSTimeInterval lastWaveAt;
     NSTimeInterval crowdedUntil;
 };
-#define ROL_MAX_LEARNED_HOTSPOTS 48
+#define ROL_MAX_LEARNED_HOTSPOTS 96
 static ROLMapHotspot s_learnedHotspots[ROL_MAX_LEARNED_HOTSPOTS] = {};
 static int s_learnedHotspotCount = 0;
 static BOOL s_hotspotsLoaded = NO;
 static NSTimeInterval s_lastHotspotsSaveTime = 0;
 
+static NSString *getHotspotsContainerPath(void) {
+    NSString *docs = getContainerDocumentsPath();
+    return (docs.length > 0) ? [docs stringByAppendingPathComponent:@"rol_map_hotspots.json"] : @"/private/var/tmp/rol_map_hotspots.json";
+}
+
+static void upsertCuratedHotspotEntry(int mapId, int x, int y, float baseScore) {
+    if (x <= 4 || x >= 252 || y <= 4 || y >= 252 || isInsideTownSafezone(mapId, (TileCoord){x, y})) return;
+    for (int i = 0; i < s_learnedHotspotCount; i++) {
+        if (s_learnedHotspots[i].mapId == mapId &&
+            hypotf((float)(s_learnedHotspots[i].coord.x - x), (float)(s_learnedHotspots[i].coord.y - y)) <= 6.5f) {
+            return;
+        }
+    }
+    if (s_learnedHotspotCount < ROL_MAX_LEARNED_HOTSPOTS) {
+        s_learnedHotspots[s_learnedHotspotCount++] = (ROLMapHotspot){ mapId, {x, y}, baseScore, baseScore, 2, 0.0, 0.0, 0.0 };
+    }
+}
+
+static void seedCuratedMapHotspotsIfNeeded(void) {
+    // Nạp danh sách các bãi quái ra đều nhiều con đã kiểm chứng trên toàn bộ các map farm chính (walkable 100%, ngoài safezone):
+    static const struct { int mapId; int x; int y; float score; } kCurated[] = {
+        // Lorencia (map 0)
+        {0, 188, 121, 3.6f}, {0, 206, 118, 3.8f}, {0, 206,  86, 3.7f}, {0, 174,  62, 3.6f},
+        {0, 134,  50, 3.5f}, {0, 152, 196, 3.8f}, {0,  98, 198, 3.7f}, {0,  68,  56, 3.6f}, {0, 110,  44, 3.5f},
+        // Noria (map 3)
+        {3, 160, 148, 3.6f}, {3, 220, 160, 3.8f}, {3, 236, 180, 3.8f}, {3, 214, 216, 3.7f},
+        {3, 168, 206, 3.6f}, {3, 108, 204, 3.6f}, {3, 240, 190, 3.9f}, {3, 197, 226, 3.8f},
+        {3, 111, 225, 3.7f}, {3,  32, 220, 3.7f},
+        // Devias 1 (map 2, X>128, Y<=128)
+        {2, 162, 115, 4.0f}, {2, 154,  98, 3.8f}, {2, 176, 114, 3.9f}, {2, 190, 114, 3.7f}, {2, 156, 124, 3.8f},
+        // Devias 2 (map 2, X<=128, Y<=128)
+        {2, 110,  41, 4.3f}, {2, 110,  76, 4.1f}, {2,  83,  28, 4.0f}, {2,  70,  31, 4.2f},
+        {2, 121,  11, 4.4f}, {2,  53,  56, 3.9f}, {2,  99,  24, 3.9f}, {2,  44,  54, 3.8f}, {2, 118,  62, 4.0f},
+        // Devias 3 (map 2, X>128, Y>128)
+        {2, 156, 219, 4.2f}, {2, 161, 218, 4.1f}, {2, 176, 189, 4.4f}, {2, 136, 192, 4.3f},
+        {2, 167, 180, 4.0f}, {2, 221, 199, 4.0f}, {2, 153, 134, 3.9f}, {2, 218, 164, 4.0f},
+        {2, 146, 198, 4.1f}, {2, 217, 177, 4.2f},
+        // Devias 4 (map 2, X<=128, Y>128)
+        {2,  66, 224, 4.0f}, {2,  44, 238, 3.9f}, {2,  36, 209, 4.0f}, {2,  98, 141, 4.1f},
+        {2, 102, 163, 4.0f}, {2,  68, 124, 3.8f}, {2,  92, 104, 3.8f},
+        // Dungeon 3 (map 1) & Atlans 1/2/3 (map 7) & Lost Tower 1/2/3/7 (map 4)
+        {1,  22,  82, 3.8f}, {1,  35,  82, 3.9f}, {1,  21, 100, 3.8f},
+        {7,  51,  52, 3.8f}, {7, 155,  13, 3.8f}, {7, 207,  56, 3.9f}, {7, 108, 140, 3.9f}, {7,  98, 179, 4.0f}, {7, 163, 157, 3.9f},
+        {4, 213,  88, 3.9f}, {4, 165,  90, 3.8f}, {4, 204, 212, 3.8f}, {4,  96, 212, 3.8f}, {4,  50, 110, 4.0f}, {4,  45, 198, 4.0f},
+        // Tarkan (8), Aida (33), Icarus (10)
+        {8, 163,  92, 3.9f}, {8, 110, 126, 3.9f}, {33,  95,  11, 3.8f}, {10,  58,  72, 3.8f}
+    };
+    int n = (int)(sizeof(kCurated) / sizeof(kCurated[0]));
+    for (int i = 0; i < n; i++) {
+        upsertCuratedHotspotEntry(kCurated[i].mapId, kCurated[i].x, kCurated[i].y, kCurated[i].score);
+    }
+}
+
 static void loadLearnedHotspotsIfNeeded(void) {
     if (s_hotspotsLoaded) return;
     s_hotspotsLoaded = YES;
-    NSData *d = [NSData dataWithContentsOfFile:@"/private/var/tmp/rol_map_hotspots.json"];
-    if (!d) d = [NSData dataWithContentsOfFile:@"/var/mobile/Library/Preferences/rol_map_hotspots.json"];
-    if (!d) return;
-    NSArray *arr = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
-    if (![arr isKindOfClass:[NSArray class]]) return;
+    NSArray<NSString *> *paths = @[
+        getHotspotsContainerPath(),
+        @"/private/var/tmp/rol_map_hotspots.json",
+        @"/var/mobile/Library/Preferences/rol_map_hotspots.json"
+    ];
     s_learnedHotspotCount = 0;
-    for (NSDictionary *item in arr) {
-        if (![item isKindOfClass:[NSDictionary class]] || s_learnedHotspotCount >= ROL_MAX_LEARNED_HOTSPOTS) break;
-        int m = [item[@"map"] intValue];
-        int x = [item[@"x"] intValue];
-        int y = [item[@"y"] intValue];
-        float sc = [item[@"score"] floatValue];
-        if (x > 2 && x < 254 && y > 2 && y < 254 && sc > 0.5f) {
-            s_learnedHotspots[s_learnedHotspotCount++] = (ROLMapHotspot){ m, {x, y}, sc, [item[@"ts"] doubleValue], 0 };
+    for (NSString *p in paths) {
+        NSData *d = [NSData dataWithContentsOfFile:p];
+        if (!d) continue;
+        NSArray *arr = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+        if (![arr isKindOfClass:[NSArray class]]) continue;
+        for (NSDictionary *item in arr) {
+            if (![item isKindOfClass:[NSDictionary class]] || s_learnedHotspotCount >= ROL_MAX_LEARNED_HOTSPOTS) break;
+            int m = [item[@"map"] intValue];
+            int x = [item[@"x"] intValue];
+            int y = [item[@"y"] intValue];
+            float sc = [item[@"score"] floatValue];
+            float pk = item[@"peak"] ? [item[@"peak"] floatValue] : sc;
+            int wv = item[@"waves"] ? [item[@"waves"] intValue] : (sc >= 3.0f ? 2 : 1);
+            if (x > 2 && x < 254 && y > 2 && y < 254 && sc > 0.5f) {
+                bool dup = false;
+                for (int k = 0; k < s_learnedHotspotCount; k++) {
+                    if (s_learnedHotspots[k].mapId == m &&
+                        hypotf((float)(s_learnedHotspots[k].coord.x - x), (float)(s_learnedHotspots[k].coord.y - y)) <= 6.5f) {
+                        dup = true;
+                        if (sc > s_learnedHotspots[k].densityScore) s_learnedHotspots[k].densityScore = sc;
+                        if (pk > s_learnedHotspots[k].peakDensity) s_learnedHotspots[k].peakDensity = pk;
+                        if (wv > s_learnedHotspots[k].waveCount) s_learnedHotspots[k].waveCount = wv;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    s_learnedHotspots[s_learnedHotspotCount++] = (ROLMapHotspot){ m, {x, y}, sc, pk, wv, [item[@"ts"] doubleValue], 0, 0 };
+                }
+            }
         }
+        if (s_learnedHotspotCount > 0) break;
     }
+    seedCuratedMapHotspotsIfNeeded();
 }
 
 static void saveLearnedHotspotsIfDue(NSTimeInterval now, bool force) {
@@ -6647,15 +7073,18 @@ static void saveLearnedHotspotsIfDue(NSTimeInterval now, bool force) {
             @"x": @(s_learnedHotspots[i].coord.x),
             @"y": @(s_learnedHotspots[i].coord.y),
             @"score": @(roundf(s_learnedHotspots[i].densityScore * 10.0f) / 10.0f),
+            @"peak": @(roundf(s_learnedHotspots[i].peakDensity * 10.0f) / 10.0f),
+            @"waves": @(s_learnedHotspots[i].waveCount),
             @"ts": @(s_learnedHotspots[i].lastSeenAt)
         }];
     }
     NSData *d = [NSJSONSerialization dataWithJSONObject:arr options:0 error:nil];
     if (d) {
+        NSString *docPath = getHotspotsContainerPath();
+        [d writeToFile:docPath atomically:YES];
+        chmod(docPath.UTF8String, 0666);
         [d writeToFile:@"/private/var/tmp/rol_map_hotspots.json" atomically:YES];
         chmod("/private/var/tmp/rol_map_hotspots.json", 0666);
-        [d writeToFile:@"/var/mobile/Library/Preferences/rol_map_hotspots.json" atomically:YES];
-        chmod("/var/mobile/Library/Preferences/rol_map_hotspots.json", 0666);
     }
 }
 
@@ -6667,8 +7096,17 @@ static void recordDenseMonsterObservation(int mapId, TileCoord coord, int monCou
         if (s_learnedHotspots[i].mapId == mapId) {
             float d = hypotf((float)(s_learnedHotspots[i].coord.x - coord.x), (float)(s_learnedHotspots[i].coord.y - coord.y));
             if (d <= 8.0f) {
-                // Cập nhật trọng tâm & mật độ quái theo EMA để giữ tâm bãi chính xác
+                // Cập nhật trọng tâm, mật độ quái & số đợt hồi quái liên tục (continuous respawn waves >= 28s/đợt)
                 s_learnedHotspots[i].densityScore = s_learnedHotspots[i].densityScore * 0.72f + (float)monCount * 0.28f;
+                if ((float)monCount > s_learnedHotspots[i].peakDensity) {
+                    s_learnedHotspots[i].peakDensity = (float)monCount;
+                }
+                if (s_learnedHotspots[i].lastWaveAt <= 0.0 || (now - s_learnedHotspots[i].lastWaveAt) >= 28.0) {
+                    if (monCount >= 3 || s_learnedHotspots[i].lastWaveAt > 0.0) {
+                        s_learnedHotspots[i].waveCount = MIN(50, s_learnedHotspots[i].waveCount + 1);
+                    }
+                    s_learnedHotspots[i].lastWaveAt = now;
+                }
                 s_learnedHotspots[i].coord.x = (s_learnedHotspots[i].coord.x * 3 + coord.x) / 4;
                 s_learnedHotspots[i].coord.y = (s_learnedHotspots[i].coord.y * 3 + coord.y) / 4;
                 s_learnedHotspots[i].lastSeenAt = now;
@@ -6678,17 +7116,18 @@ static void recordDenseMonsterObservation(int mapId, TileCoord coord, int monCou
         }
     }
     if (s_learnedHotspotCount < ROL_MAX_LEARNED_HOTSPOTS) {
-        s_learnedHotspots[s_learnedHotspotCount++] = (ROLMapHotspot){ mapId, coord, (float)monCount, now, 0 };
+        s_learnedHotspots[s_learnedHotspotCount++] = (ROLMapHotspot){ mapId, coord, (float)monCount, (float)monCount, (monCount >= 3 ? 1 : 0), now, now, 0 };
     } else {
         int replaceIdx = 0;
         float lowest = 9999.0f;
         for (int i = 0; i < s_learnedHotspotCount; i++) {
-            if (s_learnedHotspots[i].densityScore < lowest) {
-                lowest = s_learnedHotspots[i].densityScore;
+            float eff = s_learnedHotspots[i].densityScore + (float)MIN(s_learnedHotspots[i].waveCount, 10) * 0.25f;
+            if (eff < lowest) {
+                lowest = eff;
                 replaceIdx = i;
             }
         }
-        s_learnedHotspots[replaceIdx] = (ROLMapHotspot){ mapId, coord, (float)monCount, now, 0 };
+        s_learnedHotspots[replaceIdx] = (ROLMapHotspot){ mapId, coord, (float)monCount, (float)monCount, (monCount >= 3 ? 1 : 0), now, now, 0 };
     }
     saveLearnedHotspotsIfDue(now, false);
 }
@@ -14157,9 +14596,10 @@ static int s_recentPatrolDurCount = 0;
 static double s_recentHelperDurs[8] = {};
 static int s_recentHelperDurCount = 0;
 static int s_hybridPatrolExtendCount = 0;
-static double s_hybridDynKsTolSec = 10.5;
-static double s_hybridDynEmptyTolSec = 17.5;
-static double s_hybridDynSparseTolSec = 31.0;
+static double s_hybridDynKsTolSec = 14.5;
+static double s_hybridDynEmptyTolSec = 32.0;
+static double s_hybridDynSparseTolSec = 78.0;
+static bool s_nightSleepSpotLocked = false;
 static NSTimeInterval s_lastHybridPatrolScanAt = 0;
 
 static NSTimeInterval s_spotScoutWindowStart = 0;
@@ -14201,9 +14641,12 @@ static double rolNextUniqueShortRange(double minVal, double maxVal, double *ioLa
 
 static double rolNextUniqueHybridDuration(bool forHelperCamp, uint32_t charEntropy) {
     // Khung thời lượng động theo NHỊP SINH HỌC NGÀY - ĐÊM của từng nhân vật:
-    // - Ban ngày / tối cao điểm: Tuần tra dài (7.5..26.5p), MU Helper ngắn-vừa (4.8..20.5p)
-    // - Ban đêm ngủ sâu: Tuần tra ngắn khi đổi bãi (1.1..3.4p), MU Helper treo dài như người ngủ (38..118p)
+    // - Nếu đang trong khung ngủ đêm sau 23h VN: khóa chính xác thời lượng còn lại của giấc ngủ 4-8h random riêng đêm nay!
     ROLSettings *hCfg = [ROLSettings shared];
+    ROLNightSleepStatus nSt = getVietnamNightSleepStatus(hCfg);
+    if (forHelperCamp && nSt.inSleepHelperWindow && nSt.remainingSec >= 600.0) {
+        return nSt.remainingSec;
+    }
     ROLCircadianBioProfile bio = getCircadianBioProfile(hCfg);
     const double minD = forHelperCamp ? bio.helperMinSec : bio.patrolMinSec;
     const double maxD = forHelperCamp ? bio.helperMaxSec : bio.patrolMaxSec;
@@ -14271,6 +14714,19 @@ static double rolNextUniqueHybridDuration(bool forHelperCamp, uint32_t charEntro
     return bestCand;
 }
 
+static void rolUpdateDynamicHelperTolerances(bool nightSleepMode) {
+    if (nightSleepMode) {
+        // Khi bật Helper đi ngủ sau 23h VN: chịu đựng chu kỳ hồi quái server (15-45s), chỉ đổi bãi nếu mất quái thực sự lâu hoặc bị KS lì!
+        s_hybridDynKsTolSec = rolNextUniqueShortRange(22.0, 38.0, &s_hybridDynKsTolSec, 2.5);
+        s_hybridDynEmptyTolSec = rolNextUniqueShortRange(82.0, 128.0, &s_hybridDynEmptyTolSec, 6.0);
+        s_hybridDynSparseTolSec = rolNextUniqueShortRange(185.0, 270.0, &s_hybridDynSparseTolSec, 14.0);
+    } else {
+        s_hybridDynKsTolSec = rolNextUniqueShortRange(10.5, 20.5, &s_hybridDynKsTolSec, 1.8);
+        s_hybridDynEmptyTolSec = rolNextUniqueShortRange(28.0, 44.0, &s_hybridDynEmptyTolSec, 2.5);
+        s_hybridDynSparseTolSec = rolNextUniqueShortRange(65.0, 98.0, &s_hybridDynSparseTolSec, 5.5);
+    }
+}
+
 static void rolRecordHybridSpotSample(int mapIdx, TileCoord c, int monCount, NSTimeInterval now) {
     if (monCount < 2 || c.x <= 5 || c.x >= 250 || c.y <= 5 || c.y >= 250) return;
     for (int i = 0; i < s_hybridObservedCount; i++) {
@@ -14330,6 +14786,7 @@ static void rolRecordRecentCampedHelperSpot(int mapIdx, TileCoord pt) {
 static void rolResetSpotScoutSession(const char *reason) {
     bool hadState = (s_hybridPhaseStart > 0 || s_spotScoutWindowStart > 0 || s_bestScoutSpot.x > 0);
     s_hybridInHelperPhase = false;
+    s_nightSleepSpotLocked = false;
     s_hybridPhaseStart = 0;
     s_hybridPhaseDurationSec = 0;
     s_hybridPatrolExtendCount = 0;
@@ -20123,17 +20580,29 @@ static void rolPublishTelemetryStatusSnapshotIfDue(bool force) {
             }),
             @"circadian": ({
                 ROLCircadianBioProfile cBio = getCircadianBioProfile(cfg);
+                ROLNightSleepStatus nSt = getVietnamNightSleepStatus(cfg);
                 @{
                     @"phase": [NSString stringWithUTF8String:rolCircadianPhaseName(cBio.phase)],
                     @"chronotype": [NSString stringWithUTF8String:rolChronotypeName(cBio.chronotype)],
                     @"local_hour": @(round(cBio.localHourFrac * 100.0) / 100.0),
+                    @"vn_hour": @(round(nSt.vnHourFrac * 100.0) / 100.0),
                     @"bio_hour": @(round(cBio.bioHourFrac * 100.0) / 100.0),
                     @"patrol_range_min": [NSString stringWithFormat:@"%.1f..%.1f", cBio.patrolMinSec / 60.0, cBio.patrolMaxSec / 60.0],
                     @"helper_range_min": [NSString stringWithFormat:@"%.1f..%.1f", cBio.helperMinSec / 60.0, cBio.helperMaxSec / 60.0],
                     @"touch_mult": @(roundf(cBio.touchDensityMult * 100.0f) / 100.0f),
                     @"reaction_mult": @(roundf(cBio.reactionMult * 100.0f) / 100.0f),
                     @"extra_roam_prob_pct": @(cBio.extraRoamProbPct),
-                    @"patrol_screen_min_dim": @(s_patrolMinBrightnessActive ? YES : NO)
+                    @"patrol_screen_min_dim": @(s_patrolMinBrightnessActive ? YES : NO),
+                    @"night_sleep": @{
+                        @"state": [NSString stringWithUTF8String:rolNightSleepStateName(nSt.state)],
+                        @"night_key": [NSString stringWithUTF8String:nSt.nightKey],
+                        @"sleep_start_vn": [NSString stringWithUTF8String:nSt.sleepStartLabel],
+                        @"sleep_end_vn": [NSString stringWithUTF8String:nSt.sleepEndLabel],
+                        @"sleep_dur_h": @(round((nSt.durationSec / 3600.0) * 100.0) / 100.0),
+                        @"sleep_rem_min": @((int)round(nSt.remainingSec / 60.0)),
+                        @"spot_locked": @(s_nightSleepSpotLocked ? YES : NO),
+                        @"hotspots_count": @(s_learnedHotspotCount)
+                    }
                 };
             }),
             @"spot_scout": @{
@@ -26146,6 +26615,8 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
                         if (targetMapIdx == 2) {
                             if (effPreset == 2 && (tx < 122 || ty < 75)) continue;
                             if (effPreset == 3 && (tx > 122 || ty < 60)) continue;
+                            if (effPreset == 14 && (tx < 124 || ty > 132)) continue;
+                            if (effPreset == 15 && (tx > 132 || ty > 132)) continue;
                         }
                         if (nMons < 128) { liveMons[nMons].x = tx; liveMons[nMons].y = ty; nMons++; }
                     }
@@ -26167,6 +26638,8 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
         if (targetMapIdx == 2) {
             if (effPreset == 2 && (pt.x < 122 || pt.y < 75)) return;
             if (effPreset == 3 && (pt.x > 122 || pt.y < 60)) return;
+            if (effPreset == 14 && (pt.x < 124 || pt.y > 132)) return;
+            if (effPreset == 15 && (pt.x > 132 || pt.y > 132)) return;
         }
         for (int k = 0; k < nCands; k++) {
             if (hypotf((float)(cands[k].x - pt.x), (float)(cands[k].y - pt.y)) <= 4.2f) return;
@@ -26205,11 +26678,11 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
         }
     }
 
-    // (c) Learned hotspots mật độ cao (>= 3.0 quái)
+    // (c) Learned hotspots mật độ cao & xuất hiện liên tục nhiều đợt
     loadLearnedHotspotsIfNeeded();
     for (int h = 0; h < s_learnedHotspotCount; h++) {
         if (s_learnedHotspots[h].mapId == targetMapIdx &&
-            s_learnedHotspots[h].densityScore >= 3.0f &&
+            (s_learnedHotspots[h].densityScore >= 2.8f || s_learnedHotspots[h].waveCount >= 2) &&
             now >= s_learnedHotspots[h].crowdedUntil) {
             pushUniqueCand(s_learnedHotspots[h].coord);
         }
@@ -26302,6 +26775,8 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
         if (obsCrowded) continue;
 
         float histScore = 0.0f;
+        float histPeak = 0.0f;
+        int histWaves = 0;
         bool histCrowded = false;
         for (int h = 0; h < s_learnedHotspotCount; h++) {
             if (s_learnedHotspots[h].mapId != targetMapIdx) continue;
@@ -26309,6 +26784,8 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
             if (dh <= 7.5f) {
                 if (now < s_learnedHotspots[h].crowdedUntil) { histCrowded = true; break; }
                 if (s_learnedHotspots[h].densityScore > histScore) histScore = s_learnedHotspots[h].densityScore;
+                if (s_learnedHotspots[h].peakDensity > histPeak) histPeak = s_learnedHotspots[h].peakDensity;
+                if (s_learnedHotspots[h].waveCount > histWaves) histWaves = s_learnedHotspots[h].waveCount;
             }
         }
         if (histCrowded) continue;
@@ -26317,7 +26794,7 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
             ? hypotf((float)(c.x - cfg.currentCoord.x), (float)(c.y - cfg.currentCoord.y))
             : 999.0f;
         bool insideLiveAoi = (curMap == targetMapIdx && dHero <= 19.5f);
-        int estDensity = insideLiveAoi ? monNear : MAX(monNear, MAX(obsPeak, (int)floorf(histScore)));
+        int estDensity = insideLiveAoi ? monNear : MAX(monNear, MAX(obsPeak, (int)lroundf(fmaxf(histScore, histPeak * 0.85f))));
 
         if (requireLiveMonsters && estDensity < 2) {
             continue;
@@ -26338,17 +26815,25 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
         }
 
         if (!insideLiveAoi) {
-            // Điểm ngoài tầm nhìn AOI hiện tại: chấm theo mật độ đã tuần tra kiểm chứng!
+            // Điểm ngoài tầm nhìn AOI hiện tại: chấm theo mật độ & tần suất hồi quái liên tục nhiều đợt đã nghiên cứu!
             if (obsPeak >= 4) {
                 sc += 2450.0 + (double)MIN(obsPeak, 8) * 210.0 + (double)obsEma * 150.0;
             } else if (obsPeak == 3) {
                 sc += 1920.0 + (double)obsEma * 140.0;
-            } else if (histScore >= 3.5f) {
-                sc += 1500.0 + (double)MIN(histScore, 7.5f) * 155.0;
+            } else if (histScore >= 3.2f) {
+                sc += 1560.0 + (double)MIN(histScore, 7.5f) * 165.0;
             }
+            sc += (double)MIN(histWaves, 12) * 145.0 + (double)fminf(histPeak, 8.0f) * 85.0;
         } else {
-            // Cộng thêm điểm ổn định nếu bãi hiện tại vừa đông quái vừa có lịch sử hồi quái dày!
-            sc += (double)obsEma * 125.0 + (double)MIN(histScore, 7.0f) * 85.0;
+            // Cộng thêm điểm ổn định nếu bãi hiện tại vừa đông quái vừa có lịch sử hồi quái dày liên tục!
+            sc += (double)obsEma * 125.0 + (double)MIN(histScore, 7.0f) * 85.0 + (double)MIN(histWaves, 10) * 110.0;
+        }
+
+        // Tránh ngủ trùng lại đúng bãi của đêm hôm trước (mỗi đêm đổi ổ quái đông khác)
+        ROLNightSleepStatus nightCur = getVietnamNightSleepStatus(cfg);
+        if (nightCur.lastNightSpot.x > 0 &&
+            hypotf((float)(c.x - nightCur.lastNightSpot.x), (float)(c.y - nightCur.lastNightSpot.y)) <= 11.0f) {
+            sc -= 720.0;
         }
 
         if (curMap == targetMapIdx && cfg.currentCoord.x > 0) {
@@ -26650,6 +27135,7 @@ static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
     // Khởi đầu bằng pha Tuần Tra Đa Điểm (combatMode = 2, màn hình sáng rõ bình thường) để dạo quét thực địa rồi mới chọn bãi quái đông bật Helper!
     cfg.combatMode = 2;
     s_hybridInHelperPhase = false;
+    s_nightSleepSpotLocked = false;
     s_hybridPhaseStart = 0;
     s_hybridPhaseDurationSec = 0;
     s_hybridPatrolExtendCount = 0;
@@ -35035,9 +35521,11 @@ static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg
         double maxGap = (bioBrk.phase == ROLCircDeepSleep) ? 21600.0 : 7080.0;
         s_nextInWorldRestAt = now + rolNextUniqueShortRange(minGap, maxGap, &s_lastSoftRestGapSec, 420.0) * (double)rp.tempoScale;
     } else if (now >= s_nextInWorldRestAt && !isHeroActivelyTakingDamage() && getHeroHpPercent() >= 84.0f && g_botState == ROLBotStateFarming) {
-        if ((bioBrk.phase == ROLCircDeepSleep || bioBrk.phase == ROLCircMealOrFocus) && cfg.combatMode == 0 && isHelperActive(bootstrap)) {
-            // Đang ngủ đêm hoặc đang ăn uống treo MU Helper ổn định -> giữ nguyên Helper cắm bãi, dời lịch nghỉ tay
-            s_nextInWorldRestAt = now + rolHumanRand(2700.0, 6300.0);
+        ROLNightSleepStatus nightRest = getVietnamNightSleepStatus(cfg);
+        if (((nightRest.inSleepHelperWindow && !nightRest.sleepCompleted) || bioBrk.phase == ROLCircDeepSleep || bioBrk.phase == ROLCircMealOrFocus) &&
+            cfg.combatMode == 0 && isHelperActive(bootstrap)) {
+            // Đang ngủ đêm 4-8h sau 23h VN hoặc đang ăn uống treo MU Helper -> giữ nguyên Helper cắm bãi, dời lịch nghỉ tay
+            s_nextInWorldRestAt = now + (nightRest.inSleepHelperWindow ? MAX(1800.0, nightRest.remainingSec + rolHumanRand(180.0, 900.0)) : rolHumanRand(2700.0, 6300.0));
         } else {
             double restSec = ((arc4random_uniform(100) < 54)
                 ? rolNextUniqueShortRange(16.0, 52.0, &s_lastSoftRestDurSec, 6.5)
@@ -35070,8 +35558,17 @@ static bool checkAndTriggerScheduledBreakIfDue(void *bootstrap, ROLSettings *cfg
     if (!spontaneousMealBreak && (s_nextScheduledBreakUnix <= 0 || nowUnix < s_nextScheduledBreakUnix)) return false;
     if (isHeroActivelyTakingDamage()) return false;
 
-    // Nếu tới hạn thoát nghỉ đúng lúc người chơi đang ngủ sâu (00:21..06:15 bio) và đang treo MU Helper êm:
-    // 95% trường hợp người ngủ thật sẽ để máy cắm bãi 1 mạch tới sáng mới nghỉ!
+    // Nếu đang trong khung ngủ đêm 4-8h sau 23h VN và đang cắm MU Helper -> giữ máy cắm 1 mạch tới giờ thức dậy rồi mới nghỉ!
+    ROLNightSleepStatus nightBrk = getVietnamNightSleepStatus(cfg);
+    if (nightBrk.inSleepHelperWindow && !nightBrk.sleepCompleted && cfg.combatMode == 0 && isHelperActive(bootstrap)) {
+        double deferSec = MAX(1800.0, nightBrk.remainingSec + rolHumanRand(180.0, 960.0));
+        s_nextScheduledBreakUnix = nowUnix + deferSec;
+        ROL_Log(@"[ROLNightSleep] 🌙 Đang ngủ Helper [%s..%s VN, còn %.1fp] -> Dời lịch thoát nghỉ %.1f phút qua giờ thức dậy!",
+                nightBrk.sleepStartLabel, nightBrk.sleepEndLabel, nightBrk.remainingSec / 60.0, deferSec / 60.0);
+        return false;
+    }
+
+    // Nếu tới hạn thoát nghỉ đúng lúc pha ngủ sâu -> 95% giữ máy cắm bãi tới sáng mới nghỉ!
     if ((bioBrk.phase == ROLCircDeepSleep || bioBrk.phase == ROLCircPreSleepWindDown) && cfg.combatMode == 0 && isHelperActive(bootstrap) && arc4random_uniform(100) < 95) {
         double deferSec = rolHumanRand(5400.0, 14400.0);
         s_nextScheduledBreakUnix = nowUnix + deferSec;
@@ -39843,9 +40340,13 @@ run_main_fsm:
                 tryBuffElfSkill220(self);
                 tryBuffDkSwellLife(self);
 
-                // Từ Lv >= 35 hoặc map >= Devias 3 (hoặc SuperVip/non-farmer): Dùng thuần MU Helper đánh + nhặt đồ gốc của game!
+                // Từ Lv >= 28 hoặc map >= Devias 3 (hoặc SuperVip/non-farmer, hoặc chế độ Ngủ đêm sau 23h VN Lv >= 20): Dùng thuần MU Helper đánh + nhặt đồ gốc của game!
+                ROLNightSleepStatus nightSpotSt = getVietnamNightSleepStatus(cfg);
+                bool canNightSleepSpot = (cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) && !isSuperVipAccount(cfg) &&
+                                          (cfg.heroLevel >= 20 || cfg.heroLevel == 0) &&
+                                          nightSpotSt.inSleepHelperWindow && !nightSpotSt.sleepCompleted);
                 bool isDevias3PlusSpotFarmer = (cfg.isFarmer && isMapAtOrAboveDevias3(cfg.targetMapName, cfg.selectedLevelPreset));
-                bool usePureHelperMode = (cfg.enableMuHelper && (cfg.heroLevel >= 28 || isDevias3PlusSpotFarmer || cfg.heroLevel == 0 || (!cfg.isFarmer && isSuperVipAccount(cfg))));
+                bool usePureHelperMode = (cfg.enableMuHelper && (cfg.heroLevel >= 28 || isDevias3PlusSpotFarmer || cfg.heroLevel == 0 || (!cfg.isFarmer && isSuperVipAccount(cfg)) || canNightSleepSpot));
                 if (usePureHelperMode) {
                     static int s_spotLootKey = -1;
                     static NSTimeInterval s_spotLootSeenAt = 0;
@@ -39898,19 +40399,30 @@ run_main_fsm:
                     // CHU KỲ PHA 2 (CẮM MU HELPER TẠI BÃI QUÁI ĐÔNG):
                     // Đứng cắm MU Helper trong một khoảng thời gian random không lặp lại; hết giờ (hoặc bãi vắng quái / bị KS) -> bật sáng màn hình & chuyển sang đi Tuần Tra!
                     bool isHybridFarmerHere = (cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) &&
-                        (isDevias3PlusSpotFarmer || (cfg.heroLevel >= 28 && s_statsArmorPieces >= 3)));
+                        (isDevias3PlusSpotFarmer || (cfg.heroLevel >= 28 && s_statsArmorPieces >= 3) || canNightSleepSpot));
                     if (isHybridFarmerHere && !inTownSafe && !inSafeZone && curMapIdx == targetMapIdx) {
                         if (!s_hybridInHelperPhase || s_hybridPhaseStart == 0) {
                             s_hybridInHelperPhase = true;
                             s_hybridPhaseStart = now;
                             ROLHumanPersona hpC = getHumanPersona(cfg);
                             s_hybridPhaseDurationSec = rolNextUniqueHybridDuration(true, hpC.seed);
-                            s_hybridDynKsTolSec = rolNextUniqueShortRange(7.8, 16.2, &s_hybridDynKsTolSec, 1.8);
-                            s_hybridDynEmptyTolSec = rolNextUniqueShortRange(15.5, 24.5, &s_hybridDynEmptyTolSec, 2.0);
-                            s_hybridDynSparseTolSec = rolNextUniqueShortRange(26.0, 42.5, &s_hybridDynSparseTolSec, 3.5);
-                            ROL_Log(@"[ROLAuto HybridCycle] 🎯 Bắt đầu pha CẮM MU HELPER tại (%d,%d) trong %.2f phút (%.1fs, KS=%.1fs, sparse=%.1fs)!",
+                            rolUpdateDynamicHelperTolerances(canNightSleepSpot);
+                            if (canNightSleepSpot) {
+                                s_nightSleepSpotLocked = true;
+                                recordVietnamNightSleepCampSpot(cfg, validAnchor, curMapIdx);
+                            }
+                            ROL_Log(@"[ROLAuto HybridCycle] 🎯 Bắt đầu pha CẮM MU HELPER tại (%d,%d) trong %.2f phút (%.1fs, KS=%.1fs, empty=%.1fs, sparse=%.1fs, night=%d)!",
                                     validAnchor.x, validAnchor.y, s_hybridPhaseDurationSec / 60.0, s_hybridPhaseDurationSec,
-                                    s_hybridDynKsTolSec, s_hybridDynSparseTolSec);
+                                    s_hybridDynKsTolSec, s_hybridDynEmptyTolSec, s_hybridDynSparseTolSec, canNightSleepSpot ? 1 : 0);
+                        } else if (canNightSleepSpot && !s_nightSleepSpotLocked) {
+                            // Mới chuyển sang khung giờ ngủ 4-8h trong khi đang cắm sẵn ở bãi -> gia hạn sang giấc ngủ đêm nếu bãi đủ đông, ngược lại đi tìm bãi đông hơn!
+                            s_nightSleepSpotLocked = true;
+                            s_hybridPhaseStart = now;
+                            s_hybridPhaseDurationSec = MAX(600.0, nightSpotSt.remainingSec);
+                            rolUpdateDynamicHelperTolerances(true);
+                            recordVietnamNightSleepCampSpot(cfg, validAnchor, curMapIdx);
+                            ROL_Log(@"[ROLNightSleep] 🌙 Nâng pha Helper hiện tại tại (%d,%d) thành chế độ NGỦ ĐÊM [%s..%s VN] (còn %.1f phút)!",
+                                    validAnchor.x, validAnchor.y, nightSpotSt.sleepStartLabel, nightSpotSt.sleepEndLabel, s_hybridPhaseDurationSec / 60.0);
                         }
 
                         static NSTimeInterval s_lastSpotCompScan = 0;
@@ -39920,6 +40432,7 @@ run_main_fsm:
                             s_cachedSpotCompCount = countCompetingPlayersInArea(self, 10, false, NULL, NULL);
                             if (s_cachedSpotCompCount == 0 && effectiveMonCnt >= 2) {
                                 rolRecordHybridSpotSample(curMapIdx, validAnchor, effectiveMonCnt, now);
+                                recordDenseMonsterObservation(curMapIdx, validAnchor, effectiveMonCnt, now);
                             }
                         }
                         if (s_cachedSpotCompCount > 0) {
@@ -39928,12 +40441,30 @@ run_main_fsm:
                             s_spotCompetitorPresentSince = 0;
                         }
 
-                        bool helperTimerDone = (s_hybridPhaseStart > 0 && (now - s_hybridPhaseStart >= s_hybridPhaseDurationSec));
+                        bool nightWokeUp = (s_nightSleepSpotLocked && (!nightSpotSt.inSleepHelperWindow || nightSpotSt.sleepCompleted));
+                        if (nightWokeUp) {
+                            markVietnamNightSleepCompleted(cfg, validAnchor, curMapIdx);
+                            s_nightSleepSpotLocked = false;
+                            ROL_Log(@"[ROLNightSleep] 🌅 Kết thúc giấc ngủ MU Helper tại (%d,%d) -> Thức dậy chuyển sang nhịp ban ngày!",
+                                    validAnchor.x, validAnchor.y);
+                        }
+
+                        bool helperTimerDone = nightWokeUp || (s_hybridPhaseStart > 0 && (now - s_hybridPhaseStart >= s_hybridPhaseDurationSec));
                         bool crowdedTooLong = (s_spotCompetitorPresentSince > 0 && (now - s_spotCompetitorPresentSince >= s_hybridDynKsTolSec));
                         bool emptyTooLong = (s_pureHelperLastMonSeen > 0 && (now - s_pureHelperLastMonSeen >= s_hybridDynEmptyTolSec));
                         bool sparseTooLong = (s_pureHelperLastMultiMonSeen > 0 && (now - s_pureHelperLastMultiMonSeen >= s_hybridDynSparseTolSec));
+                        // Nếu vừa bước vào giờ ngủ đêm mà đứng nhầm góc thưa quái (<2 quái >32s) -> đi tuần tra chọn ổ quái đông hơn!
+                        if (canNightSleepSpot && !sparseTooLong && (now - s_hybridPhaseStart >= 32.0) &&
+                            s_pureHelperLastMultiMonSeen > 0 && (now - s_pureHelperLastMultiMonSeen >= 32.0) &&
+                            effectiveMonCnt < 2) {
+                            sparseTooLong = true;
+                        }
 
                         if (helperTimerDone || crowdedTooLong || emptyTooLong || sparseTooLong) {
+                            if (helperTimerDone && s_nightSleepSpotLocked) {
+                                markVietnamNightSleepCompleted(cfg, validAnchor, curMapIdx);
+                                s_nightSleepSpotLocked = false;
+                            }
                             if (crowdedTooLong || emptyTooLong || sparseTooLong) {
                                 double cdSec = crowdedTooLong ? rolHumanRand(320.0, 620.0) : rolHumanRand(180.0, 380.0);
                                 markSpotRelocationCooldown(validAnchor, now + cdSec);
@@ -39955,6 +40486,7 @@ run_main_fsm:
                             ROLHumanPersona hpP = getHumanPersona(cfg);
                             ROLCircadianBioProfile bioToPatrol = getCircadianBioProfile(cfg);
                             s_hybridInHelperPhase = false;
+                            s_nightSleepSpotLocked = false;
                             s_hybridPhaseStart = now;
                             s_hybridPhaseDurationSec = rolNextUniqueHybridDuration(false, hpP.seed);
                             s_hybridPatrolExtendCount = 0;
@@ -40210,10 +40742,16 @@ run_main_fsm:
                 // CHU KỲ PHA 1 (TUẦN TRA DẠO QUÉT BÃI QUÁI ĐÔNG -> CHỌN BÃI ĐÔNG QUÁI BẬT MU HELPER):
                 int curMapPatrolH = getCurrentMapIndex(self);
                 int tgtMapPatrolH = getMapIndexFromName(cfg.targetMapName);
+                ROLNightSleepStatus nightPatSt = getVietnamNightSleepStatus(cfg);
+                bool canNightSleepPatrol = (cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) && !isSuperVipAccount(cfg) &&
+                                            !inTownSafe && !inSafeZone && curMapPatrolH == tgtMapPatrolH &&
+                                            (cfg.heroLevel >= 20 || cfg.heroLevel == 0) &&
+                                            nightPatSt.inSleepHelperWindow && !nightPatSt.sleepCompleted);
                 bool hybridPatrolEligible = (cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) &&
                     !inTownSafe && !inSafeZone && curMapPatrolH == tgtMapPatrolH &&
                     (isMapAtOrAboveDevias3(cfg.targetMapName, cfg.selectedLevelPreset) ||
-                     (cfg.heroLevel >= 28 && s_statsArmorPieces >= 3)));
+                     (cfg.heroLevel >= 28 && s_statsArmorPieces >= 3) ||
+                     canNightSleepPatrol));
                 if (hybridPatrolEligible) {
                     if (s_hybridInHelperPhase || s_hybridPhaseStart == 0) {
                         ROLHumanPersona hpInit = getHumanPersona(cfg);
@@ -40221,8 +40759,8 @@ run_main_fsm:
                         s_hybridPhaseStart = now;
                         s_hybridPhaseDurationSec = rolNextUniqueHybridDuration(false, hpInit.seed);
                         s_hybridPatrolExtendCount = 0;
-                        ROL_Log(@"[ROLAuto HybridCycle] 🗺️ Bắt đầu pha TUẦN TRA tại [%@] trong %.2f phút (%.1fs) để quét chọn bãi đông quái nhất!",
-                                cfg.targetMapName, s_hybridPhaseDurationSec / 60.0, s_hybridPhaseDurationSec);
+                        ROL_Log(@"[ROLAuto HybridCycle] 🗺️ Bắt đầu pha TUẦN TRA tại [%@] trong %.2f phút (%.1fs, nightSleep=%d) để quét chọn bãi đông quái nhất!",
+                                cfg.targetMapName, s_hybridPhaseDurationSec / 60.0, s_hybridPhaseDurationSec, canNightSleepPatrol ? 1 : 0);
                     }
                     static TileCoord s_lastAoiBestAnchor = {0, 0};
                     static int s_lastAoiBestMons = 0;
@@ -40233,14 +40771,15 @@ run_main_fsm:
                                                       &s_lastAoiBestAnchor, &s_lastAoiBestMons, &s_lastAoiNearComp);
                     }
                     double patrolElapsed = now - s_hybridPhaseStart;
-                    bool opportunisticallySettleHere = (patrolElapsed >= s_hybridPhaseDurationSec * 0.80 &&
+                    double minSettleElapsed = canNightSleepPatrol ? fmin(24.0, s_hybridPhaseDurationSec * 0.45) : (s_hybridPhaseDurationSec * 0.80);
+                    bool opportunisticallySettleHere = (patrolElapsed >= minSettleElapsed &&
                                                         s_lastAoiBestAnchor.x > 0 && s_lastAoiBestMons >= 4 && s_lastAoiNearComp == 0 &&
                                                         hypotf((float)(s_lastAoiBestAnchor.x - cfg.currentCoord.x), (float)(s_lastAoiBestAnchor.y - cfg.currentCoord.y)) <= 8.5f);
                     if (opportunisticallySettleHere || patrolElapsed >= s_hybridPhaseDurationSec) {
                         ROLCircadianBioProfile bioNow = getCircadianBioProfile(cfg);
-                        // Ban ngày & tối cao điểm: thỉnh thoảng (18..36%) người chơi hứng thú dạo săn tiếp sang phân khu khác trước khi bật Helper!
+                        // Ban ngày & tối cao điểm: thỉnh thoảng người chơi hứng thú dạo săn tiếp sang phân khu khác trước khi bật Helper (tắt hẳn khi tới giờ ngủ đêm VN)!
                         static int s_spontaneousDayRoamStreak = 0;
-                        if (!opportunisticallySettleHere && s_spontaneousDayRoamStreak < 1 &&
+                        if (!canNightSleepPatrol && !opportunisticallySettleHere && s_spontaneousDayRoamStreak < 1 &&
                             bioNow.extraRoamProbPct > 0 && arc4random_uniform(100) < bioNow.extraRoamProbPct) {
                             s_spontaneousDayRoamStreak++;
                             s_charPatrolDir = (arc4random_uniform(2) == 0) ? 1 : -1;
@@ -40250,6 +40789,7 @@ run_main_fsm:
                             static double s_lastDayExtraRoamSec = 260.0;
                             double extraRoamSec = rolNextUniqueShortRange(150.0, 390.0, &s_lastDayExtraRoamSec, 36.0);
                             s_hybridInHelperPhase = false;
+                            s_nightSleepSpotLocked = false;
                             s_hybridPhaseStart = now;
                             s_hybridPhaseDurationSec = extraRoamSec;
                             s_humanActiveTarget = { -1, -1 };
@@ -40258,24 +40798,27 @@ run_main_fsm:
                         } else {
                             s_spontaneousDayRoamStreak = 0;
                             int pickedMons = 0;
+                            bool allowCuratedFallback = (canNightSleepPatrol && s_hybridPatrolExtendCount >= 1);
                             TileCoord pickedSpot = opportunisticallySettleHere
                                 ? rolHumanizeCampAnchorOffset(self, curMapPatrolH, s_lastAoiBestAnchor)
-                                : pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapPatrolH, (int)cfg.selectedLevelPreset, (TileCoord){0, 0}, 0.0f, true, &pickedMons);
+                                : pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapPatrolH, (int)cfg.selectedLevelPreset, (TileCoord){0, 0}, 0.0f, !allowCuratedFallback, &pickedMons);
                             if (opportunisticallySettleHere) pickedMons = s_lastAoiBestMons;
 
-                            int minReqMons = (s_hybridPatrolExtendCount >= 2 || bioNow.phase == ROLCircDeepSleep) ? 2 : 3;
-                            if (pickedSpot.x > 0 && pickedSpot.y > 0 && pickedMons >= minReqMons) {
+                            int minReqMons = (s_hybridPatrolExtendCount >= 2 || bioNow.phase == ROLCircDeepSleep || allowCuratedFallback) ? 2 : 3;
+                            if (pickedSpot.x > 0 && pickedSpot.y > 0 && (pickedMons >= minReqMons || allowCuratedFallback)) {
                                 ROLHumanPersona hpCamp = getHumanPersona(cfg);
                                 rolRecordRecentCampedHelperSpot(curMapPatrolH, pickedSpot);
                                 s_hybridInHelperPhase = true;
                                 s_hybridPhaseStart = now;
                                 s_hybridPhaseDurationSec = rolNextUniqueHybridDuration(true, hpCamp.seed);
-                                s_hybridDynKsTolSec = rolNextUniqueShortRange(7.8, 16.2, &s_hybridDynKsTolSec, 1.8);
-                                s_hybridDynEmptyTolSec = rolNextUniqueShortRange(15.5, 24.5, &s_hybridDynEmptyTolSec, 2.0);
-                                s_hybridDynSparseTolSec = rolNextUniqueShortRange(26.0, 42.5, &s_hybridDynSparseTolSec, 3.5);
+                                rolUpdateDynamicHelperTolerances(canNightSleepPatrol);
+                                if (canNightSleepPatrol) {
+                                    s_nightSleepSpotLocked = true;
+                                    recordVietnamNightSleepCampSpot(cfg, pickedSpot, curMapPatrolH);
+                                }
                                 s_bestScoutSpot = pickedSpot;
                                 s_bestScoutMapIdx = curMapPatrolH;
-                                s_bestScoutMonCount = pickedMons;
+                                s_bestScoutMonCount = MAX(pickedMons, 2);
 
                                 cfg.targetSpot = pickedSpot;
                                 cfg.recentMarkedSpot = pickedSpot;
@@ -40286,11 +40829,12 @@ run_main_fsm:
                                 s_farmingStartTime = 0;
                                 s_batterySaverAutoEntered = false;
                                 float dToCamp = hypotf((float)(pickedSpot.x - cfg.currentCoord.x), (float)(pickedSpot.y - cfg.currentCoord.y));
-                                ROL_Log(@"[ROLAuto HybridCycle] 🎯 [%s | bio=%.2fh] Hết %.2fp tuần tra -> Chọn bãi ngẫu nhiên đông quái (%d,%d, ~%d quái, cách %.1f ô) bật MU Helper trong %.2f phút!",
-                                        rolCircadianPhaseName(bioNow.phase), bioNow.bioHourFrac, patrolElapsed / 60.0,
-                                        pickedSpot.x, pickedSpot.y, pickedMons, dToCamp, s_hybridPhaseDurationSec / 60.0);
+                                ROL_Log(@"[ROLAuto HybridCycle] 🎯 [%s | %s | VN=%.2fh] Hết %.2fp tuần tra -> Chọn bãi quái đông (%d,%d, ~%d quái, cách %.1f ô) bật MU Helper trong %.2f phút!",
+                                        rolCircadianPhaseName(bioNow.phase), rolNightSleepStateName(nightPatSt.state), nightPatSt.vnHourFrac,
+                                        patrolElapsed / 60.0, pickedSpot.x, pickedSpot.y, MAX(pickedMons, 2), dToCamp, s_hybridPhaseDurationSec / 60.0);
                                 recordRolFarmEvent([NSString stringWithFormat:@"🎯 Cắm Helper (%d,%d, ~%d quái, ~%.1fp, %s)",
-                                                    pickedSpot.x, pickedSpot.y, pickedMons, s_hybridPhaseDurationSec / 60.0, rolCircadianPhaseName(bioNow.phase)]);
+                                                    pickedSpot.x, pickedSpot.y, MAX(pickedMons, 2), s_hybridPhaseDurationSec / 60.0,
+                                                    canNightSleepPatrol ? "ngủ đêm VN" : rolCircadianPhaseName(bioNow.phase)]);
                                 if (dToCamp > 3.2f) {
                                     g_corridorStepIdx = -1;
                                     g_botState = ROLBotStateNavigatingToSpot;
