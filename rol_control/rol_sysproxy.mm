@@ -1308,15 +1308,17 @@ static void syncHardwareBrightnessState(bool inGameNow) {
             }
             if (cbClient) {
                 @try {
-                    [cbClient setProperty:@(lvl) forKey:@"DisplayBrightnessFactor"];
+                    // Giữ DisplayBrightnessFactor = 1.0 để tránh nhân đôi làm tắt hẳn đèn nền (đen xì)
+                    [cbClient setProperty:@(1.0f) forKey:@"DisplayBrightnessFactor"];
                     [cbClient setProperty:@(lvl) forKey:@"DisplayBrightness"];
                 } @catch (id ex) {}
             }
         };
 
         if (wantDim) {
-            float curHw = BKSGetBright ? BKSGetBright() : (s_hwBacklightDimmedByDaemon ? 0.0f : 0.5f);
-            if (!s_hwBacklightDimmedByDaemon || curHw > 0.015f) {
+            const float kDimLevel = 0.045f; // Dim mờ mờ (~4.5%) vừa nhìn thấy nhân vật, không đen xì màn hình
+            float curHw = BKSGetBright ? BKSGetBright() : (s_hwBacklightDimmedByDaemon ? kDimLevel : 0.5f);
+            if (!s_hwBacklightDimmedByDaemon || curHw > 0.07f || curHw < 0.02f) {
                 if (!s_hwBacklightDimmedByDaemon) {
                     if (BKSIsAutoBright) {
                         s_savedAutoBrightWasOn = BKSIsAutoBright();
@@ -1333,12 +1335,12 @@ static void syncHardwareBrightnessState(bool inGameNow) {
                 if (cbClient) {
                     @try { [cbClient setProperty:@(NO) forKey:@"DisplayBrightnessAuto"]; } @catch (id ex) {}
                 }
-                applyLevel(0.0f);
+                applyLevel(kDimLevel);
                 bool firstDim = !s_hwBacklightDimmedByDaemon;
                 s_hwBacklightDimmedByDaemon = true;
                 if (firstDim) {
                     float afterHw = BKSGetBright ? BKSGetBright() : -1.0f;
-                    NSLog(@"[rol_sysproxy] Dimmed HW brightness to 0.0 (before=%.3f after=%.3f)", curHw, afterHw);
+                    NSLog(@"[rol_sysproxy] Dimmed HW brightness to %.3f (before=%.3f after=%.3f)", kDimLevel, curHw, afterHw);
                 }
             }
         } else if (s_hwBacklightDimmedByDaemon) {

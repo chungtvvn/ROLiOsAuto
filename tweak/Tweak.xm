@@ -8085,7 +8085,7 @@ static inline void applyInProcessHardwareBrightness(float level) {
             SEL setPropSel = @selector(setProperty:forKey:);
             if ([s_cbClient respondsToSelector:setPropSel]) {
                 ((void (*)(id, SEL, id, id))objc_msgSend)(s_cbClient, setPropSel, @(level > 0.1f), @"DisplayBrightnessAuto");
-                ((void (*)(id, SEL, id, id))objc_msgSend)(s_cbClient, setPropSel, @(level), @"DisplayBrightnessFactor");
+                ((void (*)(id, SEL, id, id))objc_msgSend)(s_cbClient, setPropSel, @(1.0f), @"DisplayBrightnessFactor");
                 ((void (*)(id, SEL, id, id))objc_msgSend)(s_cbClient, setPropSel, @(level), @"DisplayBrightness");
             }
         }
@@ -8149,16 +8149,18 @@ static void setScreenDimmed(bool dim) {
             if (![UIApplication sharedApplication].idleTimerDisabled) {
                 [UIApplication sharedApplication].idleTimerDisabled = YES;
             }
-            applyInProcessHardwareBrightness(0.0f);
-            if ([UIScreen mainScreen].brightness > 0.015f) {
-                // Một số bản iOS bỏ qua gán trực tiếp 0.0 nếu giá trị hiện tại đang kẹt; đẩy nhẹ rồi kéo về 0.0f
-                [UIScreen mainScreen].brightness = 0.02f;
+            const float kDimLevel = 0.045f; // Giảm mờ mờ ~4.5% để nhìn thấy nhân vật, không đen xì
+            applyInProcessHardwareBrightness(kDimLevel);
+            float curB = [UIScreen mainScreen].brightness;
+            if (curB > 0.07f || curB < 0.02f) {
+                [UIScreen mainScreen].brightness = 0.06f;
             }
-            [UIScreen mainScreen].brightness = 0.0f;
+            [UIScreen mainScreen].brightness = kDimLevel;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                if (s_patrolMinBrightnessActive && !isIpBeaconActiveNow() && [UIScreen mainScreen].brightness > 0.015f) {
-                    applyInProcessHardwareBrightness(0.0f);
-                    [UIScreen mainScreen].brightness = 0.0f;
+                float bNow = [UIScreen mainScreen].brightness;
+                if (s_patrolMinBrightnessActive && !isIpBeaconActiveNow() && (bNow > 0.07f || bNow < 0.02f)) {
+                    applyInProcessHardwareBrightness(kDimLevel);
+                    [UIScreen mainScreen].brightness = kDimLevel;
                 }
             });
         } else {
@@ -35112,7 +35114,8 @@ static void updateSmartPatrolAndHelperScreenBrightness(ROLSettings *cfg, NSTimeI
     }
 
     static NSTimeInterval s_lastBrightnessEnforceAt = 0;
-    bool uiScreenStillBright = ([UIScreen mainScreen].brightness > 0.015f);
+    float curScreenB = [UIScreen mainScreen].brightness;
+    bool uiScreenStillBright = (curScreenB > 0.07f || curScreenB < 0.02f);
     if (!s_patrolMinBrightnessActive || uiScreenStillBright || (now - s_lastBrightnessEnforceAt >= 1.5)) {
         bool firstEnter = !s_patrolMinBrightnessActive;
         s_patrolMinBrightnessActive = true;
@@ -35123,7 +35126,7 @@ static void updateSmartPatrolAndHelperScreenBrightness(ROLSettings *cfg, NSTimeI
         }
         setScreenDimmed(true);
         if (firstEnter) {
-            ROL_Log(@"[ROLAuto Screen] 🔅 Đã tới bãi train / đang tuần tra (combatMode=%ld) -> Tự động hạ độ sáng màn hình xuống tối đa (0%%) để tiết kiệm pin & bảo vệ màn hình!",
+            ROL_Log(@"[ROLAuto Screen] 🔅 Đã tới bãi train / đang tuần tra (combatMode=%ld) -> Tự động dim màn hình mờ (~4.5%%) để tiết kiệm pin & vẫn nhìn thấy!",
                     (long)cfg.combatMode);
         }
     }
