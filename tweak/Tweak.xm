@@ -6295,18 +6295,21 @@ static void rolPktRecordSent(ROLPktKind kind, uint64_t sig, NSTimeInterval now) 
             totBlk += (s_pktBuckets[i].blockedRepeat + s_pktBuckets[i].blockedBurst + s_pktBuckets[i].blockedMetronome);
         }
         double atkMeanMs = 0.0, atkCv = 0.0;
-        const ROLPktBucket *atkB = (s_pktBuckets[ROLPktSkill].sentTotal >= s_pktBuckets[ROLPktAttack].sentTotal)
-            ? &s_pktBuckets[ROLPktSkill] : &s_pktBuckets[ROLPktAttack];
+        const ROLPktBucket *atkB = &s_pktBuckets[ROLPktAttack];
+        if (s_pktBuckets[ROLPktSkill].sentTotal >= atkB->sentTotal) atkB = &s_pktBuckets[ROLPktSkill];
+        if (s_pktBuckets[ROLPktDurationSkill].sentTotal >= atkB->sentTotal) atkB = &s_pktBuckets[ROLPktDurationSkill];
         rolPktComputeDtStats(atkB, &atkMeanMs, &atkCv);
-        ROL_Log(@"[ROLPacketAudit] 📊 Total sent=%llu blocked=%llu | Move=%llu(blk=%llu,10s=%u) Atk=%llu Skill=%llu(blk=%llu,mean=%.0fms,cv=%.2f) Loot=%llu(blk=%llu) Use=%llu(blk=%llu) Live=%llu Attest=%llu | HumanSim=%u(corr=%u,amb=%u,brk=%u)",
+        ROL_Log(@"[ROLPacketAudit] 📊 Total sent=%llu blocked=%llu | Move=%llu(blk=%llu,10s=%u) Atk=%llu(blk=%llu) Skill=%llu(blk=%llu,mean=%.0fms,cv=%.2f) Loot=%llu(blk=%llu) Use=%llu(blk=%llu) Live=%llu Attest=%llu | HumanSim=%u(corr=%u,amb=%u,brk=%u)",
                 (unsigned long long)totSent, (unsigned long long)totBlk,
                 (unsigned long long)s_pktBuckets[ROLPktMove].sentTotal,
                 (unsigned long long)(s_pktBuckets[ROLPktMove].blockedRepeat + s_pktBuckets[ROLPktMove].blockedBurst + s_pktBuckets[ROLPktMove].blockedMetronome),
                 rolPktCountInWindow(&s_pktBuckets[ROLPktMove], now, 10.0),
                 (unsigned long long)s_pktBuckets[ROLPktAttack].sentTotal,
+                (unsigned long long)(s_pktBuckets[ROLPktAttack].blockedRepeat + s_pktBuckets[ROLPktAttack].blockedBurst + s_pktBuckets[ROLPktAttack].blockedMetronome),
                 (unsigned long long)s_pktBuckets[ROLPktSkill].sentTotal,
-                (unsigned long long)(s_pktBuckets[ROLPktAttack].blockedRepeat + s_pktBuckets[ROLPktAttack].blockedBurst + s_pktBuckets[ROLPktAttack].blockedMetronome +
-                                     s_pktBuckets[ROLPktSkill].blockedRepeat + s_pktBuckets[ROLPktSkill].blockedBurst + s_pktBuckets[ROLPktSkill].blockedMetronome),
+                (unsigned long long)(s_pktBuckets[ROLPktSkill].blockedRepeat + s_pktBuckets[ROLPktSkill].blockedBurst + s_pktBuckets[ROLPktSkill].blockedMetronome +
+                                     s_pktBuckets[ROLPktDurationSkill].blockedRepeat + s_pktBuckets[ROLPktDurationSkill].blockedBurst + s_pktBuckets[ROLPktDurationSkill].blockedMetronome +
+                                     s_pktBuckets[ROLPktMultiAttack].blockedRepeat + s_pktBuckets[ROLPktMultiAttack].blockedBurst + s_pktBuckets[ROLPktMultiAttack].blockedMetronome),
                 atkMeanMs, atkCv,
                 (unsigned long long)s_pktBuckets[ROLPktItemGet].sentTotal,
                 (unsigned long long)(s_pktBuckets[ROLPktItemGet].blockedRepeat + s_pktBuckets[ROLPktItemGet].blockedBurst),
@@ -6328,6 +6331,10 @@ static volatile uint64_t s_blockedWarpCount = 0;
 static volatile uint64_t s_blockedChatLeakCount = 0;
 static volatile uint64_t s_blockedOptionCount = 0;
 static volatile uint64_t s_blockedStealthProbeCount = 0;
+static volatile uint64_t s_blockedInputProbeCount = 0;
+static volatile uint64_t s_blockedBootProbeCount = 0;
+static volatile uint64_t s_blockedDetectionHitCount = 0;
+static volatile uint64_t s_blockedAuditReportCount = 0;
 static volatile BOOL s_ufNativeEnvHooked = NO;
 static NSString *s_lastBlockedNetEvent = @"";
 static bool s_cachedInParty = false;
@@ -6703,6 +6710,11 @@ static NSDictionary *snapshotPacketGuardForStatus(void) {
         @"chat_leak_blocked": @(s_blockedChatLeakCount),
         @"option_blocked": @(s_blockedOptionCount),
         @"stealth_probes_blocked": @(s_blockedStealthProbeCount),
+        @"server_probe_blocked": @(s_blockedInputProbeCount + s_blockedBootProbeCount + s_blockedDetectionHitCount + s_blockedAuditReportCount),
+        @"input_probe_blocked": @(s_blockedInputProbeCount),
+        @"boot_probe_blocked": @(s_blockedBootProbeCount),
+        @"detection_hit_blocked": @(s_blockedDetectionHitCount),
+        @"audit_report_blocked": @(s_blockedAuditReportCount),
         @"uf_native_env_hooked": @(s_ufNativeEnvHooked),
         @"last_blocked_event": s_lastBlockedNetEvent ?: @""
     };
@@ -7787,6 +7799,19 @@ static void (*GameBootstrap_HaltWalkOnTile)(void *self) = NULL;
 static void (*GameBootstrap_ClickTileNoMove)(void *self, int x, int y) = NULL;
 static bool (*GameBootstrap_get_MonstersAttackable)(void *self) = NULL;
 static void (*GameBootstrap_UpdatePendingAttack)(void *self) = NULL;
+static void (*orig_GameBootstrap_UpdatePendingAttack)(void *self, const void *method) = NULL;
+static void hook_GameBootstrap_UpdatePendingAttack(void *self, const void *method) {
+    ROLSettings *cfg = [ROLSettings shared];
+    if (cfg && cfg.isBotRunning && !isUserManuallyInteracting()) {
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (rolCombatPacketCooldownActive(now)) {
+            return;
+        }
+    }
+    if (orig_GameBootstrap_UpdatePendingAttack) {
+        orig_GameBootstrap_UpdatePendingAttack(self, method);
+    }
+}
 static float (*GameBootstrap_get_AttackRange)(void *self) = NULL;
 static size_t g_offset_helperTarget = 0;
 static size_t g_offset_helperWasAttacking = 0;
@@ -9702,23 +9727,32 @@ static void hook_MuLoginClient_SendHelperMana(void *client, uintptr_t a1, uintpt
     if (orig_MuLoginClient_SendHelperMana) orig_MuLoginClient_SendHelperMana(client, a1, a2, methodInfo);
 }
 
-static void (*orig_MuLoginClient_SendLiveClient)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, void *methodInfo) = NULL;
-static void hook_MuLoginClient_SendLiveClient(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, void *methodInfo) {
-    rolPacketGuardAllow(ROLPktLiveClient, (uint64_t)(a1 & 0xFFFFu), false);
-    if (orig_MuLoginClient_SendLiveClient) orig_MuLoginClient_SendLiveClient(client, a1, a2, a3, methodInfo);
+static void (*orig_MuLoginClient_SendLiveClient)(void *client, void *methodInfo) = NULL;
+static void hook_MuLoginClient_SendLiveClient(void *client, void *methodInfo) {
+    if (orig_MuLoginClient_SendLiveClient) orig_MuLoginClient_SendLiveClient(client, methodInfo);
+    static NSTimeInterval s_lastLiveAuditAt = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (client && s_inGameWorldActive && (now - s_lastLiveAuditAt >= 9.8)) {
+        s_lastLiveAuditAt = now;
+        rolPacketGuardAllow(ROLPktLiveClient, 0, false);
+    }
 }
 
-static void (*orig_MuLoginClient_SendStateAttest)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, void *methodInfo) = NULL;
-static void hook_MuLoginClient_SendStateAttest(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, void *methodInfo) {
-    rolPacketGuardAllow(ROLPktStateAttest, (uint64_t)(a1 & 0xFFFFu), false);
+static void (*orig_MuLoginClient_SendStateAttest)(void *client, void *methodInfo) = NULL;
+static void hook_MuLoginClient_SendStateAttest(void *client, void *methodInfo) {
+    if (orig_MuLoginClient_SendStateAttest) orig_MuLoginClient_SendStateAttest(client, methodInfo);
+    static NSTimeInterval s_lastAttestAuditAt = 0;
     static NSTimeInterval s_lastAttestLog = 0;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - s_lastAttestLog >= 30.0) {
-        s_lastAttestLog = now;
-        ROL_Log(@"[ROLPacketAudit] 🔐 SendStateAttest observed (count=%llu, a1=0x%lx)",
-                (unsigned long long)s_pktBuckets[ROLPktStateAttest].sentTotal, (unsigned long)a1);
+    if (client && s_inGameWorldActive && (now - s_lastAttestAuditAt >= 2.9)) {
+        s_lastAttestAuditAt = now;
+        rolPacketGuardAllow(ROLPktStateAttest, 0, false);
+        if (now - s_lastAttestLog >= 30.0) {
+            s_lastAttestLog = now;
+            ROL_Log(@"[ROLPacketAudit] 🔐 SendStateAttest observed (count=%llu)",
+                    (unsigned long long)s_pktBuckets[ROLPktStateAttest].sentTotal);
+        }
     }
-    if (orig_MuLoginClient_SendStateAttest) orig_MuLoginClient_SendStateAttest(client, a1, a2, a3, methodInfo);
 }
 
 static void (*orig_MuLoginClient_SendDetectionAck)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, void *methodInfo) = NULL;
@@ -16722,9 +16756,13 @@ static void (*orig_AntiCheatEnv_FullScan)(void *methodInfo) = NULL;
 static void (*orig_AntiCheatEnv_ScanSoft)(int flag, void *methodInfo) = NULL;
 static void (*orig_AntiCheatEnv_SetInputProbeAllowed)(bool allowed, void *methodInfo) = NULL;
 static void (*orig_AntiCheatEnv_SetBootProbeAllowed)(bool allowed, void *methodInfo) = NULL;
+static void (*orig_AntiCheatEnv_StartScan)(void *methodInfo) = NULL;
+static void (*orig_AntiCheatEnv_Tick)(void *methodInfo) = NULL;
 
 static bool (*orig_AntiCheatDetections_TryTake)(void *outHit, void *methodInfo) = NULL;
 static bool (*orig_AntiCheatAudit_TryDequeue)(void *outReport, void *methodInfo) = NULL;
+static void (*orig_AntiCheatAudit_ScanThread)(void *methodInfo) = NULL;
+static void (*orig_AntiCheatAudit_Tick)(void *methodInfo) = NULL;
 static void (*orig_MuLoginClient_SendAnticheat)(void *self, int reason, void *detailStr, bool kick, void *methodInfo) = NULL;
 static void (*orig_MuLoginClient_SendAnticheatAny)(void *self, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, void *methodInfo) = NULL;
 static void (*orig_MuLoginClient_SendSuspicious0)(void *self, void *methodInfo) = NULL;
@@ -16753,22 +16791,34 @@ static void hook_AntiCheatEnv_Noop3(void *a, int b, void *methodInfo) {}
 static void hook_AntiCheatEnv_Noop1(void *methodInfo) {}
 static void hook_AntiCheatEnv_Noop2(int a, void *methodInfo) {}
 static void hook_AntiCheatEnv_SetInputProbeAllowed(bool allowed, void *methodInfo) {
-    static dispatch_once_t onceToken;
     if (allowed) {
-        dispatch_once(&onceToken, ^{
-            ROL_Log(@"[ROLStealth] 🛡️ Blocked server SetInputProbeAllowed(1 -> 0)");
-        });
+        __sync_fetch_and_add(&s_blockedInputProbeCount, 1);
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+        s_lastBlockedNetEvent = @"SetInputProbeAllowed(1->0)";
+        static NSTimeInterval s_lastLog = 0;
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - s_lastLog >= 60.0) {
+            s_lastLog = now;
+            ROL_Log(@"[ROLStealth] 🛡️ Blocked server SetInputProbeAllowed(1 -> 0, total=%llu)",
+                    (unsigned long long)s_blockedInputProbeCount);
+        }
     }
     if (orig_AntiCheatEnv_SetInputProbeAllowed) {
         orig_AntiCheatEnv_SetInputProbeAllowed(false, methodInfo);
     }
 }
 static void hook_AntiCheatEnv_SetBootProbeAllowed(bool allowed, void *methodInfo) {
-    static dispatch_once_t onceToken;
     if (allowed) {
-        dispatch_once(&onceToken, ^{
-            ROL_Log(@"[ROLStealth] 🛡️ Blocked server SetBootProbeAllowed(1 -> 0)");
-        });
+        __sync_fetch_and_add(&s_blockedBootProbeCount, 1);
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+        s_lastBlockedNetEvent = @"SetBootProbeAllowed(1->0)";
+        static NSTimeInterval s_lastLog = 0;
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - s_lastLog >= 60.0) {
+            s_lastLog = now;
+            ROL_Log(@"[ROLStealth] 🛡️ Blocked server SetBootProbeAllowed(1 -> 0, total=%llu)",
+                    (unsigned long long)s_blockedBootProbeCount);
+        }
     }
     if (orig_AntiCheatEnv_SetBootProbeAllowed) {
         orig_AntiCheatEnv_SetBootProbeAllowed(false, methodInfo);
@@ -16823,11 +16873,15 @@ static bool il2cppStringMatchesHiddenToken(void *il2Str) {
 static bool hook_AntiCheatDetections_TryTake(void *outHit, void *methodInfo) {
     if (orig_AntiCheatDetections_TryTake && outHit) {
         if (orig_AntiCheatDetections_TryTake(outHit, methodInfo)) {
+            __sync_fetch_and_add(&s_blockedDetectionHitCount, 1);
+            __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+            s_lastBlockedNetEvent = @"AntiCheatDetections.TryTake";
             static NSTimeInterval s_lastDetLog = 0;
             NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
             if (now - s_lastDetLog > 30.0) {
                 s_lastDetLog = now;
-                ROL_Log(@"[ROLStealth] 🛡️ Suppressed AntiCheatDetections.TryTake hit!");
+                ROL_Log(@"[ROLStealth] 🛡️ Suppressed AntiCheatDetections.TryTake hit (total=%llu)!",
+                        (unsigned long long)s_blockedDetectionHitCount);
             }
         }
     }
@@ -16849,7 +16903,11 @@ static bool hook_AntiCheatAudit_TryDequeue(void *outReport, void *methodInfo) {
             }
         }
         if (!tainted) return true;
-        ROL_Log(@"[ROLStealth] 🛡️ Scrubbed tainted AntiCheatAudit.Report entry");
+        __sync_fetch_and_add(&s_blockedAuditReportCount, 1);
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+        s_lastBlockedNetEvent = @"AntiCheatAudit.TryDequeue";
+        ROL_Log(@"[ROLStealth] 🛡️ Scrubbed tainted AntiCheatAudit.Report entry (total=%llu)",
+                (unsigned long long)s_blockedAuditReportCount);
         memset(outReport, 0, 24);
     }
     return false;
@@ -18980,6 +19038,41 @@ static NSString *getTargetMonsterDescription(void *self) {
 static NSUInteger setFriendlyRosterCsv(NSString *csv);
 static NSString *getFriendlyRosterSigForStatus();
 
+// Gửi trọn vẹn buffer HTTP qua socket (chịu partial write + EINTR/EAGAIN + chống SIGPIPE)
+static void rolSendAll(int fd, const void *buf, size_t len) {
+    if (fd < 0 || !buf || len == 0) return;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    struct timeval tv = {5, 0};
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t sentTotal = 0;
+    int eagainTries = 0;
+    while (sentTotal < len) {
+        ssize_t n = send(fd, p + sentTotal, len - sentTotal, 0);
+        if (n > 0) {
+            sentTotal += (size_t)n;
+            eagainTries = 0;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && eagainTries < 40) {
+            eagainTries++;
+            usleep(5000);
+            continue;
+        } else {
+            break;
+        }
+    }
+}
+
+static void rolSendHttpString(int fd, NSString *httpStr) {
+    if (fd < 0 || !httpStr) return;
+    NSData *utf8 = [httpStr dataUsingEncoding:NSUTF8StringEncoding];
+    if (utf8 && utf8.length > 0) {
+        rolSendAll(fd, [utf8 bytes], [utf8 length]);
+    }
+}
+
 static pthread_mutex_t s_telemetrySnapMutex = PTHREAD_MUTEX_INITIALIZER;
 static NSData *s_telemetryStatusHttpBytes = nil;
 static volatile bool s_telemetrySnapDirty = true;
@@ -19069,7 +19162,7 @@ static void *telemetry_server_worker(void *arg) {
                 @"Content-Length: %lu\r\n"
                 @"Connection: close\r\n\r\n%@",
                 (unsigned long)[dashHtml lengthOfBytesUsingEncoding:NSUTF8StringEncoding], dashHtml];
-            send(client_fd, [httpResp UTF8String], [httpResp lengthOfBytesUsingEncoding:NSUTF8StringEncoding], 0);
+            rolSendHttpString(client_fd, httpResp);
             close(client_fd);
             continue;
         }
@@ -19088,11 +19181,11 @@ static void *telemetry_server_worker(void *arg) {
                     @"Content-Length: %lu\r\n"
                     @"Connection: close\r\n\r\n",
                     (unsigned long)jpgData.length];
-                send(client_fd, [header UTF8String], [header lengthOfBytesUsingEncoding:NSUTF8StringEncoding], 0);
-                send(client_fd, [jpgData bytes], [jpgData length], 0);
+                rolSendHttpString(client_fd, header);
+                rolSendAll(client_fd, [jpgData bytes], [jpgData length]);
             } else {
                 const char *emptyResp = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                send(client_fd, emptyResp, strlen(emptyResp), 0);
+                rolSendAll(client_fd, emptyResp, strlen(emptyResp));
             }
             close(client_fd);
             continue;
@@ -19172,7 +19265,7 @@ static void *telemetry_server_worker(void *arg) {
                 @"Content-Length: %lu\r\n"
                 @"Connection: close\r\n\r\n%@",
                 (unsigned long)[body lengthOfBytesUsingEncoding:NSUTF8StringEncoding], body];
-            send(client_fd, [httpResp UTF8String], [httpResp lengthOfBytesUsingEncoding:NSUTF8StringEncoding], 0);
+            rolSendHttpString(client_fd, httpResp);
             close(client_fd);
             continue;
         }
@@ -20765,7 +20858,7 @@ static void *telemetry_server_worker(void *arg) {
                 @"Content-Length: %lu\r\n"
                 @"Connection: close\r\n\r\n%@",
                 (unsigned long)[body lengthOfBytesUsingEncoding:NSUTF8StringEncoding], body];
-            send(client_fd, [httpResp UTF8String], [httpResp lengthOfBytesUsingEncoding:NSUTF8StringEncoding], 0);
+            rolSendHttpString(client_fd, httpResp);
             s_telemetrySnapDirty = true;
             close(client_fd);
             continue;
@@ -20784,7 +20877,7 @@ static void *telemetry_server_worker(void *arg) {
             snapHttp = [initResp dataUsingEncoding:NSUTF8StringEncoding];
         }
         if (snapHttp && snapHttp.length > 0) {
-            send(client_fd, [snapHttp bytes], [snapHttp length], 0);
+            rolSendAll(client_fd, [snapHttp bytes], [snapHttp length]);
         }
         close(client_fd);
         } // @autoreleasepool
@@ -25481,18 +25574,17 @@ static bool installPathAndSendMove(void *self, void *player, TileCoord from, int
         void *login = self ? getLoginClient(self) : NULL;
         if (login && MuLoginClient_SendMove) {
             static TileCoord s_lastMoveSentFrom = { -1, -1 };
-            static int s_sameFromSendCount = 0;
             static NSTimeInterval s_lastSameFromSendTime = 0;
             NSTimeInterval nowMove = [NSDate timeIntervalSinceReferenceDate];
-            if (lastFrom.x == s_lastMoveSentFrom.x && lastFrom.y == s_lastMoveSentFrom.y) {
-                s_sameFromSendCount++;
-                if (s_sameFromSendCount >= 2 && (nowMove - s_lastSameFromSendTime < 0.65)) {
-                    return false; // Chặn spam SendMove liên tục tại cùng 1 vị trí khi bị kẹt địa hình
-                }
-            } else {
-                s_lastMoveSentFrom = lastFrom;
-                s_sameFromSendCount = 0;
+            bool isBotAutoMove = ([ROLSettings shared].isBotRunning && !isUserManuallyInteracting());
+            if (isBotAutoMove && !rolPktCanAttemptQuick(ROLPktMove, nowMove)) {
+                return false;
             }
+            if (lastFrom.x == s_lastMoveSentFrom.x && lastFrom.y == s_lastMoveSentFrom.y &&
+                (nowMove - s_lastSameFromSendTime < 1.42)) {
+                return false; // Chặn spam SendMove tại cùng 1 vị trí khớp ngưỡng repeatSec 1.42s của ROLPacketGuard
+            }
+            s_lastMoveSentFrom = lastFrom;
             s_lastSameFromSendTime = nowMove;
 
             uint64_t prevMoveSent = s_pktBuckets[ROLPktMove].sentTotal;
@@ -34440,7 +34532,8 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
             if (postSent == preSent && postBlk > preBlk) {
                 return false;
             }
-            if (postSent == preSent && GameBootstrap_UpdatePendingAttack) {
+            if (postSent == preSent && GameBootstrap_UpdatePendingAttack &&
+                !rolCombatPacketCooldownActive([NSDate timeIntervalSinceReferenceDate])) {
                 if (g_offset_pendingTarget > 0) *(int32_t *)((uintptr_t)bootstrap + g_offset_pendingTarget) = targetKey;
                 @try { GameBootstrap_UpdatePendingAttack(bootstrap); } @catch (id ex) {}
                 postSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
@@ -34451,7 +34544,8 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
                     return false;
                 }
             }
-            if (postSent == preSent && !isDirectionalOrAreaSkill && GameBootstrap_DutySkillAction) {
+            if (postSent == preSent && !isDirectionalOrAreaSkill && GameBootstrap_DutySkillAction &&
+                !rolCombatPacketCooldownActive([NSDate timeIntervalSinceReferenceDate])) {
                 @try { GameBootstrap_DutySkillAction(bootstrap, chosenSkillId); } @catch (id ex) {}
                 postSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
                 postBlk = s_pktBuckets[ROLPktSkill].blockedBurst + s_pktBuckets[ROLPktSkill].blockedRepeat +
@@ -34490,6 +34584,10 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
             if (GameBootstrap_SelectSkillHotkey) {
                 @try { GameBootstrap_SelectSkillHotkey(bootstrap, -1); } @catch (id ex) {}
             }
+        }
+        if (!isUserManuallyInteracting() && [ROLSettings shared].isBotRunning &&
+            rolCombatPacketCooldownActive([NSDate timeIntervalSinceReferenceDate])) {
+            return false;
         }
         // Dừng dứt điểm đường chạy cũ (kể cả nhịp lùi Hit-and-Run vừa kết thúc) trước khi tung đòn đánh thường
         // để PlayerController.Step không ghi đè góc quay đi lùi ngược hướng quái!
@@ -34530,6 +34628,10 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
         // Nếu UpdatePendingAttack đang chờ _castSettleUntil (~0.20s sau khi dừng bước), chờ hết animation vung vũ khí,
         // hoặc đang tự bước 0.5 ô vào tầm cận chiến: giữ nguyên _pendingTarget = targetKey để frame kế tiếp của
         // GameBootstrap.Update() tự tung đòn có đầy đủ animation 3D + mũi tên bay, KHÔNG gửi gói SendAttack chay không hình!
+        if (!isUserManuallyInteracting() && [ROLSettings shared].isBotRunning &&
+            rolCombatPacketCooldownActive([NSDate timeIntervalSinceReferenceDate])) {
+            return false;
+        }
         // Dừng dứt điểm đường chạy cũ (kể cả nhịp lùi Hit-and-Run vừa kết thúc) trước khi tung đòn đánh thường
         // để PlayerController.Step không ghi đè góc quay đi lùi ngược hướng quái!
         if (player) {
@@ -46044,7 +46146,48 @@ static vm_address_t allocIslandPageNear(uintptr_t t, size_t pageSz, int64_t minO
         vm_address_t cand = (vm_address_t)(t + off);
         if (vm_allocate(mach_task_self(), &cand, pageSz, VM_FLAGS_FIXED) == KERN_SUCCESS) return cand;
     }
+    vm_address_t lo = (t > (uintptr_t)maxOff) ? (vm_address_t)(((t - (uintptr_t)maxOff) + pageSz - 1) & ~(pageSz - 1)) : (vm_address_t)0x100000000ULL;
+    vm_address_t hi = (vm_address_t)((t + (uintptr_t)maxOff) & ~(pageSz - 1));
+    vm_address_t cursor = lo;
+    while (cursor < hi) {
+        vm_address_t regionAddr = cursor;
+        vm_size_t regionSize = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t infoCnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t objName = MACH_PORT_NULL;
+        kern_return_t kr = vm_region_64(mach_task_self(), &regionAddr, &regionSize, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &infoCnt, &objName);
+        if (objName != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), objName);
+        if (kr == KERN_INVALID_ADDRESS) {
+            vm_address_t cand = cursor;
+            if (cand + pageSz <= hi && vm_allocate(mach_task_self(), &cand, pageSz, VM_FLAGS_FIXED) == KERN_SUCCESS) return cand;
+            break;
+        }
+        if (kr != KERN_SUCCESS) break;
+        if (regionAddr > cursor && (regionAddr - cursor) >= pageSz) {
+            vm_address_t cand = (regionAddr <= (vm_address_t)t && regionAddr - pageSz >= cursor) ? (regionAddr - pageSz) : cursor;
+            if (cand >= lo && cand + pageSz <= hi && vm_allocate(mach_task_self(), &cand, pageSz, VM_FLAGS_FIXED) == KERN_SUCCESS) {
+                return cand;
+            }
+        }
+        vm_address_t nextCursor = regionAddr + regionSize;
+        if (nextCursor <= cursor) break;
+        cursor = (nextCursor + pageSz - 1) & ~(pageSz - 1);
+    }
     return 0;
+}
+
+static bool rolCanUseDirectFarHook(const void *target) {
+    if (!target) return false;
+    const uint32_t *insns = (const uint32_t *)target;
+    for (int i = 0; i < 3; i++) {
+        uint32_t op = insns[i];
+        if (op == 0x00000000U || (op & 0xFFE0001FU) == 0xD4200000U) return false;
+        if ((op & 0xFFFFFBFFU) == 0xD65F0000U || (op & 0xFFFFFBFFU) == 0xD65F0BFFU) return false;
+        if ((op & 0xFFFFFC1FU) == 0xD65F0000U) return false;
+        if ((op & 0xFC000000U) == 0x14000000U) return false;
+        if ((op & 0xFE1FF000U) == 0xD61F0000U) return false;
+    }
+    return true;
 }
 
 static void ROL_SafeMSHookFunction(void *target, void *hook, void **orig) {
@@ -46061,7 +46204,7 @@ static void ROL_SafeMSHookFunction(void *target, void *hook, void **orig) {
 static bool ROL_SafeHook(void *target, void *hook, void **orig, const char *name) {
     if (!target || !hook || !orig || *orig) return false;
     int64_t dist = (int64_t)(uintptr_t)hook - (int64_t)(uintptr_t)target;
-    if (llabs(dist) < 0x07F00000LL) {
+    if (llabs(dist) < 0x07F80000LL) {
         ROL_SafeMSHookFunction(target, hook, orig);
         ROL_Log(@"[ROLAuto] SafeHook direct %s (%p -> %p, dist=%.1fMB)", name, target, hook, (double)dist / (1024.0 * 1024.0));
         return true;
@@ -46074,7 +46217,7 @@ static bool ROL_SafeHook(void *target, void *hook, void **orig, const char *name
 
     if (s_sharedIsland && s_sharedIslandUsed + 16 <= kPageSz) {
         int64_t dSlot = (int64_t)(uintptr_t)(s_sharedIsland + s_sharedIslandUsed) - (int64_t)(uintptr_t)target;
-        if (llabs(dSlot) < 0x07F00000LL &&
+        if (llabs(dSlot) < 0x07FF8000LL &&
             vm_protect(mach_task_self(), s_sharedIsland, kPageSz, FALSE, VM_PROT_READ | VM_PROT_WRITE) == KERN_SUCCESS) {
             slotAddr = s_sharedIsland + (vm_address_t)s_sharedIslandUsed;
             allocPage = s_sharedIsland;
@@ -46083,10 +46226,15 @@ static bool ROL_SafeHook(void *target, void *hook, void **orig, const char *name
 
     if (!slotAddr) {
         uintptr_t t = (uintptr_t)target & ~(uintptr_t)(kPageSz - 1);
-        allocPage = allocIslandPageNear(t, kPageSz, 0x00040000LL, 0x07F00000LL, 0x10000LL);
-        if (!allocPage) allocPage = allocIslandPageNear(t, kPageSz, 0x00010000LL, 0x07F40000LL, kPageSz);
+        allocPage = allocIslandPageNear(t, kPageSz, 0x00040000LL, 0x07FF0000LL, 0x10000LL);
+        if (!allocPage) allocPage = allocIslandPageNear(t, kPageSz, 0x00010000LL, 0x07FF8000LL, kPageSz);
         if (!allocPage) {
-            ROL_Log(@"[ROLAuto] ⚠️ SafeHook SKIPPED %s (%p -> %p, dist=%.1fMB, no free island)", name, target, hook, (double)dist / (1024.0 * 1024.0));
+            if (rolCanUseDirectFarHook(target)) {
+                ROL_SafeMSHookFunction(target, hook, orig);
+                ROL_Log(@"[ROLAuto] SafeHook direct-far %s (%p -> %p, dist=%.1fMB)", name, target, hook, (double)dist / (1024.0 * 1024.0));
+                return true;
+            }
+            ROL_Log(@"[ROLAuto] ⚠️ SafeHook SKIPPED %s (%p -> %p, dist=%.1fMB, short fn & no island)", name, target, hook, (double)dist / (1024.0 * 1024.0));
             return false;
         }
         slotAddr = allocPage;
@@ -46104,6 +46252,11 @@ static bool ROL_SafeHook(void *target, void *hook, void **orig, const char *name
         if (slotAddr == allocPage) {
             vm_deallocate(mach_task_self(), allocPage, kPageSz);
             if (s_sharedIsland == allocPage) { s_sharedIsland = 0; s_sharedIslandUsed = 0; }
+        }
+        if (rolCanUseDirectFarHook(target)) {
+            ROL_SafeMSHookFunction(target, hook, orig);
+            ROL_Log(@"[ROLAuto] SafeHook direct-far(kr=%d) %s (%p -> %p, dist=%.1fMB)", krX, name, target, hook, (double)dist / (1024.0 * 1024.0));
+            return true;
         }
         ROL_Log(@"[ROLAuto] ⚠️ SafeHook vm_protect(RX) failed for %s: kr=%d", name, krX);
         return false;
@@ -48696,6 +48849,8 @@ static BOOL setup_game_hooks() {
             {"ScanSoftChangeable",   1, (void *)hook_AntiCheatEnv_Noop2,             (void **)&orig_AntiCheatEnv_ScanSoft},
             {"SetInputProbeAllowed", 1, (void *)hook_AntiCheatEnv_SetInputProbeAllowed, (void **)&orig_AntiCheatEnv_SetInputProbeAllowed},
             {"SetBootProbeAllowed",  1, (void *)hook_AntiCheatEnv_SetBootProbeAllowed,  (void **)&orig_AntiCheatEnv_SetBootProbeAllowed},
+            {"StartScan",            0, (void *)hook_AntiCheatEnv_Noop1,             (void **)&orig_AntiCheatEnv_StartScan},
+            {"Tick",                 0, (void *)hook_AntiCheatEnv_Noop1,             (void **)&orig_AntiCheatEnv_Tick},
         };
         int acHookedCount = 0;
         for (size_t i = 0; i < sizeof(acHooks) / sizeof(acHooks[0]); i++) {
@@ -48729,7 +48884,18 @@ static BOOL setup_game_hooks() {
         if (auditFn && !orig_AntiCheatAudit_TryDequeue) {
             ROL_SafeHook(auditFn, (void *)hook_AntiCheatAudit_TryDequeue, (void **)&orig_AntiCheatAudit_TryDequeue, "AntiCheatAudit.TryDequeue");
         }
-        ROL_Log(@"[ROLStealth] ✅ AntiCheatAudit filtered (TryDequeue=%p)", orig_AntiCheatAudit_TryDequeue);
+        const MethodInfo *mAuditScan = p_il2cpp_class_get_method_from_name(acAuditClass, "ScanThread", 0);
+        void *auditScanFn = mAuditScan ? *(void **)mAuditScan : NULL;
+        if (auditScanFn && !orig_AntiCheatAudit_ScanThread) {
+            ROL_SafeHook(auditScanFn, (void *)hook_AntiCheatEnv_Noop1, (void **)&orig_AntiCheatAudit_ScanThread, "AntiCheatAudit.ScanThread");
+        }
+        const MethodInfo *mAuditTick = p_il2cpp_class_get_method_from_name(acAuditClass, "Tick", 0);
+        void *auditTickFn = mAuditTick ? *(void **)mAuditTick : NULL;
+        if (auditTickFn && !orig_AntiCheatAudit_Tick) {
+            ROL_SafeHook(auditTickFn, (void *)hook_AntiCheatEnv_Noop1, (void **)&orig_AntiCheatAudit_Tick, "AntiCheatAudit.Tick");
+        }
+        ROL_Log(@"[ROLStealth] ✅ AntiCheatAudit filtered (TryDequeue=%p, ScanThread=%p, Tick=%p)",
+                orig_AntiCheatAudit_TryDequeue, orig_AntiCheatAudit_ScanThread, orig_AntiCheatAudit_Tick);
     }
 
     Il2CppClass *acLoginClass = p_il2cpp_class_from_name(image, "WorldOfMu.Net", "MuLoginClient");
@@ -48942,6 +49108,9 @@ static BOOL setup_game_hooks() {
     const MethodInfo *mOnGui = p_il2cpp_class_get_method_from_name(bootstrapClass, "OnGUI", 0);
     if (mOnGui && *(void **)mOnGui && !orig_GameBootstrap_OnGUI) {
         ROL_SafeHook(*(void **)mOnGui, (void *)hook_GameBootstrap_OnGUI, (void **)&orig_GameBootstrap_OnGUI, "GameBootstrap.OnGUI");
+    }
+    if (GameBootstrap_UpdatePendingAttack && !orig_GameBootstrap_UpdatePendingAttack) {
+        ROL_SafeHook((void *)GameBootstrap_UpdatePendingAttack, (void *)hook_GameBootstrap_UpdatePendingAttack, (void **)&orig_GameBootstrap_UpdatePendingAttack, "GameBootstrap.UpdatePendingAttack");
     }
     g_hooks_installed = YES;
     ROL_Log(@"[ROLAuto] >>> GameBootstrap.Update HOOK INSTALLED SUCCESSFULLY! <<<");
