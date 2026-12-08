@@ -22725,6 +22725,58 @@ static int resolveNpcRuntimeIndex(void *self, int monType1, int monType2, TileCo
             }
         }
     }
+    static NSTimeInterval s_lastNpcMissDump = 0;
+    NSTimeInterval nowMiss = [NSDate timeIntervalSinceReferenceDate];
+    if (nowMiss - s_lastNpcMissDump >= 4.5) {
+        s_lastNpcMissDump = nowMiss;
+        NSMutableString *nearStr = [NSMutableString string];
+        if (g_offset_talkNear > 0) {
+            void *talkNear = *(void **)((uintptr_t)self + g_offset_talkNear);
+            if (talkNear && (uintptr_t)talkNear > 0x100000000) {
+                int count = *(int *)((uintptr_t)talkNear + 0x18);
+                void *itemsArray = *(void **)((uintptr_t)talkNear + 0x10);
+                if (itemsArray && count > 0 && count < 20) {
+                    for (int i = 0; i < count; i++) {
+                        uintptr_t elem = (uintptr_t)itemsArray + 0x20 + (i * 24);
+                        int idx = *(int *)elem;
+                        void *nameObj = *(void **)(elem + 8);
+                        NSString *name = @"";
+                        if (nameObj && p_il2cpp_string_chars && p_il2cpp_string_length) {
+                            int len = p_il2cpp_string_length(nameObj);
+                            if (len > 0 && len < 64) name = [NSString stringWithCharacters:p_il2cpp_string_chars(nameObj) length:len];
+                        }
+                        [nearStr appendFormat:@"[%d:'%@'] ", idx, name];
+                    }
+                }
+            }
+        }
+        NSMutableString *mgrStr = [NSMutableString string];
+        if (npcMgr && (uintptr_t)npcMgr > 0x100000000) {
+            void *dict = *(void **)((uintptr_t)npcMgr + 0x60);
+            if (dict) {
+                int count = *(int *)((uintptr_t)dict + 0x20);
+                void *entries = *(void **)((uintptr_t)dict + 0x18);
+                int dumped = 0;
+                if (entries && count > 0 && count < 3000) {
+                    for (int i = 0; i < count && dumped < 20; i++) {
+                        uintptr_t entry = (uintptr_t)entries + 0x20 + (i * 24);
+                        if (*(int *)entry < 0) continue;
+                        int key = *(int *)(entry + 8);
+                        int monType = NpcManager_MonTypeOf ? NpcManager_MonTypeOf(npcMgr, key) : -1;
+                        int tx = 0, ty = 0;
+                        bool hasTile = (NpcManager_TryGetTile ? NpcManager_TryGetTile(npcMgr, key, &tx, &ty) : false);
+                        bool isPl = (NpcManager_IsPlayerIndex ? NpcManager_IsPlayerIndex(npcMgr, key) : false);
+                        if (!isPl && (monType >= 200 || (hasTile && abs(tx - hint.x) <= 45 && abs(ty - hint.y) <= 45))) {
+                            [mgrStr appendFormat:@"(k=%d,t=%d,%d,%d) ", key, monType, tx, ty];
+                            dumped++;
+                        }
+                    }
+                }
+            }
+        }
+        ROL_Log(@"[ROLAuto %@] ❌ Không tìm thấy NPC(%d) quanh (%d,%d) r=%d | talkNear={%@} | npcs={%@}",
+                logTag, monType1, hint.x, hint.y, radius, nearStr, mgrStr);
+    }
     return -1;
 }
 
@@ -44031,6 +44083,11 @@ run_main_fsm:
                     } else {
                         s_hasCheckedDeviasZiennaNpc = true;
                         s_devGearVisitedMask |= 1;
+                        if (s_gearShopFailedOrTimedOut && !s_gearShopItemsLoaded) {
+                            s_ziennaHasArmor = false;
+                            s_ziennaHasBrass = false;
+                            s_ziennaHasTigerBow = false;
+                        }
                     }
 
                     int dkMinTierSt5 = getDkEquippedMinShopArmorTier(login, NULL);
@@ -44044,11 +44101,13 @@ run_main_fsm:
                     bool wantFinalAtShop = (!dualFinalSt5 && getDkShop1HSwordRank(s_dkTopShop1HSub) >= 50 && heroStrSt5 >= s_dkTopShop1HReqStr && heroAgiSt5 >= s_dkTopShop1HReqAgi);
                     bool dkWpnNeedsMore = wantSerpentAtShop || wantFinalAtShop || !s_hanzoHasScannedWeapons || !hasHeroUpgradedWeapon(self, NULL);
 
+                    bool ziennaOpenFailed = (s_gearShopTargetMap == 2 && s_gearShopFailedOrTimedOut && !s_gearShopItemsLoaded);
+                    bool allowLorChain = (!s_gearShopFailedOrTimedOut || ziennaOpenFailed);
                     int minGoldForHanzoChain = wantFinalAtShop ? 90000 : (wantSerpentAtShop ? 45000 : 8000);
-                    bool chainToHanzo = (!s_gearShopFailedOrTimedOut && !(s_lorGearVisitedMask & 4) && dkWpnNeedsMore &&
+                    bool chainToHanzo = (allowLorChain && !(s_lorGearVisitedMask & 4) && dkWpnNeedsMore &&
                                          heroStrSt5 >= 55 && curGoldStage5 >= minGoldForHanzoChain && (!s_hanzoHasScannedWeapons || s_hanzoHasWeapons));
-                    bool chainToHerald = (!s_gearShopFailedOrTimedOut && !(s_lorGearVisitedMask & 1) &&
-                                          (dkArmorNeedsScale || (dkArmorNeedsBrass && s_lorHasBrass) || (!dualSerpentSt5 && s_dkSerpentNpcId == 248)) &&
+                    bool chainToHerald = (allowLorChain && !(s_lorGearVisitedMask & 1) &&
+                                          (dkArmorNeedsScale || (dkArmorNeedsBrass && (!s_hasCheckedLorenciaGearNpcs || s_lorHasBrass)) || (!dualSerpentSt5 && s_dkSerpentNpcId == 248)) &&
                                           curGoldStage5 >= 8000 && (!s_hasCheckedLorenciaGearNpcs || s_heraldHasWeapons || s_heraldHasArmor));
                     bool chainToAlex = (!s_gearShopFailedOrTimedOut && !(s_lorGearVisitedMask & 2) &&
                                         !s_heraldHasArmor && !s_hanzoHasWeapons &&
@@ -44057,7 +44116,7 @@ run_main_fsm:
                     bool chainToZiennaBrass = (!s_gearShopFailedOrTimedOut && s_gearShopTargetMap == 0 && !(s_devGearVisitedMask & 1) &&
                                                dkArmorNeedsBrass && !s_lorHasBrass && heroStrSt5 >= 134 && heroAgiSt5 >= 54 && curGoldStage5 >= 85000 &&
                                                (!s_hasCheckedDeviasZiennaNpc || s_ziennaHasBrass));
-                    bool timedOutLor = s_gearShopFailedOrTimedOut;
+                    bool timedOutLor = (s_gearShopFailedOrTimedOut && !ziennaOpenFailed);
                     s_gearShopFailedOrTimedOut = false;
                     if (chainToHanzo) {
                         s_hasVisitedHanzoOnce = true;
@@ -44134,11 +44193,31 @@ run_main_fsm:
                 int elfStr5 = (login && (uintptr_t)login > 0x100000000) ? ((g_offset_login_str > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_str) : *(int32_t *)((uintptr_t)login + 0x4d4)) : 0;
                 int elfAgi5 = (login && (uintptr_t)login > 0x100000000) ? ((g_offset_login_agi > 0) ? *(int32_t *)((uintptr_t)login + g_offset_login_agi) : *(int32_t *)((uintptr_t)login + 0x4d8)) : 0;
                 bool elfNeedsTigerBow5 = (eqSubNowElf5 < 0 || eqSubNowElf5 < 4 || eqSubNowElf5 == 11) && (elfAgi5 >= 140 && (elfStr5 == 0 || elfStr5 >= 56) && curGoldStage5 >= 75000);
-                if (s_gearShopTargetMap == 2) s_devGearVisitedMask |= 2;
+                if (s_gearShopTargetMap == 2) {
+                    s_devGearVisitedMask |= 2;
+                    s_hasCheckedDeviasZiennaNpc = true;
+                    if (s_gearShopFailedOrTimedOut && !s_gearShopItemsLoaded) {
+                        s_ziennaHasArmor = false;
+                        s_ziennaHasBrass = false;
+                        s_ziennaHasTigerBow = false;
+                    }
+                }
+                bool ziennaElfOpenFailed = (s_gearShopTargetMap == 2 && s_gearShopTargetNpc == 246 && s_gearShopFailedOrTimedOut && !s_gearShopItemsLoaded);
+                bool chainElfFallbackEo = (ziennaElfOpenFailed && !s_hasCheckedEoShopNpc);
                 bool chainElfToZienna = (!s_gearShopFailedOrTimedOut && s_gearShopTargetNpc == 243 && elfNeedsTigerBow5 && !s_eoHasTigerBow && !(s_devGearVisitedMask & 2) && (!s_hasCheckedDeviasZiennaNpc || s_ziennaHasTigerBow));
                 bool shouldChainToLalaArmor = (!s_gearShopFailedOrTimedOut && (s_gearShopTargetNpc == 243 || s_gearShopTargetNpc == 246) && !s_eoShopHasArmor && (!s_hasCheckedLalaShopNpc || s_lalaHasArmor) && curGoldStage5 >= 1000);
-                bool timedOutElf = s_gearShopFailedOrTimedOut;
+                bool timedOutElf = (s_gearShopFailedOrTimedOut && !ziennaElfOpenFailed);
                 s_gearShopFailedOrTimedOut = false;
+                if (chainElfFallbackEo) {
+                    s_gearShopTargetMap = 3;
+                    s_gearShopTargetNpc = 243;
+                    s_gearBuyingStartTime = 0;
+                    s_gearBuyingStage = 0;
+                    g_botState = ROLBotStateGoingToGearShop;
+                    g_statusText = @"🏹 Không thấy Zienna Devias -> Sang Eo (Noria) kiểm tra Tiger Bow!";
+                    ROL_Log(@"[ROLAuto GearShop] Zienna Devias không mở được -> Elf chuyển sang Eo the Craftsman (Noria) kiểm tra Tiger Bow!");
+                    break;
+                }
                 if (chainElfToZienna) {
                     s_gearShopTargetMap = 2;
                     s_gearShopTargetNpc = 246;
