@@ -25,6 +25,8 @@
 #import <sys/utsname.h>
 #import <sys/sysctl.h>
 #import <sys/mount.h>
+#import <sys/statvfs.h>
+#import <dirent.h>
 #import <mach/machine.h>
 #import <fcntl.h>
 #import <errno.h>
@@ -6328,6 +6330,7 @@ static volatile uint64_t s_blockedOptionCount = 0;
 static volatile uint64_t s_blockedStealthProbeCount = 0;
 static volatile BOOL s_ufNativeEnvHooked = NO;
 static NSString *s_lastBlockedNetEvent = @"";
+static bool s_cachedInParty = false;
 
 // Kiểm tra nhanh ngân sách gửi gói trước khi thao tác cục bộ (không ghi nhận là bị chặn flood)
 static inline bool rolPktCanAttemptQuick(ROLPktKind kind, NSTimeInterval now) {
@@ -6336,12 +6339,37 @@ static inline bool rolPktCanAttemptQuick(ROLPktKind kind, NSTimeInterval now) {
     if (b->nextAllowedAt > 0.0 && now < b->nextAllowedAt) return false;
     if (kind == ROLPktMove) {
         ROLHumanPersona p = getHumanPersona([ROLSettings shared]);
-        uint32_t w3 = (p.archetype == ROLArchetypeAgileTapper) ? 4u : 4u;
+        uint32_t w3 = 4u;
         uint32_t w10 = (p.archetype == ROLArchetypeCautiousKiter) ? 9u : ((p.archetype == ROLArchetypeAgileTapper) ? 12u : 10u);
         if (rolPktCountInWindow(b, now, 3.0) >= w3) return false;
         if (rolPktCountInWindow(b, now, 10.0) >= w10) return false;
+    } else if (kind == ROLPktItemGet) {
+        if (rolPktCountInWindow(b, now, 3.0) >= 4u) return false;
+        if (rolPktCountInWindow(b, now, 10.0) >= 12u) return false;
+    } else if (kind == ROLPktItemUse) {
+        if (rolPktCountInWindow(b, now, 3.0) >= 3u) return false;
+        if (rolPktCountInWindow(b, now, 10.0) >= 8u) return false;
+    } else if (kind == ROLPktMoveStop || kind == ROLPktMoveStopNow) {
+        if (rolPktCountInWindow(b, now, 3.0) >= 4u) return false;
+        if (rolPktCountInWindow(b, now, 10.0) >= 10u) return false;
     }
     return true;
+}
+
+static inline bool rolPktCanAttemptSig(ROLPktKind kind, uint64_t sig, NSTimeInterval repeatSec, NSTimeInterval now) {
+    if (!rolPktCanAttemptQuick(kind, now)) return false;
+    const ROLPktBucket *b = &s_pktBuckets[kind];
+    if (repeatSec > 0.0 && b->lastSentAt > 0.0 && b->lastSig == sig && (now - b->lastSentAt) < repeatSec) {
+        return false;
+    }
+    return true;
+}
+
+static inline bool rolCombatPacketCooldownActive(NSTimeInterval now) {
+    if (s_nextAnyCombatPktAt > 0.0 && now < s_nextAnyCombatPktAt) return true;
+    return (!rolPktCanAttemptQuick(ROLPktSkill, now) ||
+            !rolPktCanAttemptQuick(ROLPktDurationSkill, now) ||
+            !rolPktCanAttemptQuick(ROLPktAttack, now));
 }
 
 // Phân phối phản xạ bất đối xứng (Lệch phải tự nhiên theo từng máy + seed cá tính riêng)
@@ -6473,8 +6501,8 @@ static bool rolPacketGuardAllow(ROLPktKind kind, uint64_t sig, bool allowManualB
             win10Max = 8u;
             break;
         case ROLPktItemGet:
-            repeatSec = rolHumanRand(0.65, 1.15) * ts;
-            minGapSec = (double)p.lootReactBaseSec * rolHumanRand(0.78, 1.22);
+            repeatSec = (s_cachedInParty ? rolHumanRand(0.55, 0.88) : rolHumanRand(0.75, 1.18)) * ts;
+            minGapSec = (double)p.lootReactBaseSec * rolHumanRand(0.74, 1.15);
             win3Max = 4u;
             win10Max = 12u;
             break;
@@ -6569,10 +6597,21 @@ static bool rolPacketGuardAllow(ROLPktKind kind, uint64_t sig, bool allowManualB
         double meanD = sumD * 0.25;
         double fullMeanMs = 0.0, fullCv = 1.0;
         rolPktComputeDtStats(b, &fullMeanMs, &fullCv);
-        bool tooUniform4 = (meanD > 0.05 && meanD < 1.60 && (maxD - minD) < 0.052);
-        bool tooLowCv = (fullMeanMs > 75.0 && fullMeanMs < 2400.0 && fullCv < 0.145);
+        bool tooUniform4 = (meanD > 0.05 && meanD < 1.60 && (maxD - minD) < 0.075);
+        bool tooLowCv = (fullMeanMs > 75.0 && fullMeanMs < 2400.0 && fullCv < 0.165);
         if (tooUniform4 || tooLowCv) {
-            extraAntiMetro = rolHumanAsymRand(0.075, 0.265, p.seed ^ (uint32_t)(b->sentTotal * 2654435761u)) * ts;
+            // Neo thêm độ trễ tỷ lệ thuận theo chu kỳ nhịp hiện tại (~12..44% nhịp gốc) để phá thực sự chuỗi đánh đều (như 933ms cố định)
+            double refMeanSec = (fullMeanMs > 10.0) ? (fullMeanMs * 0.001) : meanD;
+            if (refMeanSec < 0.18) refMeanSec = 0.18;
+            if (refMeanSec > 1.25) refMeanSec = 1.25;
+            uint32_t metroSeed = p.seed ^ (uint32_t)(b->sentTotal * 2654435761u);
+            double desiredGap = refMeanSec * rolHumanAsymRand(1.12, 1.44, metroSeed);
+            if (fullCv < 0.095 && (b->sentTotal % 7u) == 3u) {
+                desiredGap = refMeanSec * rolHumanAsymRand(1.38, 1.72, metroSeed ^ 0x9E3779B9u);
+            }
+            double rawJitter = rolHumanAsymRand(0.085, 0.285, metroSeed) * ts;
+            extraAntiMetro = fmax(rawJitter, desiredGap - minGapSec);
+            if (extraAntiMetro > 0.88) extraAntiMetro = 0.88;
             b->blockedMetronome++;
         }
     }
@@ -6591,8 +6630,8 @@ static bool rolPacketGuardAllow(ROLPktKind kind, uint64_t sig, bool allowManualB
             uint32_t spanS = p.breatherSpanShots > 0 ? p.breatherSpanShots : 10u;
             s_combatNextBreatherAt = minS + arc4random_uniform(spanS + 1u);
             double breathBase = (p.archetype == ROLArchetypeBurstAndRest)
-                ? rolHumanAsymRand(0.16, 0.34, p.seed)
-                : rolHumanAsymRand(0.08, 0.20, p.seed);
+                ? rolHumanAsymRand(0.18, 0.42, p.seed)
+                : rolHumanAsymRand(0.10, 0.26, p.seed);
             extraAntiMetro += breathBase * ts;
         }
     }
@@ -8256,7 +8295,6 @@ static void (*orig_MuLoginClient_OnTradeResult)(void *client, uint64_t a1, void 
 
 // Forward declarations for trade/party helpers used in hooks below
 static NSDictionary *getInventoryLootSummary(void *self);
-static bool s_cachedInParty = false;
 
 // Kiểm tra Nhẫn / Dây chuyền có dòng tự động hồi phục +3% (max opt tự nhiên trở lên: opt3 >= 3)
 static inline bool isMaxOptRingOrPendant(int cat, int sub, const uint8_t *raw) {
@@ -9605,7 +9643,6 @@ static void (*orig_MuLoginClient_SendMultiAttack)(void *client, uintptr_t a1, ui
 static void hook_MuLoginClient_SendMultiAttack(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3, void *methodInfo) {
     uint64_t sig = ((uint64_t)(a1 & 0xFFFFu) << 16) ^ (uint64_t)(a2 & 0xFFFFu);
     if (!rolPacketGuardAllow(ROLPktMultiAttack, sig, true)) return;
-    emitCorrelatedHumanInput(0, 0.0f, 0.0f);
     if (orig_MuLoginClient_SendMultiAttack) orig_MuLoginClient_SendMultiAttack(client, a1, a2, a3, methodInfo);
 }
 
@@ -14638,9 +14675,11 @@ static int scanGroundDrops(
             }
         }
     }
-    if (bestImmKey >= 0 && (now - s_lastImmediatePickupRequest >= s_nextImmPickupGap)) {
+    NSTimeInterval sameKeyGuard = inPartyNow ? 0.58 : 0.85;
+    if (bestImmKey >= 0 && (now - s_lastImmediatePickupRequest >= s_nextImmPickupGap) &&
+        rolPktCanAttemptSig(ROLPktItemGet, (uint64_t)(uint32_t)bestImmKey, sameKeyGuard, now)) {
         ROLDropAttempt *att = getDropAttemptSlot(bestImmKey, true);
-        double sameKeyCd = inPartyNow ? rolHumanRand(0.22, 0.36) : rolHumanRand(0.32, 0.52);
+        double sameKeyCd = inPartyNow ? rolHumanRand(0.58, 0.90) : rolHumanRand(0.85, 1.25);
         bool sameKeyCooling = (att && att->lastAttempt > 0 && (now - att->lastAttempt < sameKeyCd));
         if (!sameKeyCooling) {
             if (att) {
@@ -16566,6 +16605,12 @@ static FILE *(*orig_fopen)(const char *path, const char *mode) = NULL;
 static int (*orig_link)(const char *path1, const char *path2) = NULL;
 static int (*orig_symlink)(const char *path1, const char *path2) = NULL;
 static int (*orig_statfs)(const char *path, struct statfs *buf) = NULL;
+static int (*orig_statvfs)(const char *path, struct statvfs *buf) = NULL;
+static int (*orig_open)(const char *path, int oflag, ...) = NULL;
+static DIR *(*orig_opendir)(const char *name) = NULL;
+static struct dirent *(*orig_readdir)(DIR *dirp) = NULL;
+static char *(*orig_realpath)(const char *file_name, char *resolved_name) = NULL;
+static int (*orig_dladdr)(const void *addr, Dl_info *info) = NULL;
 static char *(*orig_uf_collectEnvIssues)(int includeDbg) = NULL;
 static void *(*orig_AntiCheatEnv_GetNativeProbeStr)(int flags, void *methodInfo) = NULL;
 
@@ -16670,6 +16715,7 @@ static char *hook_uf_collectEnvIssues(int includeDbg) {
 static void *(*orig_AntiCheatEnv_GetSummary)(void *methodInfo) = NULL;
 static bool (*orig_AntiCheatEnv_GetHasHardSignal)(void *methodInfo) = NULL;
 static bool (*orig_AntiCheatEnv_GetKickLikely)(void *methodInfo) = NULL;
+static bool (*orig_AntiCheatEnv_GetScanDone)(void *methodInfo) = NULL;
 static bool (*orig_AntiCheatEnv_TryTake)(void *outResult, void *methodInfo) = NULL;
 static bool (*orig_AntiCheatEnv_TryTakePreLogin)(void *outResult, void *methodInfo) = NULL;
 static void (*orig_AntiCheatEnv_ScanIos)(void *list, int flags, void *methodInfo) = NULL;
@@ -16696,6 +16742,9 @@ static void *hook_AntiCheatEnv_GetSummary(void *methodInfo) {
 }
 static bool hook_AntiCheatEnv_ReturnFalse(void *methodInfo) {
     return false;
+}
+static bool hook_AntiCheatEnv_ReturnTrue(void *methodInfo) {
+    return true;
 }
 static bool hook_AntiCheatEnv_TryTakeClean(void *outResult, void *methodInfo) {
     if (outResult) memset(outResult, 0, 16);
@@ -17189,6 +17238,107 @@ static int hook_statfs(const char *path, struct statfs *buf) {
     return rc;
 }
 
+static int hook_statvfs(const char *path, struct statvfs *buf) {
+    int rc = orig_statvfs ? orig_statvfs(path, buf) : -1;
+    if (rc == 0 && buf && !isCallerInOwnDylib(__builtin_return_address(0)) && isCallerInUnityFramework(__builtin_return_address(0))) {
+        ROLSettings *cfg = s_globalSettings ?: [ROLSettings shared];
+        uint64_t totalB = 0, freeB = 0;
+        rolComputeSpoofedDiskBytes(cfg, &totalB, &freeB);
+        unsigned long bsize = (buf->f_frsize > 0) ? buf->f_frsize : ((buf->f_bsize > 0) ? buf->f_bsize : 4096UL);
+        buf->f_blocks = (fsblkcnt_t)(totalB / (uint64_t)bsize);
+        buf->f_bfree = (fsblkcnt_t)(freeB / (uint64_t)bsize);
+        buf->f_bavail = (fsblkcnt_t)(freeB / (uint64_t)bsize);
+    }
+    return rc;
+}
+
+static int hook_open(const char *path, int oflag, ...) {
+    mode_t mode = 0;
+    if (oflag & O_CREAT) {
+        va_list ap;
+        va_start(ap, oflag);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    if (path && !isCallerInOwnDylib(__builtin_return_address(0))) {
+        if (isHiddenTweakOrJbToken(path)) {
+            __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+            errno = ENOENT;
+            return -1;
+        }
+        bool isWriteFlag = ((oflag & (O_WRONLY | O_RDWR | O_CREAT | O_APPEND | O_TRUNC)) != 0);
+        if (isWriteFlag && isOutsideAppContainerWritePath(path) && strstr(path, ".txt") != NULL) {
+            __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+            errno = EPERM;
+            return -1;
+        }
+    }
+    if (!orig_open) { errno = ENOSYS; return -1; }
+    return (oflag & O_CREAT) ? orig_open(path, oflag, mode) : orig_open(path, oflag);
+}
+
+static DIR *hook_opendir(const char *name) {
+    if (name && !isCallerInOwnDylib(__builtin_return_address(0)) && isHiddenTweakOrJbToken(name)) {
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+        errno = ENOENT;
+        return NULL;
+    }
+    return orig_opendir ? orig_opendir(name) : NULL;
+}
+
+static struct dirent *hook_readdir(DIR *dirp) {
+    if (!orig_readdir) return NULL;
+    if (isCallerInOwnDylib(__builtin_return_address(0)) || !isCallerInUnityFramework(__builtin_return_address(0))) {
+        return orig_readdir(dirp);
+    }
+    struct dirent *ent = NULL;
+    while ((ent = orig_readdir(dirp)) != NULL) {
+        if (ent->d_name[0] && isHiddenTweakOrJbToken(ent->d_name)) {
+            __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+            continue;
+        }
+        return ent;
+    }
+    return NULL;
+}
+
+static char *hook_realpath(const char *file_name, char *resolved_name) {
+    if (file_name && !isCallerInOwnDylib(__builtin_return_address(0)) && isHiddenTweakOrJbToken(file_name)) {
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+        errno = ENOENT;
+        return NULL;
+    }
+    char *res = orig_realpath ? orig_realpath(file_name, resolved_name) : NULL;
+    if (res && !isCallerInOwnDylib(__builtin_return_address(0)) && isHiddenTweakOrJbToken(res)) {
+        __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+        if (!resolved_name) free(res);
+        else resolved_name[0] = '\0';
+        errno = ENOENT;
+        return NULL;
+    }
+    return res;
+}
+
+static int hook_dladdr(const void *addr, Dl_info *info) {
+    int rc = orig_dladdr ? orig_dladdr(addr, info) : 0;
+    if (rc != 0 && info && !isCallerInOwnDylib(__builtin_return_address(0)) && isCallerInUnityFramework(__builtin_return_address(0))) {
+        uintptr_t ra = rolStripPtrAuth((void *)addr);
+        bool inOwnRange = (s_myImageStart != 0 && ra >= s_myImageStart && ra < s_myImageEnd);
+        bool badFname = (info->dli_fname && (isHiddenTweakOrJbToken(info->dli_fname) ||
+            (s_ufBundlePrefixLen > 0 && strncmp(info->dli_fname, s_ufBundlePrefix, s_ufBundlePrefixLen) == 0 &&
+             strstr(info->dli_fname, "UnityFramework") == NULL && strstr(info->dli_fname, "RealmofLegends") == NULL)));
+        if (inOwnRange || badFname) {
+            __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
+            info->dli_fname = "/usr/lib/libSystem.B.dylib";
+            info->dli_sname = "_objc_msgSend";
+            info->dli_saddr = (void *)addr;
+        } else if (info->dli_sname && isHiddenTweakOrJbToken(info->dli_sname)) {
+            info->dli_sname = "_objc_msgSend";
+        }
+    }
+    return rc;
+}
+
 static void hookPendingUnityEnvFnIfReady(void) {
     if (s_ufPendingEnvFn && !orig_uf_collectEnvIssues) {
         uintptr_t target = s_ufPendingEnvFn;
@@ -17298,6 +17448,30 @@ static void installAntiCheatStealthHooks(void) {
     if (statfsPtr && !orig_statfs) {
         MSHookFunction(statfsPtr, (void *)hook_statfs, (void **)&orig_statfs);
     }
+    void *statvfsPtr = dlsym(RTLD_DEFAULT, "statvfs");
+    if (statvfsPtr && !orig_statvfs) {
+        MSHookFunction(statvfsPtr, (void *)hook_statvfs, (void **)&orig_statvfs);
+    }
+    void *openPtr = dlsym(RTLD_DEFAULT, "open");
+    if (openPtr && !orig_open) {
+        MSHookFunction(openPtr, (void *)hook_open, (void **)&orig_open);
+    }
+    void *opendirPtr = dlsym(RTLD_DEFAULT, "opendir");
+    if (opendirPtr && !orig_opendir) {
+        MSHookFunction(opendirPtr, (void *)hook_opendir, (void **)&orig_opendir);
+    }
+    void *readdirPtr = dlsym(RTLD_DEFAULT, "readdir");
+    if (readdirPtr && !orig_readdir) {
+        MSHookFunction(readdirPtr, (void *)hook_readdir, (void **)&orig_readdir);
+    }
+    void *realpathPtr = dlsym(RTLD_DEFAULT, "realpath$DARWIN_EXTSN") ?: dlsym(RTLD_DEFAULT, "realpath");
+    if (realpathPtr && !orig_realpath) {
+        MSHookFunction(realpathPtr, (void *)hook_realpath, (void **)&orig_realpath);
+    }
+    void *dladdrPtr = dlsym(RTLD_DEFAULT, "dladdr");
+    if (dladdrPtr && !orig_dladdr) {
+        MSHookFunction(dladdrPtr, (void *)hook_dladdr, (void **)&orig_dladdr);
+    }
     void *mtlCreatePtr = dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice");
     if (mtlCreatePtr && !orig_MTLDevice_name) {
         typedef id (*MTLCreateFn)(void);
@@ -17337,7 +17511,7 @@ static void installAntiCheatStealthHooks(void) {
             method_setImplementation(mCanOpen, (IMP)hook_UIApplication_canOpenURL);
         }
     }
-    ROL_Log(@"[ROLStealth] ✅ Installed OS stealth hooks (_dyld/getenv/fork/sysctl/access/stat/lstat/fopen/link/NSFM/canOpenURL/frida-port) + ufRange=0x%lx..0x%lx nativeHook=%p",
+    ROL_Log(@"[ROLStealth] ✅ Installed OS stealth hooks (_dyld/dladdr/open/opendir/readdir/realpath/statvfs/getenv/fork/sysctl/access/stat/lstat/fopen/link/NSFM/canOpenURL) + ufRange=0x%lx..0x%lx nativeHook=%p",
             (unsigned long)s_ufTextStart, (unsigned long)s_ufTextEnd, orig_uf_collectEnvIssues);
 }
 
@@ -18003,30 +18177,30 @@ static void emitCorrelatedHumanInput(int actionKind, float dirX, float dirY) {
         s_corrAttentionWave = (float)rolHumanRand(0.68, 1.45);
     }
     double bioTempo = (double)p.tempoScale * (double)bio.reactionMult;
-    if (now - s_lastAnyCorrAt < (0.42 * bioTempo * rolHumanRand(0.82, 1.54))) return;
+    if (now - s_lastAnyCorrAt < (0.28 * bioTempo * rolHumanRand(0.82, 1.48))) return;
     if (now < s_nextCorrAllowedAt[actionKind]) return;
 
-    double baseGap = (actionKind == 0) ? 2.1 :
-                     ((actionKind == 1) ? 2.9 :
-                     ((actionKind == 2) ? 1.7 :
-                     ((actionKind == 3) ? 2.5 : 2.0)));
-    float effTouchScale = fmaxf(0.14f, p.touchDensityScale * bio.touchDensityMult * s_corrAttentionWave);
+    double baseGap = (actionKind == 0) ? 1.05 :
+                     ((actionKind == 1) ? 1.35 :
+                     ((actionKind == 2) ? 0.88 :
+                     ((actionKind == 3) ? 1.45 : 1.15)));
+    float effTouchScale = fmaxf(0.18f, p.touchDensityScale * bio.touchDensityMult * s_corrAttentionWave);
     // Tạo sóng biến thiên phi tuyến theo từng chùm thao tác để khoảng cách chạm không bao giờ đều đặn cố định
-    double waveMult = rolHumanRand(0.62, 1.92);
-    double dynMinGap = (baseGap * waveMult * bioTempo) / (double)fmaxf(0.42f, effTouchScale);
+    double waveMult = rolHumanRand(0.62, 1.85);
+    double dynMinGap = (baseGap * waveMult * bioTempo) / (double)fmaxf(0.55f, effTouchScale);
 
     // Xác suất phát cử chỉ biến thiên theo cả persona.seed, giờ trong ngày lẫn nhịp sinh học
     uint32_t hourBucket = (uint32_t)((long long)[[NSDate date] timeIntervalSince1970] / 3600LL);
     uint32_t mixSeed = rolHashMix32(p.seed ^ (hourBucket * 0x517CC1B7u) ^ (uint32_t)(actionKind * 131));
-    uint32_t baseProb = (actionKind == 0) ? 40u :
-                        ((actionKind == 1) ? 35u :
-                        ((actionKind == 2) ? 43u :
-                        ((actionKind == 3) ? 48u : 32u)));
-    uint32_t seedOffset = mixSeed % 23u;
-    uint32_t effProb = (uint32_t)lroundf((float)(baseProb + seedOffset) * effTouchScale);
-    if (effProb > 88u) effProb = 88u;
+    uint32_t baseProb = (actionKind == 0) ? 62u :
+                        ((actionKind == 1) ? 58u :
+                        ((actionKind == 2) ? 64u :
+                        ((actionKind == 3) ? 72u : 56u)));
+    uint32_t seedOffset = mixSeed % 21u;
+    uint32_t effProb = (uint32_t)lroundf((float)(baseProb + seedOffset) * fmaxf(0.65f, effTouchScale));
+    if (effProb > 92u) effProb = 92u;
     if (arc4random_uniform(100) >= effProb) {
-        s_nextCorrAllowedAt[actionKind] = now + rolHumanRand(0.8, 2.6);
+        s_nextCorrAllowedAt[actionKind] = now + rolHumanRand(0.45, 1.55);
         return;
     }
 
@@ -18034,10 +18208,10 @@ static void emitCorrelatedHumanInput(int actionKind, float dirX, float dirY) {
     s_nextCorrAllowedAt[actionKind] = now + dynMinGap;
     s_lastAnyCorrAt = now;
     s_corrBurstCount++;
-    uint32_t burstLimit = 3u + (mixSeed % 5u);
-    if (s_corrBurstCount >= burstLimit && arc4random_uniform(100) < 38) {
+    uint32_t burstLimit = 5u + (mixSeed % 7u);
+    if (s_corrBurstCount >= burstLimit && arc4random_uniform(100) < 22) {
         s_corrBurstCount = 0;
-        s_corrQuietUntil = now + rolHumanRand(3.8, 10.5) * bioTempo;
+        s_corrQuietUntil = now + rolHumanRand(1.6, 4.2) * bioTempo;
     }
     if (actionKind == 0) {
         // Chạm nhẹ gần vùng ngón cái tay đánh/skill riêng của thiết bị
@@ -25495,8 +25669,12 @@ static void stepTowardsTarget(void *self, TileCoord from, TileCoord to) {
     }
     
     // Nếu đang trong khoảng nghỉ thoáng tay an toàn (micro-break 0.8..2.6s) và không bị quái đánh / không có quái vượt cấp gần -> giữ nhịp dừng tự nhiên
-    if (s_humanMicroPauseUntil > now && g_botState == ROLBotStateFarming && !isHeroActivelyTakingDamage() &&
-        getHeroHpPercent() >= 80.0f && rolMinDistToLiveDangerMonsters(from, now, NULL) > 8.5f) {
+    if (s_humanMicroPauseUntil > now && (g_botState == ROLBotStateFarming || g_botState == ROLBotStatePatrolling) &&
+        !isHeroActivelyTakingDamage() && getHeroHpPercent() >= 80.0f && rolMinDistToLiveDangerMonsters(from, now, NULL) > 8.5f) {
+        return;
+    }
+
+    if (!isUserManuallyInteracting() && [ROLSettings shared].isBotRunning && !rolPktCanAttemptQuick(ROLPktMove, now)) {
         return;
     }
 
@@ -32639,6 +32817,8 @@ static void hook_GameBootstrap_OnDestroy(void *self) {
 // 1.4 SMART WHITE-NAME PK (SELF-DEFENSE & RETALIATION) & PARTY COORDINATOR
 // ==============================================================================
 static inline float getNaturalAttackInterval(void *bootstrap);
+static inline bool rolTryBotDrinkHpPotion(void *bootstrap, NSTimeInterval now, float hpThreshPct);
+static inline bool rolTryBotDrinkMpPotion(void *bootstrap, NSTimeInterval now, float mpThreshPct);
 static inline void stopHelperOnlyIfActive(void *self);
 
 static void runSmartPkAndPartyCoordinator(void *bootstrap) {
@@ -33734,15 +33914,8 @@ static int pickBestOwnedCombatSkillEx(void *bootstrap, int curMp, int *outSkillI
     int preemptiveMpThreshold = s_minOwnedSkillManaCost + 4;
     if (curMaxMp > 40 && (curMaxMp / 5) > preemptiveMpThreshold) preemptiveMpThreshold = curMaxMp / 5;
     if (curMp <= preemptiveMpThreshold && getRemainingMpCount(bootstrap) > 0) {
-        static NSTimeInterval s_lastPreDrinkMp = 0;
         NSTimeInterval nowPreMp = [NSDate timeIntervalSinceReferenceDate];
-        if (nowPreMp - s_lastPreDrinkMp >= 0.70) {
-            s_lastPreDrinkMp = nowPreMp;
-            if (GameBootstrap_TryDrinkManaPotion) {
-                @try { GameBootstrap_TryDrinkManaPotion(bootstrap); } @catch (id ex) {}
-            } else if (GameBootstrap_HelperDrinkMpPotion) {
-                @try { GameBootstrap_HelperDrinkMpPotion(bootstrap, 0); } @catch (id ex) {}
-            }
+        if (rolTryBotDrinkMpPotion(bootstrap, nowPreMp, 99.0f)) {
             curMp = getHeroCurrentMp(bootstrap);
         }
     }
@@ -34136,6 +34309,53 @@ static void playHeroVisualAttackAnim(void *bootstrap, void *player, int atkActio
     } @catch (id ex) {}
 }
 
+static inline void rolHaltHeroOnTile(void *bootstrap, void *player) {
+    bool isMov = (player && PlayerController_get_IsMoving) ? PlayerController_get_IsMoving(player) : true;
+    int steps = (player && PlayerController_get_StepsLeft) ? PlayerController_get_StepsLeft(player) : 1;
+    if (!isMov && steps <= 0) return;
+    if (player && PlayerController_Halt) {
+        @try { PlayerController_Halt(player); } @catch (id ex) {}
+    }
+    NSTimeInterval nowH = [NSDate timeIntervalSinceReferenceDate];
+    if (bootstrap && GameBootstrap_HaltWalkOnTile && rolPktCanAttemptQuick(ROLPktMoveStop, nowH)) {
+        @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
+    }
+}
+
+static NSTimeInterval s_lastGlobalHpPotionAt = 0;
+static NSTimeInterval s_lastGlobalMpPotionAt = 0;
+
+static inline bool rolTryBotDrinkHpPotion(void *bootstrap, NSTimeInterval now, float hpThreshPct) {
+    if (!bootstrap || !GameBootstrap_HelperDrinkHpPotion) return false;
+    float curHp = getHeroHpPercent();
+    if (curHp <= 0.0f || curHp >= hpThreshPct) return false;
+    if (!rolPktCanAttemptQuick(ROLPktItemUse, now)) return false;
+    ROLHumanPersona p = getHumanPersona([ROLSettings shared]);
+    double minCd = MAX(0.45, (double)p.potionCoolBaseSec * 0.72);
+    if (curHp < 45.0f && minCd > 0.48) minCd = 0.48;
+    if (now - s_lastGlobalHpPotionAt < minCd) return false;
+    s_lastGlobalHpPotionAt = now;
+    @try { GameBootstrap_HelperDrinkHpPotion(bootstrap); } @catch (id ex) {}
+    return true;
+}
+
+static inline bool rolTryBotDrinkMpPotion(void *bootstrap, NSTimeInterval now, float mpThreshPct) {
+    if (!bootstrap) return false;
+    float curMp = getHeroMpPercent();
+    if (curMp < 0.0f || curMp >= mpThreshPct) return false;
+    if (!rolPktCanAttemptQuick(ROLPktItemUse, now)) return false;
+    ROLHumanPersona p = getHumanPersona([ROLSettings shared]);
+    double minCd = MAX(0.50, (double)p.potionCoolBaseSec * 0.78);
+    if (now - s_lastGlobalMpPotionAt < minCd) return false;
+    s_lastGlobalMpPotionAt = now;
+    @try {
+        if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(bootstrap);
+        else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(bootstrap, 0);
+        else return false;
+    } @catch (id ex) {}
+    return true;
+}
+
 static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, TileCoord monCoord, int atkDir) {
     if (!bootstrap || targetKey < 0) return false;
     // CHẶN TUYỆT ĐỐI BẮN SKILL FARM QUÁI VÀO VỊ TRÍ NGƯỜI CHƠI KHÁC!
@@ -34223,10 +34443,11 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
         }
 
         if (!isHelperActive(bootstrap)) {
-            if (player && PlayerController_get_IsMoving && PlayerController_get_IsMoving(player)) {
-                if (PlayerController_Halt) @try { PlayerController_Halt(player); } @catch (id ex) {}
-                if (GameBootstrap_HaltWalkOnTile) @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
+            NSTimeInterval nowAtkGuard = [NSDate timeIntervalSinceReferenceDate];
+            if (!isUserManuallyInteracting() && [ROLSettings shared].isBotRunning && rolCombatPacketCooldownActive(nowAtkGuard)) {
+                return false;
             }
+            rolHaltHeroOnTile(bootstrap, player);
             if (player && g_offset_atkSkill > 0) {
                 *(int32_t *)((uintptr_t)player + g_offset_atkSkill) = chosenSkillId;
             }
@@ -34234,22 +34455,43 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
                                              chosenSkillId == 41 || chosenSkillId == 42 || chosenSkillId == 232 ||
                                              chosenSkillId == 9 || chosenSkillId == 10 || chosenSkillId == 56 || chosenSkillId == 236);
             uint64_t preSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
+            uint64_t preBlk = s_pktBuckets[ROLPktSkill].blockedBurst + s_pktBuckets[ROLPktSkill].blockedRepeat +
+                              s_pktBuckets[ROLPktDurationSkill].blockedBurst + s_pktBuckets[ROLPktDurationSkill].blockedRepeat +
+                              s_pktBuckets[ROLPktAttack].blockedBurst + s_pktBuckets[ROLPktAttack].blockedRepeat;
 
             // ƯU TIÊN SỐ 1: Gọi GameBootstrap.RightButtonCast để kích hoạt chuẩn CastAreaSkill -> SendDurationSkill + SkillArcRiders -> SendMultiAttack!
             if (GameBootstrap_RightButtonCast) {
                 @try { GameBootstrap_RightButtonCast(bootstrap); } @catch (id ex) {}
             }
             uint64_t postSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
+            uint64_t postBlk = s_pktBuckets[ROLPktSkill].blockedBurst + s_pktBuckets[ROLPktSkill].blockedRepeat +
+                               s_pktBuckets[ROLPktDurationSkill].blockedBurst + s_pktBuckets[ROLPktDurationSkill].blockedRepeat +
+                               s_pktBuckets[ROLPktAttack].blockedBurst + s_pktBuckets[ROLPktAttack].blockedRepeat;
+            if (postSent == preSent && postBlk > preBlk) {
+                return false;
+            }
             if (postSent == preSent && GameBootstrap_UpdatePendingAttack) {
                 if (g_offset_pendingTarget > 0) *(int32_t *)((uintptr_t)bootstrap + g_offset_pendingTarget) = targetKey;
                 @try { GameBootstrap_UpdatePendingAttack(bootstrap); } @catch (id ex) {}
                 postSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
+                postBlk = s_pktBuckets[ROLPktSkill].blockedBurst + s_pktBuckets[ROLPktSkill].blockedRepeat +
+                          s_pktBuckets[ROLPktDurationSkill].blockedBurst + s_pktBuckets[ROLPktDurationSkill].blockedRepeat +
+                          s_pktBuckets[ROLPktAttack].blockedBurst + s_pktBuckets[ROLPktAttack].blockedRepeat;
+                if (postSent == preSent && postBlk > preBlk) {
+                    return false;
+                }
             }
             if (postSent == preSent && !isDirectionalOrAreaSkill && GameBootstrap_DutySkillAction) {
                 @try { GameBootstrap_DutySkillAction(bootstrap, chosenSkillId); } @catch (id ex) {}
                 postSent = s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal + s_pktBuckets[ROLPktAttack].sentTotal;
+                postBlk = s_pktBuckets[ROLPktSkill].blockedBurst + s_pktBuckets[ROLPktSkill].blockedRepeat +
+                          s_pktBuckets[ROLPktDurationSkill].blockedBurst + s_pktBuckets[ROLPktDurationSkill].blockedRepeat +
+                          s_pktBuckets[ROLPktAttack].blockedBurst + s_pktBuckets[ROLPktAttack].blockedRepeat;
+                if (postSent == preSent && postBlk > preBlk) {
+                    return false;
+                }
             }
-            if (postSent == preSent && !isDirectionalOrAreaSkill && MuLoginClient_SendSkill) {
+            if (postSent == preSent && !isDirectionalOrAreaSkill && MuLoginClient_SendSkill && !rolCombatPacketCooldownActive([NSDate timeIntervalSinceReferenceDate])) {
                 int skillAtkAction = (player && g_offset_atkAction > 0) ? *(int *)((uintptr_t)player + g_offset_atkAction) : 0;
                 playHeroVisualAttackAnim(bootstrap, player, skillAtkAction, chosenSkillId, mPos);
                 @try {
@@ -34282,11 +34524,8 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
         // Dừng dứt điểm đường chạy cũ (kể cả nhịp lùi Hit-and-Run vừa kết thúc) trước khi tung đòn đánh thường
         // để PlayerController.Step không ghi đè góc quay đi lùi ngược hướng quái!
         if (player) {
-            bool isMovNorm = (PlayerController_get_IsMoving && PlayerController_get_IsMoving(player));
-            int stepsLeftNorm = (PlayerController_get_StepsLeft ? PlayerController_get_StepsLeft(player) : 0);
-            if (isMovNorm || stepsLeftNorm > 0) {
-                if (PlayerController_Halt) @try { PlayerController_Halt(player); } @catch (id ex) {}
-                if (GameBootstrap_HaltWalkOnTile) @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
+            rolHaltHeroOnTile(bootstrap, player);
+            if (PlayerController_get_IsMoving && PlayerController_get_IsMoving(player)) {
                 releaseVirtualJoystick(bootstrap);
             }
             if (monCoord.x > 0) {
@@ -34298,16 +34537,7 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
             *(int32_t *)((uintptr_t)player + g_offset_atkSkill) = 0;
         }
         if (curMp < 5) {
-            static NSTimeInterval s_lastFireDrinkMp = 0;
-            NSTimeInterval nowMp = [NSDate timeIntervalSinceReferenceDate];
-            if (nowMp - s_lastFireDrinkMp >= 0.65) {
-                s_lastFireDrinkMp = nowMp;
-                if (GameBootstrap_TryDrinkManaPotion) {
-                    @try { GameBootstrap_TryDrinkManaPotion(bootstrap); } @catch (id ex) {}
-                } else if (GameBootstrap_HelperDrinkMpPotion) {
-                    @try { GameBootstrap_HelperDrinkMpPotion(bootstrap, 0); } @catch (id ex) {}
-                }
-            }
+            rolTryBotDrinkMpPotion(bootstrap, [NSDate timeIntervalSinceReferenceDate], 99.0f);
         }
 
         uint64_t preSent = s_pktBuckets[ROLPktAttack].sentTotal + s_pktBuckets[ROLPktSkill].sentTotal + s_pktBuckets[ROLPktDurationSkill].sentTotal;
@@ -34333,11 +34563,8 @@ static bool fireCombatSkillAttack(void *bootstrap, void *player, int targetKey, 
         // Dừng dứt điểm đường chạy cũ (kể cả nhịp lùi Hit-and-Run vừa kết thúc) trước khi tung đòn đánh thường
         // để PlayerController.Step không ghi đè góc quay đi lùi ngược hướng quái!
         if (player) {
-            bool isMovNorm = (PlayerController_get_IsMoving && PlayerController_get_IsMoving(player));
-            int stepsLeftNorm = (PlayerController_get_StepsLeft ? PlayerController_get_StepsLeft(player) : 0);
-            if (isMovNorm || stepsLeftNorm > 0) {
-                if (PlayerController_Halt) @try { PlayerController_Halt(player); } @catch (id ex) {}
-                if (GameBootstrap_HaltWalkOnTile) @try { GameBootstrap_HaltWalkOnTile(bootstrap); } @catch (id ex) {}
+            rolHaltHeroOnTile(bootstrap, player);
+            if (PlayerController_get_IsMoving && PlayerController_get_IsMoving(player)) {
                 releaseVirtualJoystick(bootstrap);
             }
             if (monCoord.x > 0) {
@@ -34602,18 +34829,17 @@ static bool tryRunPatrolCombatOrLoot(
         s_mpCoolJitter = (double)potPersona.potionCoolBaseSec * rolHumanRand(0.85, 1.28);
     }
     @try {
-        if (heroHpPctStart < s_hpThreshJitter && now - s_lastEmergencyHpPotion >= s_hpCoolJitter) {
+        if (heroHpPctStart < s_hpThreshJitter && now - s_lastEmergencyHpPotion >= s_hpCoolJitter &&
+            rolTryBotDrinkHpPotion(self, now, s_hpThreshJitter)) {
             s_lastEmergencyHpPotion = now;
             s_hpThreshJitter = fminf(84.0f, fmaxf(64.0f, potPersona.hpPotionBasePct + (float)rolHumanRand(-4.5, 4.5)));
             s_hpCoolJitter = MAX(0.55, (double)potPersona.potionCoolBaseSec * rolHumanRand(0.78, 1.32));
-            if (GameBootstrap_HelperDrinkHpPotion) GameBootstrap_HelperDrinkHpPotion(self);
         }
-        if (heroMpPctStart < s_mpThreshJitter && now - s_lastEmergencyMpPotion >= s_mpCoolJitter) {
+        if (heroMpPctStart < s_mpThreshJitter && now - s_lastEmergencyMpPotion >= s_mpCoolJitter &&
+            rolTryBotDrinkMpPotion(self, now, s_mpThreshJitter)) {
             s_lastEmergencyMpPotion = now;
             s_mpThreshJitter = fminf(56.0f, fmaxf(30.0f, potPersona.mpPotionBasePct + (float)rolHumanRand(-5.0, 5.0)));
             s_mpCoolJitter = MAX(0.58, (double)potPersona.potionCoolBaseSec * rolHumanRand(0.82, 1.36));
-            if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(self);
-            else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
         }
     } @catch (id ex) {}
 
@@ -35512,18 +35738,17 @@ static bool tryRunPatrolCombatOrLoot(
     float heroHpPct = getHeroHpPercent();
     float heroMpPct = getHeroMpPercent();
     @try {
-        if (heroHpPct < s_hpThreshJitter && now - s_lastEmergencyHpPotion >= s_hpCoolJitter) {
+        if (heroHpPct < s_hpThreshJitter && now - s_lastEmergencyHpPotion >= s_hpCoolJitter &&
+            rolTryBotDrinkHpPotion(self, now, s_hpThreshJitter)) {
             s_lastEmergencyHpPotion = now;
             s_hpThreshJitter = fminf(84.0f, fmaxf(64.0f, potPersona.hpPotionBasePct + (float)rolHumanRand(-4.5, 4.5)));
             s_hpCoolJitter = MAX(0.55, (double)potPersona.potionCoolBaseSec * rolHumanRand(0.78, 1.32));
-            if (GameBootstrap_HelperDrinkHpPotion) GameBootstrap_HelperDrinkHpPotion(self);
         }
-        if (heroMpPct < s_mpThreshJitter && now - s_lastEmergencyMpPotion >= s_mpCoolJitter) {
+        if (heroMpPct < s_mpThreshJitter && now - s_lastEmergencyMpPotion >= s_mpCoolJitter &&
+            rolTryBotDrinkMpPotion(self, now, s_mpThreshJitter)) {
             s_lastEmergencyMpPotion = now;
             s_mpThreshJitter = fminf(56.0f, fmaxf(30.0f, potPersona.mpPotionBasePct + (float)rolHumanRand(-5.0, 5.0)));
             s_mpCoolJitter = MAX(0.58, (double)potPersona.potionCoolBaseSec * rolHumanRand(0.82, 1.36));
-            if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(self);
-            else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
         }
     } @catch (id ex) {}
 
@@ -35703,8 +35928,12 @@ static bool tryRunPatrolCombatOrLoot(
                             (int)cfg.heroLevel, nearestKey, nearestMonCoord.x, nearestMonCoord.y, monDist, s_lastSelectedCombatSkillId, curHeroMp, atkInterval);
                 }
             } else {
-                // Mục tiêu vừa chết hoặc bước ra ngoài tầm cung -> Xoá delay chuyển mục tiêu để nhịp kế tiếp bắn/bước ngay!
-                s_targetSwitchReactUntil = 0;
+                if (rolCombatPacketCooldownActive(now)) {
+                    s_lastAttackFiredTime = now - atkInterval + rolHumanRand(0.14, 0.28);
+                } else {
+                    // Mục tiêu vừa chết hoặc bước ra ngoài tầm cung -> Xoá delay chuyển mục tiêu để nhịp kế tiếp bắn/bước ngay!
+                    s_targetSwitchReactUntil = 0;
+                }
             }
         } else {
             static NSTimeInterval s_lastWaitDiag = 0;
@@ -35714,7 +35943,7 @@ static bool tryRunPatrolCombatOrLoot(
                         nearestKey, monDist, waitingReaction?1:0, animBusy?1:0, isAttacking?1:0, (float)(now - s_lastAttackFiredTime), atkInterval);
             }
         }
-        if (!firedThisTick && GameBootstrap_UpdatePendingAttack) {
+        if (!firedThisTick && GameBootstrap_UpdatePendingAttack && !waitingReaction && !rolCombatPacketCooldownActive(now)) {
             GameBootstrap_UpdatePendingAttack(self);
         }
     }
@@ -36081,7 +36310,8 @@ static void maybeSimulateHumanScreenInteraction(void *bootstrap, ROLSettings *cf
         s_nextMicroPauseCheckAt = now + rolNextUniqueShortRange(persona.microBreakMinSec * 0.55, persona.microBreakMaxSec * 0.85, &s_lastMicroPauseGapSec, 22.0);
     } else if (now >= s_nextMicroPauseCheckAt) {
         s_nextMicroPauseCheckAt = now + rolNextUniqueShortRange(persona.microBreakMinSec, persona.microBreakMaxSec, &s_lastMicroPauseGapSec, 28.0);
-        if (g_botState == ROLBotStateFarming && !isHeroActivelyTakingDamage() && getHeroHpPercent() >= 82.0f) {
+        if ((g_botState == ROLBotStateFarming || g_botState == ROLBotStatePatrolling) &&
+            !isHeroActivelyTakingDamage() && getHeroHpPercent() >= 82.0f) {
             bool comfortRest = (getHeroHpPercent() >= 86.0f && arc4random_uniform(100) < 24);
             static double s_lastPauseDurSec = 1.8;
             double pauseDur = comfortRest
@@ -37702,16 +37932,11 @@ static void hook_GameBootstrap_Update(void *self) {
         if ((s_heroMaxHp > 0 || curHpPct > 0.0f) && curHpPct < s_nextHpDrinkThreshold && curHpPct > 0.0f && getRemainingHpCount(self) > 0) {
             // Máu tụt sâu (< 45%): bấm uống nhanh hơn như phản xạ hoảng của người thật (0.28-0.44s), bình thường 0.42-0.78s
             double effHpCd = (curHpPct < 45.0f) ? MIN(s_nextHpDrinkCooldown, 0.38) : s_nextHpDrinkCooldown;
-            if (now - s_lastGlobalHpDrinkTime >= effHpCd) {
+            if (now - s_lastGlobalHpDrinkTime >= effHpCd && rolTryBotDrinkHpPotion(self, now, s_nextHpDrinkThreshold)) {
                 s_lastGlobalHpDrinkTime = now;
                 s_nextHpDrinkThreshold = (float)rolHumanRand(75.0, 83.0);
                 s_nextHpDrinkCooldown = rolHumanRand(0.42, 0.78);
                 ROL_Log(@"[ROLAuto Potion] HP tụt (%.1f%%, %d/%d) -> TỰ ĐỘNG UỐNG BÌNH MÁU!", curHpPct, s_heroCurHp, s_heroMaxHp);
-                if (GameBootstrap_HelperDrinkHpPotion) {
-                    @try {
-                        GameBootstrap_HelperDrinkHpPotion(self);
-                    } @catch (id ex) {}
-                }
             }
         }
         static float s_nextMpDrinkThreshold = 34.0f;
@@ -37719,7 +37944,7 @@ static void hook_GameBootstrap_Update(void *self) {
         static NSTimeInterval s_lastGlobalMpDrinkTime = 0;
         float curMpPct = getHeroMpPercent();
         if (curMpPct < s_nextMpDrinkThreshold && curMpPct > 0.0f && getRemainingMpCount(self) > 0) {
-            if (now - s_lastGlobalMpDrinkTime >= s_nextMpDrinkCooldown) {
+            if (now - s_lastGlobalMpDrinkTime >= s_nextMpDrinkCooldown && rolTryBotDrinkMpPotion(self, now, s_nextMpDrinkThreshold)) {
                 s_lastGlobalMpDrinkTime = now;
                 // Farmer mang 5 bình (3) mana (=15 lọ): uống khi MP xuống 26-36% để hồi trọn bình, dùng bền hơn gấp đôi
                 if (isAutoSupplyFarmer(cfg) && cfg.mpQuantity <= 20) {
@@ -37728,10 +37953,6 @@ static void hook_GameBootstrap_Update(void *self) {
                     s_nextMpDrinkThreshold = (float)rolHumanRand(42.0, 54.0);
                 }
                 s_nextMpDrinkCooldown = rolHumanRand(0.50, 0.92);
-                @try {
-                    if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(self);
-                    else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
-                } @catch (id ex) {}
             }
         }
     }
@@ -40128,9 +40349,7 @@ run_main_fsm:
                         setAutoAttackTarget(self, -1, false);
                     }
                     stopHelperOnlyIfActive(self);
-                    if (getHeroHpPercent() < 80.0f && GameBootstrap_HelperDrinkHpPotion) {
-                        @try { GameBootstrap_HelperDrinkHpPotion(self); } @catch (id ex) {}
-                    }
+                    rolTryBotDrinkHpPotion(self, now, 80.0f);
                     TileCoord refAvoid = (s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5)) ? s_lastScanDangerMon.coord : navMonCoord;
                     if (refAvoid.x > 0) {
                         float dxAway = (float)(cfg.currentCoord.x - refAvoid.x);
@@ -40226,8 +40445,7 @@ run_main_fsm:
                                 navMonKey, s_lastSelectedTargetMonLevel, navMonCoord.x, navMonCoord.y, defDist,
                                 fightingOverLvlNav ? @"Hit & Run tiêu diệt" : @"Áp sát tiêu diệt");
                         if (defDist <= maxAtkDist && (!fightingOverLvlNav || !navBow || defDist >= 4.2f)) {
-                            if (player && PlayerController_Halt) PlayerController_Halt(player);
-                            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
+                            rolHaltHeroOnTile(self, player);
                             if (GameBootstrap_StopWalkForCast) GameBootstrap_StopWalkForCast(self);
                             releaseVirtualJoystick(self);
                         }
@@ -40237,15 +40455,8 @@ run_main_fsm:
                     
                     stopHelperOnlyIfActive(self);
                     
-                    @try {
-                        if (getHeroHpPercent() < 75.0f && GameBootstrap_HelperDrinkHpPotion) {
-                            GameBootstrap_HelperDrinkHpPotion(self);
-                        }
-                        if (getHeroMpPercent() < 50.0f) {
-                            if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(self);
-                            else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
-                        }
-                    } @catch (id ex) {}
+                    rolTryBotDrinkHpPotion(self, now, 75.0f);
+                    rolTryBotDrinkMpPotion(self, now, 50.0f);
 
                     // Hit-and-Run dọc đường cho Elf cầm cung (giữ cự ly 4.2..5.5 ô với mọi quái áp sát) & khi đánh quái vượt cấp
                     if (s_navKiteUntil > now && s_navKiteTarget.x > 0) {
@@ -40296,9 +40507,8 @@ run_main_fsm:
                     TileCoord defCoord = navMonCoord;
                     bool defHasLos = (defDist <= 1.5f || heroNavUnderAtk) ? true : SafeAStar::hasLineOfSight(self, cfg.currentCoord, defCoord, false);
                     if (defDist <= maxAtkDist && defHasLos) {
+                        rolHaltHeroOnTile(self, player);
                         if (player && PlayerController_get_IsMoving && PlayerController_get_IsMoving(player)) {
-                            if (PlayerController_Halt) PlayerController_Halt(player);
-                            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
                             releaseVirtualJoystick(self);
                         }
                         static NSTimeInterval s_nextNavDefenseInterval = 0.62;
@@ -40490,13 +40700,10 @@ run_main_fsm:
                 if (s_dynFarmMpThresh <= 1.0f) {
                     s_dynFarmMpThresh = fminf(56.0f, fmaxf(29.0f, farmPotP.mpPotionBasePct + (float)rolHumanRand(-5.5, 5.5)));
                 }
-                if (getHeroHpPercent() < s_dynFarmHpThresh) {
-                    if (GameBootstrap_HelperDrinkHpPotion) GameBootstrap_HelperDrinkHpPotion(self);
+                if (rolTryBotDrinkHpPotion(self, now, s_dynFarmHpThresh)) {
                     s_dynFarmHpThresh = fminf(84.0f, fmaxf(61.0f, farmPotP.hpPotionBasePct + (float)rolHumanRand(-4.8, 4.8)));
                 }
-                if (getHeroMpPercent() < s_dynFarmMpThresh) {
-                    if (GameBootstrap_TryDrinkManaPotion) GameBootstrap_TryDrinkManaPotion(self);
-                    else if (GameBootstrap_HelperDrinkMpPotion) GameBootstrap_HelperDrinkMpPotion(self, 0);
+                if (rolTryBotDrinkMpPotion(self, now, s_dynFarmMpThresh)) {
                     s_dynFarmMpThresh = fminf(56.0f, fmaxf(29.0f, farmPotP.mpPotionBasePct + (float)rolHumanRand(-6.0, 6.0)));
                 }
             } @catch (id ex) {}
@@ -48511,6 +48718,7 @@ static BOOL setup_game_hooks() {
             {"get_Summary",          0, (void *)hook_AntiCheatEnv_GetSummary,        (void **)&orig_AntiCheatEnv_GetSummary},
             {"get_HasHardSignal",    0, (void *)hook_AntiCheatEnv_ReturnFalse,       (void **)&orig_AntiCheatEnv_GetHasHardSignal},
             {"get_KickLikely",       0, (void *)hook_AntiCheatEnv_ReturnFalse,       (void **)&orig_AntiCheatEnv_GetKickLikely},
+            {"get_ScanDone",         0, (void *)hook_AntiCheatEnv_ReturnTrue,        (void **)&orig_AntiCheatEnv_GetScanDone},
             {"TryTake",              1, (void *)hook_AntiCheatEnv_TryTakeClean,      (void **)&orig_AntiCheatEnv_TryTake},
             {"TryTakePreLogin",      1, (void *)hook_AntiCheatEnv_TryTakeClean,      (void **)&orig_AntiCheatEnv_TryTakePreLogin},
             {"ScanIos",              2, (void *)hook_AntiCheatEnv_Noop3,             (void **)&orig_AntiCheatEnv_ScanIos},
