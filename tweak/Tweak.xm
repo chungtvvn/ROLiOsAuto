@@ -24778,7 +24778,7 @@ static inline void getActiveGearNpcSpec(int npcId, TileCoord *outCoord, TileCoor
         if (outLabel) *outLabel = @"Hanzo (Thợ rèn Lorencia)";
     } else if (npcId == 246) {
         npcC = (TileCoord){ 186, 46 };
-        baseStand = (TileCoord){ 186, 45 };
+        baseStand = (TileCoord){ 188, 44 };
         if (outLabel) *outLabel = @"Zienna (Shop Trang Bị Devias)";
     } else {
         npcC = (TileCoord){ 195, 124 };
@@ -39878,7 +39878,7 @@ static void hook_GameBootstrap_Update(void *self) {
                 if ((curMapIdxG == 0 || curMapIdxG == 2) && !inTownNowG && dkFieldMilestoneOk && shouldVisitClassGearShop(self, cfg, now)) {
                     bool hasSpaceDk = (loginG && findFirstEmptyBagSlotForGear(loginG, 0) >= 12);
                     if (hasSpaceDk) {
-                        ROL_Log(@"[ROLAuto GearShop] ⚔️ DK đủ chỉ số & Zen (%d Zen, map=%d, dualSerp=%d, dualFinal=%d) -> Ghé Shop Lorencia nâng cấp kiếm & giáp!",
+                        ROL_Log(@"[ROLAuto GearShop] ⚔️ DK đủ chỉ số & Zen (%d Zen, map=%d, dualSerp=%d, dualFinal=%d) -> Ghé Shop nâng cấp kiếm & giáp!",
                                 goldG, curMapIdxG, (int)dualSerpentG, (int)dualFinalG);
                         beginGoingToClassGearShop(self, cfg, now, nil);
                         goto run_main_fsm;
@@ -39911,9 +39911,9 @@ static void hook_GameBootstrap_Update(void *self) {
                                          (eqSubNowG >= 4 && !isCrossbowSub(eqSubNowG) && has2x2GearG) ||
                                          has2x4G || arrNowG > 8;
                     if (hasRoomToBuyG) {
-                        ROL_Log(@"[ROLAuto GearShop] 🏹 Đủ chỉ số & Zen (%d Zen, map=%d, giáp=%d/5, fullSilk=%d) -> Về Shop Eo (243) nâng cấp Cung / Silk+2!",
+                        ROL_Log(@"[ROLAuto GearShop] 🏹 Đủ chỉ số & Zen (%d Zen, map=%d, giáp=%d/5, fullSilk=%d) -> Ghé Shop nâng cấp Tiger Bow / Silk+2!",
                                 goldG, curMapIdxG, elfArmNowG, (int)fullSilkPlus2G);
-                        beginGoingToClassGearShop(self, cfg, now, @"🛡️ Đủ Zen -> Về Shop Noria nâng cấp Giáp Silk+2 / Cung...");
+                        beginGoingToClassGearShop(self, cfg, now, nil);
                         goto run_main_fsm;
                     }
                 }
@@ -43204,7 +43204,11 @@ run_main_fsm:
 
             static NSTimeInterval s_gearWalkStart = 0;
             static NSTimeInterval s_gearLastWarpTry = 0;
-            if (s_gearWalkStart == 0) s_gearWalkStart = now;
+            static NSTimeInterval s_gearDeviasInMapWarpTry = 0;
+            if (s_gearWalkStart == 0) {
+                s_gearWalkStart = now;
+                s_gearDeviasInMapWarpTry = 0;
+            }
             if (curMapIdx != expectedGearMap) {
                 void *loginG = getLoginClient(self);
                 int goldG = (loginG && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(loginG) : 0;
@@ -43234,22 +43238,47 @@ run_main_fsm:
                         : @"🛡️ Đang Warp về Noria mua giáp & Tiger Bow Elf...");
                 break;
             }
-            NSTimeInterval gearWalkMax = (expectedGearMap == 0) ? ((s_gearShopTargetNpc == 230) ? 140.0 : 95.0) : ((expectedGearMap == 2) ? 75.0 : 55.0);
+            gearNpcStand = SafeAStar::snapToWalkable(self, gearNpcStand);
+            float distToGearNpc = hypotf((float)(cfg.currentCoord.x - gearNpcCoord.x), (float)(cfg.currentCoord.y - gearNpcCoord.y));
+            float distToGearStand = hypotf((float)(cfg.currentCoord.x - gearNpcStand.x), (float)(cfg.currentCoord.y - gearNpcStand.y));
+            if (expectedGearMap == 2 && curMapIdx == 2) {
+                bool inDeviasTownArea = (cfg.currentCoord.x >= 175 && cfg.currentCoord.x <= 245 &&
+                                         cfg.currentCoord.y >= 20 && cfg.currentCoord.y <= 70);
+                if (!inDeviasTownArea && distToGearNpc > 35.0f && s_gearDeviasInMapWarpTry == 0 &&
+                    (s_lastWarpTime <= 0 || now - s_lastWarpTime >= 15.0)) {
+                    void *loginDw = getLoginClient(self);
+                    int goldDw = (loginDw && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(loginDw) : 0;
+                    if (goldDw >= 2000) {
+                        s_gearDeviasInMapWarpTry = now;
+                        ROL_Log(@"[ROLAuto GearShop] 🚀 Đang ở bãi Devias (%d, %d) khá xa Shop -> Warp nhanh về thành Devias (moveIndex=4)!",
+                                cfg.currentCoord.x, cfg.currentCoord.y);
+                        executeWarp(self, 4);
+                        s_lastWarpTime = now;
+                        g_statusText = @"🛡️ Đang Warp về thành Devias gặp Zienna...";
+                        break;
+                    }
+                }
+                if (s_gearDeviasInMapWarpTry > 0 && now - s_gearDeviasInMapWarpTry < 2.2) {
+                    break;
+                }
+            }
+            NSTimeInterval gearWalkMax = (expectedGearMap == 0) ? ((s_gearShopTargetNpc == 230) ? 140.0 : 95.0) : ((expectedGearMap == 2) ? 135.0 : 55.0);
             if (now - s_gearWalkStart > gearWalkMax) {
                 ROL_Log(@"[ROLAuto GearShop] Quá %.0fs không tới được %@ -> quay lại farm!", gearWalkMax, gearNpcLabel);
                 recordGearShopAttemptSnapshot(self, cfg, now);
                 s_gearWalkStart = 0;
+                s_gearDeviasInMapWarpTry = 0;
                 g_corridorStepIdx = -1;
                 g_botState = ROLBotStateNavigatingToSpot;
                 break;
             }
-            gearNpcStand = SafeAStar::snapToWalkable(self, gearNpcStand);
-            float distToGearNpc = hypotf((float)(cfg.currentCoord.x - gearNpcCoord.x), (float)(cfg.currentCoord.y - gearNpcCoord.y));
-            if (distToGearNpc <= 2.6f) {
+            float gearArriveDist = (s_gearShopTargetNpc == 246) ? 4.2f : 2.6f;
+            if (distToGearNpc <= gearArriveDist && (s_gearShopTargetNpc != 246 || distToGearStand <= 2.2f)) {
                 releaseVirtualJoystick(self);
                 if (player && PlayerController_Halt) PlayerController_Halt(player);
                 if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
                 s_gearWalkStart = 0;
+                s_gearDeviasInMapWarpTry = 0;
                 s_gearBuyingStartTime = now;
                 s_gearBuyingStage = 0;
                 s_craftsmanRuntimeIndex = -1;
@@ -43257,8 +43286,8 @@ run_main_fsm:
                 g_corridorStepIdx = -1;
                 g_botState = ROLBotStateBuyingGear;
                 g_statusText = [NSString stringWithFormat:@"🛡️ Đã tới Shop %@! Đang mở cửa hàng...", gearNpcLabel];
-                ROL_Log(@"[ROLAuto GearShop] Đã tới quầy %@ (NPC=%d) tại (%d, %d), dist=%.2f",
-                        gearNpcLabel, s_gearShopTargetNpc, cfg.currentCoord.x, cfg.currentCoord.y, distToGearNpc);
+                ROL_Log(@"[ROLAuto GearShop] Đã tới quầy %@ (NPC=%d) tại (%d, %d), distNpc=%.2f, distStand=%.2f",
+                        gearNpcLabel, s_gearShopTargetNpc, cfg.currentCoord.x, cfg.currentCoord.y, distToGearNpc, distToGearStand);
                 break;
             }
 
