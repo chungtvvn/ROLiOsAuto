@@ -2722,6 +2722,11 @@ static il2cpp_class_value_size_fn p_il2cpp_class_value_size = NULL;
 typedef int32_t (*il2cpp_array_element_size_fn)(Il2CppClass* klass);
 static il2cpp_array_element_size_fn p_il2cpp_array_element_size = NULL;
 
+typedef void* (*il2cpp_array_new_fn)(Il2CppClass *elementTypeInfo, uintptr_t length);
+static il2cpp_array_new_fn p_il2cpp_array_new = NULL;
+typedef const Il2CppImage* (*il2cpp_get_corlib_fn)(void);
+static il2cpp_get_corlib_fn p_il2cpp_get_corlib = NULL;
+
 static int (*MuItem_GetLevel)(void *item) = NULL;
 static uint8_t (*MuItem_GetExcellentFlags)(void *item) = NULL;
 static bool (*MuItem_GetIsAncient)(void *item) = NULL;
@@ -2765,6 +2770,8 @@ static BOOL init_il2cpp_runtime() {
     p_il2cpp_class_instance_size = (il2cpp_class_instance_size_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_instance_size");
     p_il2cpp_class_value_size = (il2cpp_class_value_size_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_value_size");
     p_il2cpp_array_element_size = (il2cpp_array_element_size_fn)dlsym(RTLD_DEFAULT, "il2cpp_array_element_size");
+    p_il2cpp_array_new = (il2cpp_array_new_fn)dlsym(RTLD_DEFAULT, "il2cpp_array_new");
+    p_il2cpp_get_corlib = (il2cpp_get_corlib_fn)dlsym(RTLD_DEFAULT, "il2cpp_get_corlib");
     
     return (p_il2cpp_domain_get && p_il2cpp_class_from_name && p_il2cpp_class_get_method_from_name);
 }
@@ -2853,6 +2860,7 @@ static void (*GameBootstrap_ToggleHelperKey)(void *self) = NULL;
 static void (*GameBootstrap_set_HelperRunning)(void *self, bool running) = NULL;
 static bool (*GameBootstrap_get_HelperEnabled)(void *self) = NULL;
 static void (*GameBootstrap_SendHelperStart)(void *self) = NULL;
+static void (*GameBootstrap_SaveHelperConfig)(void *self) = NULL;
 static NSTimeInterval s_lastWarpTime = 0;
 static NSTimeInterval s_buyingStartTime = 0;
 static NSTimeInterval s_lastSupplyRestockTime = 0;
@@ -5699,35 +5707,35 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.settleMaxSec = 34.0;
     } else if (localHour >= 5.0 && localHour < 9.5) {
         prof.phase = ROLCircMorningWake;
-        prof.patrolMinSec = 150.0 * hourPatrolMult;
-        prof.patrolMaxSec = 460.0 * hourPatrolMult;
-        prof.helperMinSec = 960.0 * hourHelperMult;
-        prof.helperMaxSec = 3120.0 * hourHelperMult;
+        prof.patrolMinSec = 95.0 * hourPatrolMult;
+        prof.patrolMaxSec = 240.0 * hourPatrolMult;
+        prof.helperMinSec = 1800.0 * hourHelperMult;
+        prof.helperMaxSec = 4800.0 * hourHelperMult;
         prof.touchDensityMult = 1.02f;
         prof.reactionMult = 0.99f;
-        prof.extraRoamProbPct = 14u;
+        prof.extraRoamProbPct = 8u;
         prof.settleMinSec = 20.0;
         prof.settleMaxSec = 44.0;
     } else if (localHour >= 9.5 && localHour < 18.0) {
         prof.phase = ROLCircDaytimeActive;
-        prof.patrolMinSec = 180.0 * hourPatrolMult;
-        prof.patrolMaxSec = 590.0 * hourPatrolMult;
-        prof.helperMinSec = 1140.0 * hourHelperMult;
-        prof.helperMaxSec = 4200.0 * hourHelperMult;
+        prof.patrolMinSec = 105.0 * hourPatrolMult;
+        prof.patrolMaxSec = 270.0 * hourPatrolMult;
+        prof.helperMinSec = 2100.0 * hourHelperMult;
+        prof.helperMaxSec = 5700.0 * hourHelperMult;
         prof.touchDensityMult = 1.16f;
         prof.reactionMult = 0.95f;
-        prof.extraRoamProbPct = (chrono == ROLChronoFlexWorker) ? 20u : 13u;
+        prof.extraRoamProbPct = (chrono == ROLChronoFlexWorker) ? 10u : 6u;
         prof.settleMinSec = 20.0;
         prof.settleMaxSec = 48.0;
     } else {
         prof.phase = ROLCircEveningPrime;
-        prof.patrolMinSec = 220.0 * hourPatrolMult;
-        prof.patrolMaxSec = 760.0 * hourPatrolMult;
-        prof.helperMinSec = 720.0 * hourHelperMult;
-        prof.helperMaxSec = 2640.0 * hourHelperMult;
+        prof.patrolMinSec = 120.0 * hourPatrolMult;
+        prof.patrolMaxSec = 310.0 * hourPatrolMult;
+        prof.helperMinSec = 1500.0 * hourHelperMult;
+        prof.helperMaxSec = 4200.0 * hourHelperMult;
         prof.touchDensityMult = 1.32f;
         prof.reactionMult = 0.89f;
-        prof.extraRoamProbPct = 20u;
+        prof.extraRoamProbPct = 10u;
         prof.settleMinSec = 22.0;
         prof.settleMaxSec = 50.0;
     }
@@ -6965,6 +6973,7 @@ static ROLMapHotspot s_learnedHotspots[ROL_MAX_LEARNED_HOTSPOTS] = {};
 static int s_learnedHotspotCount = 0;
 static BOOL s_hotspotsLoaded = NO;
 static NSTimeInterval s_lastHotspotsSaveTime = 0;
+static pthread_mutex_t s_hotspotsMutex = PTHREAD_MUTEX_INITIALIZER;
 
 static NSString *getHotspotsContainerPath(void) {
     NSString *docs = getContainerDocumentsPath();
@@ -7063,7 +7072,7 @@ static void loadLearnedHotspotsIfNeeded(void) {
     seedCuratedMapHotspotsIfNeeded();
 }
 
-static void saveLearnedHotspotsIfDue(NSTimeInterval now, bool force) {
+static void saveLearnedHotspotsLocked(NSTimeInterval now, bool force) {
     if (!force && (now - s_lastHotspotsSaveTime < 35.0)) return;
     s_lastHotspotsSaveTime = now;
     NSMutableArray *arr = [NSMutableArray arrayWithCapacity:s_learnedHotspotCount];
@@ -7088,10 +7097,17 @@ static void saveLearnedHotspotsIfDue(NSTimeInterval now, bool force) {
     }
 }
 
+static void saveLearnedHotspotsIfDue(NSTimeInterval now, bool force) {
+    pthread_mutex_lock(&s_hotspotsMutex);
+    saveLearnedHotspotsLocked(now, force);
+    pthread_mutex_unlock(&s_hotspotsMutex);
+}
+
 static void recordDenseMonsterObservation(int mapId, TileCoord coord, int monCount, NSTimeInterval now) {
     if (monCount < 2 || coord.x <= 4 || coord.x >= 252 || coord.y <= 4 || coord.y >= 252) return;
     if (isInsideTownSafezone(mapId, coord)) return;
     loadLearnedHotspotsIfNeeded();
+    pthread_mutex_lock(&s_hotspotsMutex);
     for (int i = 0; i < s_learnedHotspotCount; i++) {
         if (s_learnedHotspots[i].mapId == mapId) {
             float d = hypotf((float)(s_learnedHotspots[i].coord.x - coord.x), (float)(s_learnedHotspots[i].coord.y - coord.y));
@@ -7110,7 +7126,8 @@ static void recordDenseMonsterObservation(int mapId, TileCoord coord, int monCou
                 s_learnedHotspots[i].coord.x = (s_learnedHotspots[i].coord.x * 3 + coord.x) / 4;
                 s_learnedHotspots[i].coord.y = (s_learnedHotspots[i].coord.y * 3 + coord.y) / 4;
                 s_learnedHotspots[i].lastSeenAt = now;
-                saveLearnedHotspotsIfDue(now, false);
+                saveLearnedHotspotsLocked(now, false);
+                pthread_mutex_unlock(&s_hotspotsMutex);
                 return;
             }
         }
@@ -7129,10 +7146,12 @@ static void recordDenseMonsterObservation(int mapId, TileCoord coord, int monCou
         }
         s_learnedHotspots[replaceIdx] = (ROLMapHotspot){ mapId, coord, (float)monCount, (float)monCount, (monCount >= 3 ? 1 : 0), now, now, 0 };
     }
-    saveLearnedHotspotsIfDue(now, false);
+    saveLearnedHotspotsLocked(now, false);
+    pthread_mutex_unlock(&s_hotspotsMutex);
 }
 
 static void markHotspotCrowded(int mapId, TileCoord coord, NSTimeInterval until) {
+    pthread_mutex_lock(&s_hotspotsMutex);
     for (int i = 0; i < s_learnedHotspotCount; i++) {
         if (s_learnedHotspots[i].mapId == mapId) {
             float d = hypotf((float)(s_learnedHotspots[i].coord.x - coord.x), (float)(s_learnedHotspots[i].coord.y - coord.y));
@@ -7141,19 +7160,120 @@ static void markHotspotCrowded(int mapId, TileCoord coord, NSTimeInterval until)
             }
         }
     }
+    pthread_mutex_unlock(&s_hotspotsMutex);
 }
 
 static bool rolHasVerifiedContinuousHotspotNear(int mapId, TileCoord coord, NSTimeInterval now) {
     loadLearnedHotspotsIfNeeded();
+    pthread_mutex_lock(&s_hotspotsMutex);
+    bool found = false;
     for (int i = 0; i < s_learnedHotspotCount; i++) {
         if (s_learnedHotspots[i].mapId == mapId && now >= s_learnedHotspots[i].crowdedUntil) {
             float d = hypotf((float)(s_learnedHotspots[i].coord.x - coord.x), (float)(s_learnedHotspots[i].coord.y - coord.y));
             if (d <= 8.5f && (s_learnedHotspots[i].waveCount >= 2 || s_learnedHotspots[i].densityScore >= 3.3f)) {
-                return true;
+                found = true;
+                break;
             }
         }
     }
-    return false;
+    pthread_mutex_unlock(&s_hotspotsMutex);
+    return found;
+}
+
+static NSArray *snapshotLearnedHotspotsForStatus(int maxItems) {
+    loadLearnedHotspotsIfNeeded();
+    pthread_mutex_lock(&s_hotspotsMutex);
+    int n = s_learnedHotspotCount;
+    NSMutableArray *all = [NSMutableArray arrayWithCapacity:n];
+    for (int i = 0; i < n; i++) {
+        float eff = s_learnedHotspots[i].densityScore + (float)MIN(s_learnedHotspots[i].waveCount, 18) * 0.32f;
+        [all addObject:@{
+            @"map": @(s_learnedHotspots[i].mapId),
+            @"x": @(s_learnedHotspots[i].coord.x),
+            @"y": @(s_learnedHotspots[i].coord.y),
+            @"score": @(roundf(s_learnedHotspots[i].densityScore * 10.0f) / 10.0f),
+            @"peak": @(roundf(s_learnedHotspots[i].peakDensity * 10.0f) / 10.0f),
+            @"waves": @(s_learnedHotspots[i].waveCount),
+            @"ts": @((long long)s_learnedHotspots[i].lastSeenAt),
+            @"_eff": @(eff)
+        }];
+    }
+    pthread_mutex_unlock(&s_hotspotsMutex);
+
+    [all sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"_eff"] compare:a[@"_eff"]];
+    }];
+    int limit = MIN(maxItems, (int)all.count);
+    NSMutableArray *out = [NSMutableArray arrayWithCapacity:limit];
+    for (int i = 0; i < limit; i++) {
+        NSMutableDictionary *d = [all[i] mutableCopy];
+        [d removeObjectForKey:@"_eff"];
+        [out addObject:d];
+    }
+    return out;
+}
+
+static int rolMergeClusterHotspots(NSArray *items) {
+    if (![items isKindOfClass:[NSArray class]] || items.count == 0) return 0;
+    loadLearnedHotspotsIfNeeded();
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    int merged = 0;
+    pthread_mutex_lock(&s_hotspotsMutex);
+    for (NSDictionary *item in items) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        int m = [item[@"map"] intValue];
+        int x = [item[@"x"] intValue];
+        int y = [item[@"y"] intValue];
+        float sc = [item[@"score"] floatValue];
+        float pk = item[@"peak"] ? [item[@"peak"] floatValue] : sc;
+        int wv = item[@"waves"] ? [item[@"waves"] intValue] : 2;
+        if (x <= 4 || x >= 252 || y <= 4 || y >= 252 || sc < 1.5f) continue;
+        if (isInsideTownSafezone(m, (TileCoord){x, y})) continue;
+
+        int matchIdx = -1;
+        for (int k = 0; k < s_learnedHotspotCount; k++) {
+            if (s_learnedHotspots[k].mapId == m &&
+                hypotf((float)(s_learnedHotspots[k].coord.x - x), (float)(s_learnedHotspots[k].coord.y - y)) <= 8.0f) {
+                matchIdx = k;
+                break;
+            }
+        }
+        if (matchIdx >= 0) {
+            if (sc > s_learnedHotspots[matchIdx].densityScore) {
+                s_learnedHotspots[matchIdx].densityScore = s_learnedHotspots[matchIdx].densityScore * 0.55f + sc * 0.45f;
+            }
+            if (pk > s_learnedHotspots[matchIdx].peakDensity) {
+                s_learnedHotspots[matchIdx].peakDensity = pk;
+            }
+            if (wv > s_learnedHotspots[matchIdx].waveCount) {
+                s_learnedHotspots[matchIdx].waveCount = MIN(50, wv);
+            }
+            if (s_learnedHotspots[matchIdx].lastSeenAt <= 0.0) {
+                s_learnedHotspots[matchIdx].lastSeenAt = now;
+            }
+            merged++;
+        } else if (s_learnedHotspotCount < ROL_MAX_LEARNED_HOTSPOTS) {
+            s_learnedHotspots[s_learnedHotspotCount++] = (ROLMapHotspot){ m, {x, y}, sc, pk, MIN(50, MAX(1, wv)), now, 0.0, 0.0 };
+            merged++;
+        } else {
+            int replaceIdx = 0;
+            float lowest = 9999.0f;
+            for (int k = 0; k < s_learnedHotspotCount; k++) {
+                float eff = s_learnedHotspots[k].densityScore + (float)MIN(s_learnedHotspots[k].waveCount, 12) * 0.25f;
+                if (eff < lowest) { lowest = eff; replaceIdx = k; }
+            }
+            float newEff = sc + (float)MIN(wv, 12) * 0.25f;
+            if (newEff > lowest + 0.1f) {
+                s_learnedHotspots[replaceIdx] = (ROLMapHotspot){ m, {x, y}, sc, pk, MIN(50, MAX(1, wv)), now, 0.0, 0.0 };
+                merged++;
+            }
+        }
+    }
+    if (merged > 0) {
+        saveLearnedHotspotsLocked(now, true);
+    }
+    pthread_mutex_unlock(&s_hotspotsMutex);
+    return merged;
 }
 
 static int countRecentDeathsWithin(NSTimeInterval now, NSTimeInterval windowSec) {
@@ -9818,6 +9938,7 @@ static size_t g_off_hlp_pickAncient = 0;
 static size_t g_off_hlp_pickMoney = 0;
 static size_t g_off_hlp_pickExcellent = 0;
 static size_t g_off_hlp_pickExtra = 0;
+static size_t g_off_hlp_pickItemList = 0;
 static size_t g_off_hlp_skillBasicId = 0;
 static size_t g_off_hlp_skillSecond1 = 0;
 static size_t g_off_hlp_skillSecond2 = 0;
@@ -14034,6 +14155,47 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
     return monCount;
 }
 
+static void rolSyncHelperObtainPickItemList(void *helperObj, ROLSettings *cfg) {
+    if (!helperObj || (uintptr_t)helperObj < 0x100000000 || g_off_hlp_pickItemList == 0 || !p_il2cpp_string_new) return;
+    NSMutableArray<NSString *> *wanted = [NSMutableArray array];
+    if (cfg && cfg.lootMode != 2) {
+        if (cfg.lootJewels) {
+            [wanted addObjectsFromArray:@[
+                @"Jewel", @"Chaos", @"Creation", @"Guardian",
+                @"Harmony", @"Gemstone", @"Refining", @"Feather",
+                @"Crest", @"Kundun", @"Lông vũ", @"Huy hiệu"
+            ]];
+        }
+        if (!cfg.isFarmer && cfg.lootCustomKeywords.length > 0) {
+            for (NSString *kw in [cfg.lootCustomKeywords componentsSeparatedByString:@","]) {
+                NSString *t = [kw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                if (t.length >= 2 && wanted.count < 12) {
+                    [wanted addObject:t];
+                }
+            }
+        }
+    }
+    void *arr = *(void **)((uintptr_t)helperObj + g_off_hlp_pickItemList);
+    if ((!arr || (uintptr_t)arr < 0x100000000) && p_il2cpp_array_new && p_il2cpp_get_corlib && p_il2cpp_class_from_name) {
+        const Il2CppImage *corlib = p_il2cpp_get_corlib();
+        Il2CppClass *strCls = corlib ? p_il2cpp_class_from_name(corlib, "System", "String") : NULL;
+        if (strCls) {
+            arr = p_il2cpp_array_new(strCls, 12);
+            if (arr && (uintptr_t)arr > 0x100000000) {
+                *(void **)((uintptr_t)helperObj + g_off_hlp_pickItemList) = arr;
+            }
+        }
+    }
+    if (!arr || (uintptr_t)arr < 0x100000000) return;
+    uint32_t len = *(uint32_t *)((uintptr_t)arr + 0x18);
+    if (len == 0 || len > 32) return;
+    void **elems = (void **)((uintptr_t)arr + 0x20);
+    for (uint32_t i = 0; i < len; i++) {
+        const char *cstr = (i < (uint32_t)wanted.count) ? [wanted[i] UTF8String] : "";
+        elems[i] = p_il2cpp_string_new(cstr ?: "");
+    }
+}
+
 static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
     if (!self) return;
     void *helperObj = (g_offset_helperConfig > 0) ? *(void **)((uintptr_t)self + g_offset_helperConfig) : NULL;
@@ -14044,22 +14206,30 @@ static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
     // với state nội bộ của game khi đang di chuyển/ra đòn.
     static void *s_lastConfiguredHelper = NULL;
     static NSTimeInterval s_lastHelperConfigTime = 0;
+    static NSTimeInterval s_lastHelperServerSaveAt = 0;
     static uint64_t s_lastHelperCfgSig = 0;
+    static uint64_t s_lastLootSyncSig = 0;
     int curSpotRange = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (int)cfg.farmRadius : 6;
-    uint64_t cfgSig = ((uint64_t)(cfg.lootMode & 0xF)) |
-                      ((uint64_t)(cfg.lootZen ? 1 : 0) << 4) |
-                      ((uint64_t)(cfg.lootJewels ? 1 : 0) << 5) |
-                      ((uint64_t)(cfg.lootAncient ? 1 : 0) << 6) |
-                      ((uint64_t)(cfg.lootExcellent ? 1 : 0) << 7) |
-                      ((uint64_t)(patrolSelectiveMode ? 1 : 0) << 8) |
-                      ((uint64_t)(cfg.combatMode & 0xF) << 9) |
-                      ((uint64_t)(curSpotRange & 0xF) << 13) |
-                      ((uint64_t)(cfg.targetSpot.x & 0xFF) << 17) |
-                      ((uint64_t)(cfg.targetSpot.y & 0xFF) << 25);
+    uint64_t kwHash = (cfg.lootCustomKeywords.length > 0) ? (uint64_t)[cfg.lootCustomKeywords hash] : 0ULL;
+    uint64_t lootSig = ((uint64_t)(cfg.lootMode & 0xF)) |
+                       ((uint64_t)(cfg.lootZen ? 1 : 0) << 4) |
+                       ((uint64_t)(cfg.lootJewels ? 1 : 0) << 5) |
+                       ((uint64_t)(cfg.lootAncient ? 1 : 0) << 6) |
+                       ((uint64_t)(cfg.lootExcellent ? 1 : 0) << 7) |
+                       ((uint64_t)(cfg.lootLevel3LuckOpt ? 1 : 0) << 8) |
+                       ((uint64_t)(cfg.isFarmer ? 1 : 0) << 9) |
+                       ((kwHash & 0xFFFFULL) << 16);
+    uint64_t cfgSig = lootSig ^
+                      ((uint64_t)(patrolSelectiveMode ? 1 : 0) << 32) ^
+                      ((uint64_t)(cfg.combatMode & 0xF) << 33) ^
+                      ((uint64_t)(curSpotRange & 0xF) << 37) ^
+                      ((uint64_t)(cfg.targetSpot.x & 0xFF) << 41) ^
+                      ((uint64_t)(cfg.targetSpot.y & 0xFF) << 49);
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (helperObj == s_lastConfiguredHelper && cfgSig == s_lastHelperCfgSig && now - s_lastHelperConfigTime < 0.50) {
         return;
     }
+    bool lootChanged = (helperObj != s_lastConfiguredHelper || lootSig != s_lastLootSyncSig);
     s_lastConfiguredHelper = helperObj;
     s_lastHelperCfgSig = cfgSig;
     s_lastHelperConfigTime = now;
@@ -14131,25 +14301,27 @@ static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
             if (g_off_hlp_pickMoney > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickMoney) = 0;
             if (g_off_hlp_pickExcellent > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExcellent) = 0;
             if (g_off_hlp_pickExtra > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExtra) = 0;
-        } else if (cfg.lootMode == 1) {
-            // Theo Game Helper: Chỉ nhặt vật phẩm đã chọn (Zen, Ngọc, Đồ Ex, Đồ Thần, +3 Op) - TẮT pickNear để chặn 100% đồ trắng rác!
-            if (g_off_hlp_pickNear > 0)      *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickNear) = 0;
-            if (g_off_hlp_pickSelected > 0)  *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickSelected) = 1;
-            if (g_off_hlp_pickJewels > 0)    *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickJewels) = (cfg.lootJewels ? 1 : 0);
-            if (g_off_hlp_pickAncient > 0)   *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickAncient) = (cfg.lootAncient ? 1 : 0);
-            if (g_off_hlp_pickMoney > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickMoney) = (cfg.lootZen ? 1 : 0);
-            if (g_off_hlp_pickExcellent > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExcellent) = (cfg.lootExcellent ? 1 : 0);
-            if (g_off_hlp_pickExtra > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExtra) = (cfg.isFarmer ? 0 : (cfg.lootLevel3LuckOpt ? 1 : 0));
         } else {
-            // Chế độ 0 (Auto Tweak):
-            // TẮT pickNear để Helper không tự ý nhặt đồ trắng rác, bật Zen / Ngọc / Exc / Thần (Farmer chỉ nhặt đồ quý & ngọc, tắt pickExtra)
+            // Đồng bộ 100% danh sách nhặt đồ của MU Helper trùng khớp với danh sách nhặt đồ của Auto!
             if (g_off_hlp_pickNear > 0)      *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickNear) = 0;
             if (g_off_hlp_pickSelected > 0)  *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickSelected) = 1;
             if (g_off_hlp_pickJewels > 0)    *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickJewels) = (cfg.lootJewels ? 1 : 0);
             if (g_off_hlp_pickAncient > 0)   *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickAncient) = (cfg.lootAncient ? 1 : 0);
             if (g_off_hlp_pickMoney > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickMoney) = (cfg.lootZen ? 1 : 0);
             if (g_off_hlp_pickExcellent > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExcellent) = (cfg.lootExcellent ? 1 : 0);
-            if (g_off_hlp_pickExtra > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExtra) = (cfg.isFarmer ? 0 : (cfg.lootLevel3LuckOpt ? 1 : 0));
+            if (g_off_hlp_pickExtra > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExtra) = (cfg.lootLevel3LuckOpt ? 1 : 0);
+        }
+        if (lootChanged) {
+            rolSyncHelperObtainPickItemList(helperObj, cfg);
+            s_lastLootSyncSig = lootSig;
+            if (GameBootstrap_SaveHelperConfig && cfg.isBotRunning && (now - s_lastHelperServerSaveAt >= 8.0)) {
+                s_lastHelperServerSaveAt = now;
+                @try {
+                    GameBootstrap_SaveHelperConfig(self);
+                    ROL_Log(@"[ROLAuto HelperLoot] 📋 Đồng bộ danh sách loot MU Helper trùng Auto (Jewel=%d Exc=%d Anc=%d Zen=%d +Op=%d)",
+                            (int)cfg.lootJewels, (int)cfg.lootExcellent, (int)cfg.lootAncient, (int)cfg.lootZen, (int)cfg.lootLevel3LuckOpt);
+                } @catch (id ex) {}
+            }
         }
         sanitizeMuHelperSkillsAndLog(self, helperObj, cfg);
     }
@@ -16717,19 +16889,15 @@ static void *hook_MuLoginClient_get_LegacyHwid(void *self, void *methodInfo) {
 
 static void *(*orig_MuLoginClient_get_DeviceHwidSource)(void *self, void *methodInfo) = NULL;
 static void *hook_MuLoginClient_get_DeviceHwidSource(void *self, void *methodInfo) {
-    if (p_il2cpp_string_new) {
-        void *s = p_il2cpp_string_new("idfv");
-        if (s) return s;
-    }
+    // DeviceHwidSource là delegate System.Func<System.String> (offset 0x68), TUYỆT ĐỐI không trả Il2CppString*!
+    // SystemInfo.deviceUniqueIdentifier đã được spoof sạch nên delegate gốc trả về HWID giả lập an toàn.
     return orig_MuLoginClient_get_DeviceHwidSource ? orig_MuLoginClient_get_DeviceHwidSource(self, methodInfo) : NULL;
 }
 
 static void *(*orig_MuLoginClient_get_MobileFlagsSource)(void *self, void *methodInfo) = NULL;
 static void *hook_MuLoginClient_get_MobileFlagsSource(void *self, void *methodInfo) {
-    if (p_il2cpp_string_new) {
-        void *s = p_il2cpp_string_new("clean-ios");
-        if (s) return s;
-    }
+    // MobileFlagsSource là delegate System.Func<System.Byte> (offset 0x78), TUYỆT ĐỐI không trả Il2CppString*!
+    // AppController.MobileFlags() đã được spoof trả về 0 nên delegate gốc trả 0 clean an toàn, tránh crash/corrupt khi C# invoke.
     return orig_MuLoginClient_get_MobileFlagsSource ? orig_MuLoginClient_get_MobileFlagsSource(self, methodInfo) : NULL;
 }
 
@@ -18717,8 +18885,27 @@ static void *telemetry_server_worker(void *arg) {
         setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tvIo, sizeof(tvIo));
 
         @autoreleasepool {
-        char req_buf[2048] = {0};
-        recv(client_fd, req_buf, sizeof(req_buf) - 1, 0);
+        char req_buf[16384] = {0};
+        size_t totalRead = 0;
+        ssize_t nFirst = recv(client_fd, req_buf, sizeof(req_buf) - 1, 0);
+        if (nFirst > 0) {
+            totalRead = (size_t)nFirst;
+            char *hdrEnd = strstr(req_buf, "\r\n\r\n");
+            if (hdrEnd) {
+                char *clHdr = strcasestr(req_buf, "Content-Length:");
+                if (clHdr && clHdr < hdrEnd) {
+                    size_t wantLen = (size_t)MAX(0, atoi(clHdr + 15));
+                    size_t bodyStart = (size_t)(hdrEnd + 4 - req_buf);
+                    size_t wantTotal = MIN(sizeof(req_buf) - 1, bodyStart + wantLen);
+                    while (totalRead < wantTotal) {
+                        ssize_t nr = recv(client_fd, req_buf + totalRead, wantTotal - totalRead, 0);
+                        if (nr <= 0) break;
+                        totalRead += (size_t)nr;
+                    }
+                }
+            }
+            req_buf[totalRead] = '\0';
+        }
         
         ROLSettings *cfg = [ROLSettings shared];
         bool isLocalOrLan = (client_addr.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) || isPrivateOrLocalIPv4(client_addr.sin_addr);
@@ -20384,6 +20571,30 @@ static void *telemetry_server_worker(void *arg) {
                     success = NO;
                     msg = @"Không thể đọc file thực thi của game";
                 }
+            } else if ([action isEqualToString:@"sync_hotspots"]) {
+                NSArray *items = [params[@"hotspots"] isKindOfClass:[NSArray class]] ? params[@"hotspots"] : nil;
+                if (!items && [params[@"data"] isKindOfClass:[NSString class]]) {
+                    NSMutableArray *parsed = [NSMutableArray array];
+                    for (NSString *tok in [params[@"data"] componentsSeparatedByString:@";"]) {
+                        NSArray *cols = [tok componentsSeparatedByString:@":"];
+                        if (cols.count >= 4) {
+                            [parsed addObject:@{
+                                @"map": @([cols[0] intValue]),
+                                @"x": @([cols[1] intValue]),
+                                @"y": @([cols[2] intValue]),
+                                @"score": @([cols[3] floatValue]),
+                                @"peak": @((cols.count >= 5) ? [cols[4] floatValue] : [cols[3] floatValue]),
+                                @"waves": @((cols.count >= 6) ? [cols[5] intValue] : 2)
+                            }];
+                        }
+                    }
+                    items = parsed;
+                }
+                int mergedCnt = items ? rolMergeClusterHotspots(items) : 0;
+                success = YES;
+                msg = [NSString stringWithFormat:@"Đã đồng bộ %d ổ quái đông từ cụm (tổng=%d)", mergedCnt, s_learnedHotspotCount];
+                extraRespData[@"merged"] = @(mergedCnt);
+                extraRespData[@"hotspots_count"] = @(s_learnedHotspotCount);
             } else {
                 success = NO;
                 msg = [NSString stringWithFormat:@"Lệnh không hợp lệ: '%@'", action];
@@ -20706,6 +20917,7 @@ static void rolPublishTelemetryStatusSnapshotIfDue(bool force) {
             },
             @"daily_report": snapshotDailyReportForStatus(),
             @"hotspots_count": @(s_learnedHotspotCount),
+            @"hotspots": snapshotLearnedHotspotsForStatus(32),
             @"pk": @{
                 @"hero_pk_count": @(cfg.heroPkCount),
                 @"hero_pk_level": @(cfg.heroPkLevel),
@@ -26716,6 +26928,7 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
 
     // (c) Learned hotspots mật độ cao & xuất hiện liên tục nhiều đợt
     loadLearnedHotspotsIfNeeded();
+    pthread_mutex_lock(&s_hotspotsMutex);
     for (int h = 0; h < s_learnedHotspotCount; h++) {
         if (s_learnedHotspots[h].mapId == targetMapIdx &&
             (s_learnedHotspots[h].densityScore >= 2.8f || s_learnedHotspots[h].waveCount >= 2) &&
@@ -26723,6 +26936,7 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
             pushUniqueCand(s_learnedHotspots[h].coord);
         }
     }
+    pthread_mutex_unlock(&s_hotspotsMutex);
 
     // (d) Waypoints phân khu trên bản đồ
     if (targetMapIdx == 2 && (effPreset == 2 || effPreset == 3 || effPreset == 16)) {
@@ -32502,7 +32716,7 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
             s_casualPkActiveKey = -1;
             s_casualPkEndAt = 0;
             s_casualPkSpotKey = -1;
-            s_nextCasualPkAt = now + rolNextUniqueShortRange(420.0, 1260.0, &s_lastCasualPkGapSec, 110.0) * (double)pkPersona.tempoScale;
+            s_nextCasualPkAt = now + rolNextUniqueShortRange(1500.0, 3300.0, &s_lastCasualPkGapSec, 180.0) * (double)pkPersona.tempoScale;
         }
 
         int curMapForPk = getCurrentMapIndex(bootstrap);
@@ -32519,15 +32733,16 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
         }
         bool hasLiveMonstersNear = (pkMonNear > 0 || pkAtkNear > 0);
         bool heavyPveThreat = (pkAtkNear > 0 || pkMonNear >= 3 || (isHeroActivelyTakingDamage() && getHeroHpPercent() < 74.0f));
+        int pkWitnessCount = countCompetingPlayersInArea(bootstrap, 14, false, NULL, NULL);
 
         bool allowCasualPkScan = (cfg.casualWhitePkEnabled && cfg.isFarmer && !isSuperVipAccount(cfg) &&
                                   !heavyPveThreat && pkMonNear <= 1 && !isHeroActivelyTakingDamage() &&
                                   getHeroHpPercent() >= 76.0f &&
-                                  ((s_casualPkActiveKey >= 0 && now < s_casualPkEndAt) || (now >= s_nextCasualPkAt)));
+                                  ((s_casualPkActiveKey >= 0 && now < s_casualPkEndAt) || (pkWitnessCount <= 1 && now >= s_nextCasualPkAt)));
         if (s_casualPkActiveKey >= 0 && (heavyPveThreat || now >= s_casualPkEndAt || getHeroHpPercent() < 58.0f)) {
             s_casualPkActiveKey = -1;
             s_casualPkEndAt = 0;
-            s_nextCasualPkAt = now + rolNextUniqueShortRange(480.0, 1380.0, &s_lastCasualPkGapSec, 120.0) * (double)pkPersona.tempoScale;
+            s_nextCasualPkAt = now + rolNextUniqueShortRange(1500.0, 3400.0, &s_lastCasualPkGapSec, 180.0) * (double)pkPersona.tempoScale;
         }
 
         NSArray *blacklist = (cfg.pkBlacklistNames.length > 0) ? [cfg.pkBlacklistNames componentsSeparatedByString:@","] : @[];
@@ -32683,11 +32898,11 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                 } else if (now >= s_casualPkNoticeUntil) {
                     s_casualPkSpotKey = -1;
                     uint32_t rollProb = (casualCandPkLvl >= 4)
-                        ? 74u
-                        : ((pkPersona.archetype == ROLArchetypeCautiousKiter || pkPersona.gripStyle == ROLGripRelaxedAFK) ? 34u
-                           : ((pkPersona.archetype == ROLArchetypeAgileTapper || pkPersona.gripStyle == ROLGripEdgeFidget) ? 58u : 46u));
+                        ? 58u
+                        : ((pkPersona.archetype == ROLArchetypeCautiousKiter || pkPersona.gripStyle == ROLGripRelaxedAFK) ? 20u
+                           : ((pkPersona.archetype == ROLArchetypeAgileTapper || pkPersona.gripStyle == ROLGripEdgeFidget) ? 38u : 28u));
                     if (!heavyPveThreat && arc4random_uniform(100) < rollProb) {
-                        double clashDur = (casualCandPkLvl >= 4) ? rolHumanRand(5.0, 9.0) : rolHumanRand(2.5, 4.8);
+                        double clashDur = (casualCandPkLvl >= 4) ? rolHumanRand(4.5, 7.5) : rolHumanRand(2.2, 4.2);
                         s_casualPkActiveKey = casualCandKey;
                         s_casualPkEndAt = now + clashDur;
                         s_lastCasualPkTargetName = casualCandName;
@@ -32702,8 +32917,8 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                                               clashDur, (casualCandPkLvl >= 4) ? @" [Săn Outlaw]" : @"", casualCandName];
                         recordRolFarmEvent([NSString stringWithFormat:@"⚔️ PK chữ trắng thử sức [%@]", casualCandName]);
                     } else {
-                        // Bỏ qua tự nhiên như người chơi thật, đợi 7-19 phút sau xét lại
-                        s_nextCasualPkAt = now + rolNextUniqueShortRange(420.0, 1140.0, &s_lastCasualPkGapSec, 110.0) * (double)pkPersona.tempoScale;
+                        // Bỏ qua tự nhiên như người chơi thật, đợi 25-55 phút sau xét lại
+                        s_nextCasualPkAt = now + rolNextUniqueShortRange(1500.0, 3300.0, &s_lastCasualPkGapSec, 180.0) * (double)pkPersona.tempoScale;
                     }
                 }
             }
@@ -32754,7 +32969,7 @@ static void runSmartPkAndPartyCoordinator(void *bootstrap) {
                 if (s_casualPkActiveKey >= 0) {
                     s_casualPkActiveKey = -1;
                     s_casualPkEndAt = 0;
-                    s_nextCasualPkAt = now + rolNextUniqueShortRange(420.0, 1260.0, &s_lastCasualPkGapSec, 110.0) * (double)pkPersona.tempoScale;
+                    s_nextCasualPkAt = now + rolNextUniqueShortRange(1500.0, 3300.0, &s_lastCasualPkGapSec, 180.0) * (double)pkPersona.tempoScale;
                 }
                 g_pkEngaged = NO;
                 g_currentPkTargetIdx = -1;
@@ -40843,7 +41058,7 @@ run_main_fsm:
                 bool hybridPatrolEligible = (cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) &&
                     !inTownSafe && !inSafeZone && curMapPatrolH == tgtMapPatrolH &&
                     (isMapAtOrAboveDevias3(cfg.targetMapName, cfg.selectedLevelPreset) ||
-                     (cfg.heroLevel >= 28 && s_statsArmorPieces >= 3) ||
+                     (cfg.heroLevel >= 18 && cfg.enableMuHelper) ||
                      canNightSleepPatrol));
                 if (hybridPatrolEligible) {
                     if (s_hybridInHelperPhase || s_hybridPhaseStart == 0) {
@@ -40864,10 +41079,12 @@ run_main_fsm:
                                                       &s_lastAoiBestAnchor, &s_lastAoiBestMons, &s_lastAoiNearComp);
                     }
                     double patrolElapsed = now - s_hybridPhaseStart;
-                    double minSettleElapsed = canNightSleepPatrol ? fmin(24.0, s_hybridPhaseDurationSec * 0.45) : (s_hybridPhaseDurationSec * 0.80);
+                    double minSettleElapsed = canNightSleepPatrol ? fmin(20.0, s_hybridPhaseDurationSec * 0.40) : fmin(65.0, s_hybridPhaseDurationSec * 0.45);
+                    bool nearClusterVerifiedHotspot = (s_lastAoiBestAnchor.x > 0 && rolHasVerifiedContinuousHotspotNear(curMapPatrolH, s_lastAoiBestAnchor, now));
                     bool opportunisticallySettleHere = (patrolElapsed >= minSettleElapsed &&
-                                                        s_lastAoiBestAnchor.x > 0 && s_lastAoiBestMons >= 4 && s_lastAoiNearComp == 0 &&
-                                                        hypotf((float)(s_lastAoiBestAnchor.x - cfg.currentCoord.x), (float)(s_lastAoiBestAnchor.y - cfg.currentCoord.y)) <= 8.5f);
+                                                        s_lastAoiBestAnchor.x > 0 && s_lastAoiNearComp == 0 &&
+                                                        (s_lastAoiBestMons >= 3 || (s_lastAoiBestMons >= 2 && nearClusterVerifiedHotspot)) &&
+                                                        hypotf((float)(s_lastAoiBestAnchor.x - cfg.currentCoord.x), (float)(s_lastAoiBestAnchor.y - cfg.currentCoord.y)) <= 9.5f);
                     if (opportunisticallySettleHere || patrolElapsed >= s_hybridPhaseDurationSec) {
                         ROLCircadianBioProfile bioNow = getCircadianBioProfile(cfg);
                         // Ban ngày & tối cao điểm: thỉnh thoảng người chơi hứng thú dạo săn tiếp sang phân khu khác trước khi bật Helper (tắt hẳn khi tới giờ ngủ đêm VN)!
@@ -40897,7 +41114,8 @@ run_main_fsm:
                                 : pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapPatrolH, (int)cfg.selectedLevelPreset, (TileCoord){0, 0}, 0.0f, !allowCuratedFallback, &pickedMons);
                             if (opportunisticallySettleHere) pickedMons = s_lastAoiBestMons;
 
-                            int minReqMons = (s_hybridPatrolExtendCount >= 2 || bioNow.phase == ROLCircDeepSleep || allowCuratedFallback) ? 2 : 3;
+                            bool verifiedClusterSpot = (pickedSpot.x > 0 && rolHasVerifiedContinuousHotspotNear(curMapPatrolH, pickedSpot, now));
+                            int minReqMons = (verifiedClusterSpot || s_hybridPatrolExtendCount >= 2 || bioNow.phase == ROLCircDeepSleep || allowCuratedFallback) ? 2 : 3;
                             if (pickedSpot.x > 0 && pickedSpot.y > 0 && (pickedMons >= minReqMons || allowCuratedFallback)) {
                                 ROLHumanPersona hpCamp = getHumanPersona(cfg);
                                 rolRecordRecentCampedHelperSpot(curMapPatrolH, pickedSpot);
@@ -45823,6 +46041,11 @@ static BOOL setup_game_hooks() {
         GameBootstrap_SendHelperStart = (void (*)(void *))(*(void **)mSendHelperStart);
         ROL_Log(@"[ROLAuto] Resolved GameBootstrap.SendHelperStart: %p", GameBootstrap_SendHelperStart);
     }
+    const MethodInfo *mSaveHelperConfig = p_il2cpp_class_get_method_from_name(bootstrapClass, "SaveHelperConfig", 0);
+    if (mSaveHelperConfig) {
+        GameBootstrap_SaveHelperConfig = (void (*)(void *))(*(void **)mSaveHelperConfig);
+        ROL_Log(@"[ROLAuto] Resolved GameBootstrap.SaveHelperConfig: %p", GameBootstrap_SaveHelperConfig);
+    }
     
     // Resolve TickPkAuto Method
     const MethodInfo *mTickPkAuto = p_il2cpp_class_get_method_from_name(bootstrapClass, "TickPkAuto", 0);
@@ -46375,6 +46598,10 @@ static BOOL setup_game_hooks() {
         if (strcmp(mName, "SendHelperStart") == 0 && !GameBootstrap_SendHelperStart) {
             GameBootstrap_SendHelperStart = (void (*)(void *))(*(void **)bInfo);
             ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.SendHelperStart: %p", GameBootstrap_SendHelperStart);
+        }
+        if (strcmp(mName, "SaveHelperConfig") == 0 && !GameBootstrap_SaveHelperConfig) {
+            GameBootstrap_SaveHelperConfig = (void (*)(void *))(*(void **)bInfo);
+            ROL_Log(@"[ROLAuto Method] Fallback resolved GameBootstrap.SaveHelperConfig: %p", GameBootstrap_SaveHelperConfig);
         }
         if (strcmp(mName, "HelperMonstersNear") == 0 && !GameBootstrap_HelperMonstersNear) {
             GameBootstrap_HelperMonstersNear = (int (*)(void *))(*(void **)bInfo);
@@ -47505,6 +47732,7 @@ static BOOL setup_game_hooks() {
             else if (strcmp(fName, "ObtainPickMoney") == 0) g_off_hlp_pickMoney = fOff;
             else if (strcmp(fName, "ObtainPickExcellent") == 0) g_off_hlp_pickExcellent = fOff;
             else if (strcmp(fName, "ObtainPickExtra") == 0) g_off_hlp_pickExtra = fOff;
+            else if (strcmp(fName, "ObtainPickItemList") == 0) g_off_hlp_pickItemList = fOff;
             else if (strcmp(fName, "SkillBasicID") == 0) g_off_hlp_skillBasicId = fOff;
             else if (strcmp(fName, "SkillSecond1") == 0) g_off_hlp_skillSecond1 = fOff;
             else if (strcmp(fName, "SkillSecond2") == 0) g_off_hlp_skillSecond2 = fOff;

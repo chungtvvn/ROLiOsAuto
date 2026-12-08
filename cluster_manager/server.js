@@ -9,6 +9,7 @@ const MAX_ACCOUNTS_PER_IP = 5;
 const CONFIG_FILE = path.join(__dirname, 'cluster_config.json');
 const ROUTES_FILE = path.join(__dirname, 'cluster_routes.json');
 const DAILY_REPORTS_FILE = path.join(__dirname, 'daily_reports.json');
+const HOTSPOTS_FILE = path.join(__dirname, 'cluster_hotspots.json');
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
@@ -83,6 +84,10 @@ function saveClusterConfig() {
 
 let dailyReportsStore = {};
 let lastDailyReportSave = 0;
+let clusterHotspots = [];
+let lastClusterHotspotsSave = 0;
+const deviceHotspotSyncAt = new Map();
+const deviceHotspotSyncSig = new Map();
 if (fs.existsSync(DAILY_REPORTS_FILE)) {
   try {
     dailyReportsStore = JSON.parse(fs.readFileSync(DAILY_REPORTS_FILE, 'utf8')) || {};
@@ -90,6 +95,104 @@ if (fs.existsSync(DAILY_REPORTS_FILE)) {
   } catch (e) {
     console.error('Error loading daily_reports.json:', e);
   }
+}
+if (fs.existsSync(HOTSPOTS_FILE)) {
+  try {
+    const rawH = JSON.parse(fs.readFileSync(HOTSPOTS_FILE, 'utf8'));
+    if (Array.isArray(rawH)) clusterHotspots = rawH;
+  } catch (e) {
+    console.error('Error loading cluster_hotspots.json:', e);
+  }
+}
+
+function saveClusterHotspots(force = false) {
+  const now = Date.now();
+  if (!force && (now - lastClusterHotspotsSave < 20000)) return;
+  lastClusterHotspotsSave = now;
+  try {
+    fs.writeFileSync(HOTSPOTS_FILE, JSON.stringify(clusterHotspots, null, 2));
+  } catch (e) {
+    console.error('Error saving cluster_hotspots.json:', e);
+  }
+}
+
+function ingestDeviceHotspots(ip, devData) {
+  if (!devData || !Array.isArray(devData.hotspots) || devData.hotspots.length === 0) return false;
+  const charName = (devData.character_name && devData.character_name !== 'Đang cập nhật...') ? devData.character_name : ip;
+  const nowMs = Date.now();
+  let changed = false;
+  for (const h of devData.hotspots) {
+    if (!h || typeof h !== 'object') continue;
+    const mapId = Number(h.map);
+    const x = Number(h.x);
+    const y = Number(h.y);
+    const score = Number(h.score || 0);
+    const peak = Number(h.peak || score);
+    const waves = Number(h.waves || 1);
+    if (!Number.isFinite(mapId) || !Number.isFinite(x) || !Number.isFinite(y) || x <= 4 || x >= 252 || y <= 4 || y >= 252 || score < 1.8) {
+      continue;
+    }
+    let found = null;
+    for (const existing of clusterHotspots) {
+      if (existing.map === mapId && Math.hypot(existing.x - x, existing.y - y) <= 8.0) {
+        found = existing;
+        break;
+      }
+    }
+    if (found) {
+      if (!Array.isArray(found.contributors)) found.contributors = [];
+      if (!found.contributors.includes(charName)) {
+        found.contributors.push(charName);
+        if (found.contributors.length > 24) found.contributors.shift();
+        changed = true;
+      }
+      const nextScore = Math.round((Math.max(found.score, found.score * 0.65 + score * 0.35)) * 10) / 10;
+      const nextPeak = Math.max(found.peak || 0, Math.round(peak * 10) / 10);
+      const nextWaves = Math.min(80, Math.max(found.waves || 1, waves));
+      if (nextScore !== found.score || nextPeak !== found.peak || nextWaves !== found.waves) {
+        found.score = nextScore;
+        found.peak = nextPeak;
+        found.waves = nextWaves;
+        changed = true;
+      }
+      found.lastSeen = nowMs;
+    } else {
+      clusterHotspots.push({
+        map: mapId,
+        x: Math.round(x),
+        y: Math.round(y),
+        score: Math.round(score * 10) / 10,
+        peak: Math.round(peak * 10) / 10,
+        waves: Math.min(80, Math.max(1, waves)),
+        contributors: [charName],
+        lastSeen: nowMs
+      });
+      changed = true;
+    }
+  }
+  if (clusterHotspots.length > 160) {
+    clusterHotspots.sort((a, b) => ((b.waves || 1) * 0.4 + (b.score || 0) + Math.min((b.contributors || []).length, 5) * 0.3) - ((a.waves || 1) * 0.4 + (a.score || 0) + Math.min((a.contributors || []).length, 5) * 0.3));
+    clusterHotspots = clusterHotspots.slice(0, 160);
+  }
+  if (changed) saveClusterHotspots(false);
+  return changed;
+}
+
+function getTopClusterHotspotsForSync(limit = 48) {
+  const ranked = [...clusterHotspots].filter(h => (h.score >= 2.2 || (h.waves || 0) >= 2));
+  ranked.sort((a, b) => {
+    const sb = (b.score || 0) + Math.min(b.waves || 0, 20) * 0.32 + Math.min((b.contributors || []).length, 5) * 0.25;
+    const sa = (a.score || 0) + Math.min(a.waves || 0, 20) * 0.32 + Math.min((a.contributors || []).length, 5) * 0.25;
+    return sb - sa;
+  });
+  return ranked.slice(0, limit).map(h => ({
+    map: h.map,
+    x: h.x,
+    y: h.y,
+    score: h.score,
+    peak: h.peak,
+    waves: h.waves
+  }));
 }
 
 function getTodayDateStr() {
@@ -905,8 +1008,8 @@ function reconcileClustersByIp(forceSave = false) {
   return changed;
 }
 
-// HTTP request helper with timeout
-function fetchDevice(ip, urlPath, timeoutMs = 1200) {
+// HTTP request helper with timeout (supports GET or optional JSON POST body)
+function fetchDevice(ip, urlPath, timeoutMs = 1200, postPayload = null) {
   return new Promise((resolve) => {
     let host = ip;
     let port = 8888;
@@ -915,12 +1018,19 @@ function fetchDevice(ip, urlPath, timeoutMs = 1200) {
       host = parts[0];
       port = parseInt(parts[1], 10) || 8888;
     }
-    const req = http.get({
+    const bodyStr = postPayload ? JSON.stringify(postPayload) : null;
+    const reqOpts = {
       hostname: host,
       port: port,
       path: urlPath,
-      timeout: timeoutMs
-    }, (res) => {
+      method: bodyStr ? 'POST' : 'GET',
+      timeout: timeoutMs,
+      headers: bodyStr ? {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(bodyStr)
+      } : {}
+    };
+    const req = http.request(reqOpts, (res) => {
       let body = '';
       res.on('data', (chunk) => body += chunk);
       res.on('end', () => {
@@ -937,6 +1047,8 @@ function fetchDevice(ip, urlPath, timeoutMs = 1200) {
       req.destroy();
       resolve({ ok: false, error: 'Timeout' });
     });
+    if (bodyStr) req.write(bodyStr);
+    req.end();
   });
 }
 
@@ -1241,13 +1353,30 @@ async function pollActiveDevicesInner() {
     }
   }));
 
-  // Ghi báo cáo ngày 1 lần / chu kỳ với ctx dùng chung (sau khi đã cập nhật telemetry của mọi máy)
+  // Ghi báo cáo ngày & tổng hợp ổ quái đông liên tục từ mọi máy -> đồng bộ chung cho toàn cụm
   if (onlineThisPoll.length > 0) {
     normalizeDailyReportKeys();
     const sharedCtx = buildIpContextMaps();
     for (const ip of onlineThisPoll) {
       const dev = knownDevices.get(ip);
-      if (dev && dev.data) recordDeviceDailyReport(ip, dev.data, sharedCtx);
+      if (dev && dev.data) {
+        recordDeviceDailyReport(ip, dev.data, sharedCtx);
+        ingestDeviceHotspots(ip, dev.data);
+      }
+    }
+    const topSpots = getTopClusterHotspotsForSync(48);
+    if (topSpots.length > 0) {
+      const sig = topSpots.slice(0, 12).map(h => `${h.map}:${h.x},${h.y},${h.waves}`).join('|') + `#${topSpots.length}`;
+      const nowMs = Date.now();
+      for (const ip of onlineThisPoll) {
+        const lastSync = deviceHotspotSyncAt.get(ip) || 0;
+        const prevSig = deviceHotspotSyncSig.get(ip);
+        if (prevSig !== sig || (nowMs - lastSync >= 90000)) {
+          deviceHotspotSyncAt.set(ip, nowMs);
+          deviceHotspotSyncSig.set(ip, sig);
+          fetchDevice(ip, '/cmd', 2200, { action: 'sync_hotspots', hotspots: topSpots }).catch(() => {});
+        }
+      }
     }
   }
 
@@ -3510,6 +3639,14 @@ app.post('/api/cluster/rebalance_free_servers', async (req, res) => {
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }
+});
+
+app.get('/api/hotspots', (req, res) => {
+  res.json({
+    success: true,
+    total: clusterHotspots.length,
+    hotspots: getTopClusterHotspotsForSync(100)
+  });
 });
 
 app.listen(PORT, '0.0.0.0', () => {
