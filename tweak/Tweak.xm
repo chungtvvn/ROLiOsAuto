@@ -10953,6 +10953,7 @@ static void checkAndAutoEquipPet(void *self, void *login, ROLSettings *cfg, NSTi
 static void checkAndAutoEquipQuiver(void *self, void *login, ROLSettings *cfg, NSTimeInterval now) {
     if (!login || !MuLoginClient_SendItemMove) return;
     if (g_offset_invSlots == 0) return;
+    if (g_botState == ROLBotStateBuyingGear) return;
     if (now < s_quiverEquipPauseUntil || now < s_itemMoveBackoffUntil) return; // Tạm khóa lắp tên trong lúc ELF đang tháo cả Vũ Khí & Tên hoặc đang backoff!
 
     static NSTimeInterval s_lastQuiverCheck = 0;
@@ -22970,7 +22971,7 @@ static bool shouldVisitClassGearShop(void *self, ROLSettings *cfg, NSTimeInterva
         int effTopStr = (s_dkTopShop1HReqStr > 0) ? s_dkTopShop1HReqStr : 106;
         int effTopAgi = (s_dkTopShop1HReqAgi > 0) ? s_dkTopShop1HReqAgi : 74;
         int minDkArmTier = getDkEquippedMinShopArmorTier(login, NULL);
-        bool brassAvailKnown = (!s_hasCheckedLorenciaGearNpcs || s_lorHasBrass || !s_hasCheckedDeviasZiennaNpc || s_ziennaHasBrass);
+        bool brassAvailKnown = (!s_hasCheckedLorenciaGearNpcs || s_lorHasBrass);
         bool scaleOrBrassAvail = brassAvailKnown || (!s_hasCheckedLorenciaGearNpcs || s_heraldHasArmor || s_alexHasArmor);
         bool hasUpgradedDkWpn = hasHeroUpgradedWeapon(self, NULL);
         bool needStarterKit = (!hasAnyWeapon) || (heroLvl >= 6 && heroStr >= 55 && (equippedArmorPcs < 4 || !hasUpgradedDkWpn));
@@ -24715,15 +24716,9 @@ static void beginGoingToClassGearShop(void *self, ROLSettings *cfg, NSTimeInterv
         bool alexPotentiallyHas = (!s_hasCheckedLorenciaGearNpcs && !s_heraldHasArmor);
         bool heraldPotentiallyHas = (!s_hasCheckedLorenciaGearNpcs || s_heraldHasWeapons || s_heraldHasArmor);
         bool dkNeedBrassG = (dkMinTierG < 4 && heroStrG >= 134 && heroAgiG >= 54 && goldG >= 85000);
-        bool preferDeviasZienna = (dkNeedBrassG && (!s_hasCheckedDeviasZiennaNpc || s_ziennaHasBrass) &&
-                                   ((curMapIdx == 2 && (dualSerpentG || s_hanzoHasScannedWeapons)) ||
-                                    (s_hasCheckedLorenciaGearNpcs && !s_lorHasBrass)));
 
-        if (preferDeviasZienna) {
-            s_gearShopTargetMap = 2;
-            s_gearShopTargetNpc = 246; // Zienna (186, 46) Devias bán bộ Brass vàng
-        } else if (armPcsG < 5 && heraldPotentiallyHas && !onWestSide) {
-            s_gearShopTargetNpc = 248; // Herald ngoài cổng Đông Lorencia (183, 137) - không cần đi xuyên vào Safezone!
+        if ((dkNeedBrassG || armPcsG < 5) && heraldPotentiallyHas && !onWestSide) {
+            s_gearShopTargetNpc = 248; // Herald ngoài cổng Đông Lorencia (183, 137) bán bộ Brass vàng & Scale/Bronze
         } else if (dualSerpentG && !dualFinalG && s_dkTopShop1HNpcId > 0) {
             s_gearShopTargetNpc = s_dkTopShop1HNpcId;
         } else if (!dualSerpentG && heroStrG >= ((s_dkSerpentReqStr > 0) ? s_dkSerpentReqStr : 137) && s_dkSerpentNpcId > 0) {
@@ -24737,23 +24732,8 @@ static void beginGoingToClassGearShop(void *self, ROLSettings *cfg, NSTimeInterv
         }
     } else {
         s_devGearVisitedMask = 0;
-        void *loginElfG = self ? getLoginClient(self) : NULL;
-        int eqBowG = self ? getEquippedBowWeaponType(self) : -1;
-        int eqSubG = (eqBowG >= 0) ? (eqBowG % 512) : -1;
-        int elfStrG = (loginElfG && (uintptr_t)loginElfG > 0x100000000) ? ((g_offset_login_str > 0) ? *(int32_t *)((uintptr_t)loginElfG + g_offset_login_str) : *(int32_t *)((uintptr_t)loginElfG + 0x4d4)) : 0;
-        int elfAgiG = (loginElfG && (uintptr_t)loginElfG > 0x100000000) ? ((g_offset_login_agi > 0) ? *(int32_t *)((uintptr_t)loginElfG + g_offset_login_agi) : *(int32_t *)((uintptr_t)loginElfG + 0x4d8)) : 0;
-        int elfGoldG = (loginElfG && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(loginElfG) : 0;
-        bool needTigerBowG = (eqSubG < 0 || eqSubG < 4 || eqSubG == 11) && (elfAgiG >= 140 && (elfStrG == 0 || elfStrG >= 56) && elfGoldG >= 75000);
-        if (needTigerBowG && s_hasCheckedEoShopNpc && !s_eoHasTigerBow && (!s_hasCheckedDeviasZiennaNpc || s_ziennaHasTigerBow)) {
-            s_gearShopTargetMap = 2;
-            s_gearShopTargetNpc = 246; // Zienna (Devias) kiểm tra & mua Tiger Bow
-        } else if (curMapIdx == 2 && needTigerBowG && (!s_hasCheckedDeviasZiennaNpc || s_ziennaHasTigerBow) && hasElfFullSilkPlus2OrBetter(loginElfG)) {
-            s_gearShopTargetMap = 2;
-            s_gearShopTargetNpc = 246;
-        } else {
-            s_gearShopTargetMap = 3;
-            s_gearShopTargetNpc = 243; // Eo the Craftsman (195, 124)
-        }
+        s_gearShopTargetMap = 3;
+        s_gearShopTargetNpc = 243; // Eo the Craftsman (195, 124) tại Noria bán Tiger Bow
     }
     if (BatterySaver_Exit) BatterySaver_Exit();
     if (self) {
@@ -39920,7 +39900,7 @@ static void hook_GameBootstrap_Update(void *self) {
                 int topAgiReqG = (s_dkTopShop1HReqAgi > 0) ? s_dkTopShop1HReqAgi : 74;
                 bool readyFinalNowG = (!dualFinalG && getDkShop1HSwordRank(s_dkTopShop1HSub) >= 50 && strG >= topStrReqG && agiG >= topAgiReqG && goldG >= ((curMapIdxG == 0) ? 165000 : 185000));
                 int dkMinTierG = getDkEquippedMinShopArmorTier(loginG, NULL);
-                bool dkBrassAvailG = (!s_hasCheckedLorenciaGearNpcs || s_lorHasBrass || !s_hasCheckedDeviasZiennaNpc || s_ziennaHasBrass);
+                bool dkBrassAvailG = (!s_hasCheckedLorenciaGearNpcs || s_lorHasBrass);
                 bool dkStarterReadyNowG = ((!dkHasWpnG && goldG >= 3500) ||
                                            (cfg.heroLevel >= 6 && strG >= 55 && (dkArmNowG < 4 || !hasUpgradedWpnG) && goldG >= 18000));
                 bool dkScaleReadyNowG = (dkMinTierG < 3 && dkArmNowG >= 4 && cfg.heroLevel >= 14 && strG >= 105 && goldG >= 52000);
@@ -43540,7 +43520,15 @@ run_main_fsm:
 
                 if (cfg.autoCleanJunk && !s_gearShopCleanedThisVisit && login) {
                     int preGoldClean = (MuLoginClient_get_Gold ? MuLoginClient_get_Gold(login) : 0);
-                    bool hasPlentyRoomPre = (findFirstEmpty2x4BagSlot(login, 0) >= 12 && findFirstEmptyBagSlotForGear(login, 0) >= 12);
+                    int freeCellsPre = 0;
+                    void *invPre = (g_offset_invSlots > 0) ? *(void **)((uintptr_t)login + g_offset_invSlots) : NULL;
+                    if (invPre && (uintptr_t)invPre > 0x100000000) {
+                        uint32_t preLim = getUnlockedInvSlotLimit(login, *(uint32_t *)((uintptr_t)invPre + 0x18));
+                        for (uint32_t ps = 12; ps < preLim; ps++) {
+                            if (!((void **)((uintptr_t)invPre + 0x20))[ps]) freeCellsPre++;
+                        }
+                    }
+                    bool hasPlentyRoomPre = (freeCellsPre >= 26 && findFirstEmpty2x4BagSlot(login, 0) >= 12 && findEmpty2x3BagSlot(login, 0) >= 12);
                     int maxPreCleanOps = (preGoldClean >= 120000 && hasPlentyRoomPre) ? 3 : 10;
                     int soldOldGear = (s_gearCleanOps < maxPreCleanOps) ? checkAndAutoCleanJunk(login, cfg, false) : 0;
                     if (soldOldGear > 0) {
@@ -43643,8 +43631,11 @@ run_main_fsm:
                 }
                 if (!isDkGearMode) {
                     bool bagHasPendingXbow = false;
-                    getElfPendingCrossbowStatTargets(login, cfg, NULL, NULL, NULL, &bagHasPendingXbow);
+                    bool hasXbowSkillEq = false;
+                    getElfPendingCrossbowStatTargets(login, cfg, NULL, NULL, &hasXbowSkillEq, &bagHasPendingXbow);
                     if (bagHasPendingXbow) curLockedRare[0] = true;
+                    ROL_Log(@"[ROLAuto GearShop]   Đang cầm Elf wpnScore=%d lockedWpn=%d bagPendingXbow=%d xbowSk=%d",
+                            curScores[0], (int)curLockedRare[0], (int)bagHasPendingXbow, (int)hasXbowSkillEq);
                 }
 
                 GearPlanItem bestPerGroup[7];
@@ -43991,12 +43982,15 @@ run_main_fsm:
                 if (!entry.unequippedOld) {
                     bool slotClear = (eqCurT < 0);
                     bool otherHandWeaponBlocking = false;
+                    bool otherHandIsQuiver = false;
+                    void *otherObjSaved = NULL;
                     int otherHand = (entry.equipSlot == 0) ? 1 : ((entry.equipSlot == 1) ? 0 : -1);
                     if (otherHand >= 0) {
                         void *otherObj = ((void **)((uintptr_t)invSlots + 0x20))[otherHand];
                         int16_t ot = (otherObj && (uintptr_t)otherObj > 0x100000000) ? getItemTypeFromByteObj(otherObj) : -1;
                         if (ot >= 0) {
                             if (!isQuiverItem(ot, otherObj)) {
+                                otherObjSaved = otherObj;
                                 int oCat = ot / 512, oSub = ot % 512;
                                 if (oCat == 4) {
                                     otherHandWeaponBlocking = true; // Cung <-> Nỏ Elf
@@ -44007,22 +44001,30 @@ run_main_fsm:
                                 }
                             } else if (entry.cat == 4) {
                                 bool mismatchQuiver = isCrossbowSub(entry.sub) ? !isBoltItem(ot, otherObj) : !isArrowItem(ot, otherObj);
-                                if (mismatchQuiver) otherHandWeaponBlocking = true;
+                                if (mismatchQuiver) {
+                                    otherHandWeaponBlocking = true;
+                                    otherHandIsQuiver = true;
+                                    otherObjSaved = otherObj;
+                                }
                             }
                         }
                     }
 
                     if (slotClear && !otherHandWeaponBlocking) {
                         entry.unequippedOld = true;
-                    } else if (entry.unequipAttempts < 4) {
-                        int srcUnequip = !slotClear ? entry.equipSlot : otherHand;
+                    } else if (entry.unequipAttempts < 6) {
+                        // Khi đổi Nỏ (ô 0) <-> Cung (ô 1): luôn tháo vũ khí ở tay kia TRƯỚC để AutoQuiver không tự lắp lại Bolt vào ô 1!
+                        int srcUnequip = (otherHandWeaponBlocking && otherObjSaved != NULL && !otherHandIsQuiver)
+                            ? otherHand
+                            : (!slotClear ? entry.equipSlot : otherHand);
                         void *srcObj = ((void **)((uintptr_t)invSlots + 0x20))[srcUnequip];
                         int16_t srcT = (srcObj && (uintptr_t)srcObj > 0x100000000) ? getItemTypeFromByteObj(srcObj) : -1;
                         int emptyBag = findFirstEmptyBagSlotForItem(login, srcT, srcObj, entry.triedBagMask);
                         if (emptyBag >= 12) {
                             entry.triedBagMask |= (1ULL << (emptyBag - 12));
                             entry.unequipAttempts++;
-                            ROL_Log(@"[ROLAuto GearShop] 🔄 Tháo đồ cũ ô %d -> balo slot %d (lần %d/4) trước khi mặc đồ mới...",
+                            if (entry.equipSlot <= 1) s_quiverEquipPauseUntil = now + 2.5;
+                            ROL_Log(@"[ROLAuto GearShop] 🔄 Tháo đồ cũ ô %d -> balo slot %d (lần %d/6) trước khi mặc đồ mới...",
                                     srcUnequip, emptyBag, entry.unequipAttempts);
                             MuLoginClient_SendItemMove(login, srcUnequip, emptyBag);
                             s_lastGearActionTime = now;
@@ -44113,9 +44115,7 @@ run_main_fsm:
                                         !s_heraldHasArmor && !s_hanzoHasWeapons &&
                                         (dkArmorNeedsScale || !dualSerpentSt5) && curGoldStage5 >= 12000 &&
                                         (!s_hasCheckedLorenciaGearNpcs || s_alexHasWeapons || s_alexHasArmor));
-                    bool chainToZiennaBrass = (!s_gearShopFailedOrTimedOut && s_gearShopTargetMap == 0 && !(s_devGearVisitedMask & 1) &&
-                                               dkArmorNeedsBrass && !s_lorHasBrass && heroStrSt5 >= 134 && heroAgiSt5 >= 54 && curGoldStage5 >= 85000 &&
-                                               (!s_hasCheckedDeviasZiennaNpc || s_ziennaHasBrass));
+                    bool chainToZiennaBrass = false;
                     bool timedOutLor = (s_gearShopFailedOrTimedOut && !ziennaOpenFailed);
                     s_gearShopFailedOrTimedOut = false;
                     if (chainToHanzo) {
@@ -44204,7 +44204,9 @@ run_main_fsm:
                 }
                 bool ziennaElfOpenFailed = (s_gearShopTargetMap == 2 && s_gearShopTargetNpc == 246 && s_gearShopFailedOrTimedOut && !s_gearShopItemsLoaded);
                 bool chainElfFallbackEo = (ziennaElfOpenFailed && !s_hasCheckedEoShopNpc);
-                bool chainElfToZienna = (!s_gearShopFailedOrTimedOut && s_gearShopTargetNpc == 243 && elfNeedsTigerBow5 && !s_eoHasTigerBow && !(s_devGearVisitedMask & 2) && (!s_hasCheckedDeviasZiennaNpc || s_ziennaHasTigerBow));
+                bool chainElfToZienna = false;
+                (void)elfNeedsTigerBow5;
+                (void)chainElfToZienna;
                 bool shouldChainToLalaArmor = (!s_gearShopFailedOrTimedOut && (s_gearShopTargetNpc == 243 || s_gearShopTargetNpc == 246) && !s_eoShopHasArmor && (!s_hasCheckedLalaShopNpc || s_lalaHasArmor) && curGoldStage5 >= 1000);
                 bool timedOutElf = (s_gearShopFailedOrTimedOut && !ziennaElfOpenFailed);
                 s_gearShopFailedOrTimedOut = false;
