@@ -2212,7 +2212,7 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
                 self.enableMuHelper = YES;
             } else {
                 self.combatMode = 2;
-                self.enableMuHelper = NO;
+                self.enableMuHelper = YES;
             }
         }
     }
@@ -5685,61 +5685,61 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.settleMinSec = 12.0;
         prof.settleMaxSec = 24.0;
     } else if (nightSt.state == ROLNightStatePreBedtimeScout) {
-        // ĐÃ QUA 23H00 GIỜ VN, CHỜ ĐẾN GIỜ NGỦ RIÊNG CỦA MÁY HÔM NAY: đi tuần tra khảo sát ổ quái đông liên tục trên map!
+        // ĐÃ QUA 23H00 GIỜ VN, CHỜ ĐẾN GIỜ NGỦ RIÊNG CỦA MÁY HÔM NAY: khảo sát ổ quái đông nhưng ưu tiên bám Helper nhiều hơn!
         prof.phase = ROLCircPreSleepWindDown;
-        prof.patrolMinSec = 95.0;
-        prof.patrolMaxSec = 230.0;
-        prof.helperMinSec = 900.0;
-        prof.helperMaxSec = 2100.0;
+        prof.patrolMinSec = 65.0;
+        prof.patrolMaxSec = 155.0;
+        prof.helperMinSec = 1200.0;
+        prof.helperMaxSec = 2700.0;
         prof.touchDensityMult = 0.52f;
         prof.reactionMult = 1.08f;
-        prof.extraRoamProbPct = 8u;
-        prof.settleMinSec = 16.0;
-        prof.settleMaxSec = 32.0;
+        prof.extraRoamProbPct = 2u;
+        prof.settleMinSec = 14.0;
+        prof.settleMaxSec = 26.0;
     } else if (inMealOrFocus) {
         prof.phase = ROLCircMealOrFocus;
-        prof.patrolMinSec = 90.0;
-        prof.patrolMaxSec = 250.0;
-        prof.helperMinSec = 1320.0 * hourHelperMult;
-        prof.helperMaxSec = 3720.0 * hourHelperMult;
+        prof.patrolMinSec = 35.0;
+        prof.patrolMaxSec = 95.0;
+        prof.helperMinSec = 2100.0 * hourHelperMult;
+        prof.helperMaxSec = 5100.0 * hourHelperMult;
         prof.touchDensityMult = 0.24f;
         prof.reactionMult = 1.12f;
-        prof.extraRoamProbPct = 4u;
-        prof.settleMinSec = 16.0;
-        prof.settleMaxSec = 34.0;
+        prof.extraRoamProbPct = 0u;
+        prof.settleMinSec = 12.0;
+        prof.settleMaxSec = 24.0;
     } else if (localHour >= 5.0 && localHour < 9.5) {
         prof.phase = ROLCircMorningWake;
-        prof.patrolMinSec = 95.0 * hourPatrolMult;
-        prof.patrolMaxSec = 240.0 * hourPatrolMult;
-        prof.helperMinSec = 1800.0 * hourHelperMult;
-        prof.helperMaxSec = 4800.0 * hourHelperMult;
+        prof.patrolMinSec = 42.0 * hourPatrolMult;
+        prof.patrolMaxSec = 105.0 * hourPatrolMult;
+        prof.helperMinSec = 2400.0 * hourHelperMult;
+        prof.helperMaxSec = 6000.0 * hourHelperMult;
         prof.touchDensityMult = 1.02f;
         prof.reactionMult = 0.99f;
-        prof.extraRoamProbPct = 8u;
-        prof.settleMinSec = 20.0;
-        prof.settleMaxSec = 44.0;
+        prof.extraRoamProbPct = 2u;
+        prof.settleMinSec = 14.0;
+        prof.settleMaxSec = 28.0;
     } else if (localHour >= 9.5 && localHour < 18.0) {
         prof.phase = ROLCircDaytimeActive;
-        prof.patrolMinSec = 105.0 * hourPatrolMult;
-        prof.patrolMaxSec = 270.0 * hourPatrolMult;
-        prof.helperMinSec = 2100.0 * hourHelperMult;
-        prof.helperMaxSec = 5700.0 * hourHelperMult;
+        prof.patrolMinSec = 45.0 * hourPatrolMult;
+        prof.patrolMaxSec = 115.0 * hourPatrolMult;
+        prof.helperMinSec = 2700.0 * hourHelperMult;
+        prof.helperMaxSec = 6600.0 * hourHelperMult;
         prof.touchDensityMult = 1.16f;
         prof.reactionMult = 0.95f;
-        prof.extraRoamProbPct = (chrono == ROLChronoFlexWorker) ? 10u : 6u;
-        prof.settleMinSec = 20.0;
-        prof.settleMaxSec = 48.0;
+        prof.extraRoamProbPct = (chrono == ROLChronoFlexWorker) ? 3u : 1u;
+        prof.settleMinSec = 14.0;
+        prof.settleMaxSec = 30.0;
     } else {
         prof.phase = ROLCircEveningPrime;
-        prof.patrolMinSec = 120.0 * hourPatrolMult;
-        prof.patrolMaxSec = 310.0 * hourPatrolMult;
-        prof.helperMinSec = 1500.0 * hourHelperMult;
-        prof.helperMaxSec = 4200.0 * hourHelperMult;
+        prof.patrolMinSec = 50.0 * hourPatrolMult;
+        prof.patrolMaxSec = 125.0 * hourPatrolMult;
+        prof.helperMinSec = 2400.0 * hourHelperMult;
+        prof.helperMaxSec = 5700.0 * hourHelperMult;
         prof.touchDensityMult = 1.32f;
         prof.reactionMult = 0.89f;
-        prof.extraRoamProbPct = 10u;
-        prof.settleMinSec = 22.0;
-        prof.settleMaxSec = 50.0;
+        prof.extraRoamProbPct = 3u;
+        prof.settleMinSec = 14.0;
+        prof.settleMaxSec = 32.0;
     }
     return prof;
 }
@@ -6463,15 +6463,15 @@ static bool rolPacketGuardAllow(ROLPktKind kind, uint64_t sig, bool allowManualB
             break;
         case ROLPktMoveStop:
         case ROLPktMoveStopNow:
-            repeatSec = rolHumanRand(0.65, 1.10) * ts;
-            minGapSec = rolHumanRand(0.28, 0.48) * ts;
-            win3Max = 4u;
-            win10Max = 10u;
+            repeatSec = rolHumanRand(0.72, 1.15) * ts;
+            minGapSec = rolHumanRand(0.10, 0.18) * ts;
+            win3Max = 7u;
+            win10Max = 18u;
             break;
         case ROLPktPosition:
-            repeatSec = rolHumanRand(2.20, 3.60) * ts;
-            minGapSec = rolHumanRand(1.10, 1.85) * ts;
-            win10Max = 5u;
+            repeatSec = rolHumanRand(0.55, 0.90) * ts;
+            minGapSec = rolHumanRand(0.22, 0.38) * ts;
+            win10Max = 18u;
             break;
         case ROLPktAttack:
         case ROLPktSkill:
@@ -8279,7 +8279,58 @@ static bool (*WorldPath_BlockedTile)(void *world, int x, int y) = NULL;
 static bool (*WorldPath_IsOccupied)(int x, int y) = NULL;
 static bool (*WorldPath_CornerBlocked)(void *world, int x0, int y0, int x1, int y1) = NULL;
 static void* (*WorldPath_FindPath)(void *world, int xStart, int yStart, int xEnd, int yEnd, int maxExpand, float fDistance) = NULL;
+static uint64_t (*orig_GameBootstrap_HaltWalkOnTile)(void *self, const void *method) = NULL;
+static uint64_t hook_GameBootstrap_HaltWalkOnTile(void *self, const void *method) {
+    ROLSettings *hwCfg = [ROLSettings shared];
+    if (self && hwCfg && hwCfg.isBotRunning && !isUserManuallyInteracting()) {
+        NSTimeInterval nowHw = [NSDate timeIntervalSinceReferenceDate];
+        if (!(s_lastRealUserTouchTime > 0 && nowHw - s_lastRealUserTouchTime < 2.0)) {
+            void *pHw = (GameBootstrap_get_Player ? GameBootstrap_get_Player(self) : NULL);
+            if (pHw) {
+                bool isMovHw = (PlayerController_get_IsMoving ? PlayerController_get_IsMoving(pHw) : true);
+                int stepsHw = (PlayerController_get_StepsLeft ? PlayerController_get_StepsLeft(pHw) : (isMovHw ? 1 : 0));
+                if (!isMovHw && stepsHw <= 0) {
+                    uint64_t curRawHw = (PlayerController_get_CurrentTile ? PlayerController_get_CurrentTile(pHw) : 0);
+                    static uint64_t s_lastSkippedHaltTile = 0;
+                    static NSTimeInterval s_lastHaltTileAt = 0;
+                    if (!rolPktCanAttemptQuick(ROLPktMoveStop, nowHw) ||
+                        (curRawHw != 0 && curRawHw == s_lastSkippedHaltTile && (nowHw - s_lastHaltTileAt) < 0.80)) {
+                        return curRawHw;
+                    }
+                    s_lastSkippedHaltTile = curRawHw;
+                    s_lastHaltTileAt = nowHw;
+                }
+            }
+        }
+    }
+    return orig_GameBootstrap_HaltWalkOnTile ? orig_GameBootstrap_HaltWalkOnTile(self, method) : 0ULL;
+}
+
 static bool hook_PlayerController_InstallPath(void *player, TileCoord from, int tx, int ty, float stopDistance, const void *method) {
+    ROLSettings *ipCfg = [ROLSettings shared];
+    if (ipCfg && ipCfg.isBotRunning && !isUserManuallyInteracting() && player &&
+        g_bootstrapInstance && isHelperActive(g_bootstrapInstance)) {
+        NSTimeInterval nowIp = [NSDate timeIntervalSinceReferenceDate];
+        if (!(s_lastRealUserTouchTime > 0 && nowIp - s_lastRealUserTouchTime < 2.0)) {
+            static int s_lastIpTx = -1, s_lastIpTy = -1;
+            static NSTimeInterval s_lastIpAt = 0;
+            bool isMovIp = (PlayerController_get_IsMoving && PlayerController_get_IsMoving(player));
+            int stepsIp = (PlayerController_get_StepsLeft ? PlayerController_get_StepsLeft(player) : 0);
+            uint64_t endRawIp = (PlayerController_get_PathEnd ? PlayerController_get_PathEnd(player) : 0);
+            int endXIp = (int)(int32_t)(endRawIp & 0xFFFFFFFFULL);
+            int endYIp = (int)(int32_t)(endRawIp >> 32);
+            bool sameCurrentGoal = (isMovIp && stepsIp >= 2 && endXIp > 0 && abs(endXIp - tx) <= 1 && abs(endYIp - ty) <= 1);
+            bool sameRecentGoal = (isMovIp && stepsIp >= 1 && s_lastIpTx >= 0 && abs(s_lastIpTx - tx) <= 1 && abs(s_lastIpTy - ty) <= 1 && (nowIp - s_lastIpAt) < 0.85);
+            uint64_t moveSigIp = ((uint64_t)(uint32_t)tx << 32) | (uint64_t)(uint32_t)ty;
+            bool pktReadyIp = rolPktCanAttemptSig(ROLPktMove, moveSigIp, 1.05, nowIp);
+            if (sameCurrentGoal || sameRecentGoal || !pktReadyIp) {
+                return false;
+            }
+            s_lastIpTx = tx;
+            s_lastIpTy = ty;
+            s_lastIpAt = nowIp;
+        }
+    }
     static int s_ipLog = 0;
     if (++s_ipLog % 60 == 1) {
         ROL_Log(@"[HOOK InstallPath #%d] player=%p, from=(%d, %d), to=(%d, %d), stopDist=%.2f",
@@ -10058,11 +10109,13 @@ static inline bool isSupportOrBuffSkillId(int sendId) {
             sendId == 220 || sendId == 233 || sendId == 234);
 }
 
+static TileCoord s_helperCampAnchor = {0, 0};
+
 static void ensureBootstrapAttackSkillSelected(void *bootstrap, ROLSettings *cfg) {
     if (!bootstrap || !cfg || !GameBootstrap_SelectSkillBySend) return;
-    // Khi đang cắm MU Helper tại chỗ (combatMode == 0): nhường quyền chuyển Skill <-> Đánh thường
+    // Khi đang bật MU Helper (Mode 0/1 hoặc dừng dọn bãi Mode 2): nhường quyền chuyển Skill <-> Đánh thường
     // cho HelperRotateSkill gốc của game, tránh đè _selSkill qua lại -1 <-> 0 gây ngắt target!
-    if (cfg.combatMode == 0 && cfg.enableMuHelper && isHelperActive(bootstrap) && isHelperRunning(bootstrap)) {
+    if (cfg.enableMuHelper && (isHelperActive(bootstrap) || cfg.combatMode == 0)) {
         return;
     }
     int curMp = getHeroCurrentMp(bootstrap);
@@ -13728,6 +13781,18 @@ static bool hook_GameBootstrap_SendPickup(void *self, int itemKey, const void *m
         }
         return false;
     }
+    void *loginPick = getLoginClient(self);
+    if (loginPick && (uintptr_t)loginPick > 0x100000000 &&
+        g_offset_login_pickupRefusedPending > 0 && g_offset_login_pickupRefusedKey > 0) {
+        uint8_t refPending = *(uint8_t *)((uintptr_t)loginPick + g_offset_login_pickupRefusedPending);
+        int32_t refKey = *(int32_t *)((uintptr_t)loginPick + g_offset_login_pickupRefusedKey);
+        if (refPending && refKey == itemKey) {
+            return false;
+        }
+    }
+    if (!rolPktCanAttemptSig(ROLPktItemGet, (uint64_t)(uint32_t)itemKey, 1.25, now)) {
+        return false;
+    }
     if (orig_GameBootstrap_SendPickup) {
         return orig_GameBootstrap_SendPickup(self, itemKey, method);
     }
@@ -14310,8 +14375,8 @@ static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
         if (g_off_hlp_attackOn > 0) {
             *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_attackOn) = 1;
         }
-        if (cfg.combatMode == 0 && !patrolSelectiveMode) {
-            // CHẾ ĐỘ 0 (Cắm bãi MU Helper): Đánh & nhặt đồ hoàn toàn bằng Helper tại chỗ, bán kính mặc định 6 ô!
+        if (cfg.combatMode == 0 || (cfg.combatMode == 1 && !patrolSelectiveMode)) {
+            // CHẾ ĐỘ 0/1 (MU Helper tại bãi): Đánh & nhặt đồ hoàn toàn bằng Helper quanh targetSpot!
             int spotRange = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (int)cfg.farmRadius : 6;
             if (g_off_hlp_huntingRange > 0) {
                 *(int32_t *)((uintptr_t)helperObj + g_off_hlp_huntingRange) = spotRange;
@@ -14349,10 +14414,19 @@ static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
             }
         } else {
             if (g_off_hlp_distanceLongOn > 0) {
-                // Chế độ tuần tra 1/2: Cấm Helper tự ý đuổi quái để không xung đột với SafeAStar
+                // Chế độ tuần tra 1/2: Cấm Helper tự ý đuổi quái xa để không xung đột với SafeAStar
                 *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceLongOn) = 0;
             }
-            if (g_off_hlp_distanceReturnOn > 0) {
+            if (cfg.combatMode == 2 && s_helperCampAnchor.x > 0 && s_helperCampAnchor.y > 0) {
+                if (g_off_hlp_huntingRange > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_huntingRange) = 6;
+                if (g_off_hlp_distanceReturnOn > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceReturnOn) = 1;
+                if (g_off_hlp_mapPosX > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_mapPosX) = s_helperCampAnchor.x;
+                if (g_off_hlp_mapPosY > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_mapPosY) = s_helperCampAnchor.y;
+                if (g_off_hlp_recPotOn > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_recPotOn) = 1;
+                if (g_off_hlp_recPotPct > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_recPotPct) = (cfg.isFarmer ? 65 : 70);
+                if (g_off_hlp_manaPotPct > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_manaPotPct) = 40;
+                if (g_off_hlp_obtainRepairOn > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_obtainRepairOn) = (cfg.autoRepairEnabled ? 1 : 0);
+            } else if (g_off_hlp_distanceReturnOn > 0) {
                 *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceReturnOn) = 0;
             }
             if (g_off_hlp_maxObtainRange > 0) {
@@ -14709,7 +14783,7 @@ static int scanGroundDrops(
             }
         }
     }
-    NSTimeInterval sameKeyGuard = inPartyNow ? 0.58 : 0.85;
+    NSTimeInterval sameKeyGuard = inPartyNow ? 0.90 : 1.25;
     if (bestImmKey >= 0 && (now - s_lastImmediatePickupRequest >= s_nextImmPickupGap) &&
         rolPktCanAttemptSig(ROLPktItemGet, (uint64_t)(uint32_t)bestImmKey, sameKeyGuard, now)) {
         ROLDropAttempt *att = getDropAttemptSlot(bestImmKey, true);
@@ -14791,6 +14865,9 @@ static void runSmartLoot(void *self, bool patrolSelectiveMode) {
     if (isInsideTownSafezone(curMap, curCoord)) return;
     
     configureHelperLootMode(self, patrolSelectiveMode);
+    if (cfg.enableMuHelper && (cfg.heroLevel >= 20 || cfg.heroLevel == 0) && isHelperActive(self)) {
+        return;
+    }
     
     // 1. Nhặt trực tiếp tức thì Ngọc / Đồ quý / Zen trong tầm tay (khoảng cách & nhịp quét biến thiên ngẫu nhiên mỗi lần, không cố định tần số)
     static NSTimeInterval s_nextNearbyLootSweepAt = 0;
@@ -15000,9 +15077,9 @@ static void rolUpdateDynamicHelperTolerances(bool nightSleepMode) {
         s_hybridDynEmptyTolSec = rolNextUniqueShortRange(82.0, 128.0, &s_hybridDynEmptyTolSec, 6.0);
         s_hybridDynSparseTolSec = rolNextUniqueShortRange(185.0, 270.0, &s_hybridDynSparseTolSec, 14.0);
     } else {
-        s_hybridDynKsTolSec = rolNextUniqueShortRange(10.5, 20.5, &s_hybridDynKsTolSec, 1.8);
-        s_hybridDynEmptyTolSec = rolNextUniqueShortRange(28.0, 44.0, &s_hybridDynEmptyTolSec, 2.5);
-        s_hybridDynSparseTolSec = rolNextUniqueShortRange(65.0, 98.0, &s_hybridDynSparseTolSec, 5.5);
+        s_hybridDynKsTolSec = rolNextUniqueShortRange(14.5, 25.0, &s_hybridDynKsTolSec, 2.0);
+        s_hybridDynEmptyTolSec = rolNextUniqueShortRange(46.0, 74.0, &s_hybridDynEmptyTolSec, 4.0);
+        s_hybridDynSparseTolSec = rolNextUniqueShortRange(115.0, 178.0, &s_hybridDynSparseTolSec, 9.0);
     }
 }
 
@@ -19311,7 +19388,7 @@ static void *telemetry_server_worker(void *arg) {
                 s_manualGotoActive = NO;
                 cfg.isBotRunning = YES;
                 cfg.autoResumeOnCrash = YES;
-                cfg.enableMuHelper = (cfg.combatMode != 2) ? YES : NO;
+                cfg.enableMuHelper = YES;
                 if (cfg.combatMode == 0 && (cfg.targetSpot.x <= 0 || cfg.targetSpot.y <= 0)) {
                     if (cfg.currentCoord.x > 0 && cfg.currentCoord.y > 0) {
                         cfg.targetSpot = cfg.currentCoord;
@@ -30996,7 +31073,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
 - (void)combatModeChanged:(UISegmentedControl *)seg {
     ROLSettings *cfg = [ROLSettings shared];
     cfg.combatMode = seg.selectedSegmentIndex;
-    cfg.enableMuHelper = (cfg.combatMode != 2) ? YES : NO;
+    cfg.enableMuHelper = YES;
     if (isStationaryHighLevelFarmer(cfg)) {
         cfg.autoReloginEnabled = NO;
         updateStationaryProtection(cfg);
@@ -31460,7 +31537,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
         clearManualInteractionState();
         s_manualGotoActive = NO;
         // Chế độ đa điểm (Mode 2) tự quản lý di chuyển + xả skill mượt mà không để Helper tranh quyền; Mode 0/1 bật Helper
-        cfg.enableMuHelper = (cfg.combatMode != 2) ? YES : NO;
+        cfg.enableMuHelper = YES;
         if (cfg.combatMode == 2 && g_bootstrapInstance) {
             ensureHelperStopped(g_bootstrapInstance);
         }
@@ -31864,7 +31941,7 @@ static void syncMapToClusterAsync(NSString *mapName, int x, int y) {
     if (cfg.isBotRunning) {
         clearManualInteractionState();
         s_manualGotoActive = NO;
-        cfg.enableMuHelper = (cfg.combatMode != 2) ? YES : NO;
+        cfg.enableMuHelper = YES;
         if (cfg.combatMode == 2 && g_bootstrapInstance) {
             ensureHelperStopped(g_bootstrapInstance);
         }
@@ -40763,20 +40840,26 @@ run_main_fsm:
             // 1. TỰ ĐỘNG UỐNG MÁU & MANA BẢO VỆ MẠNG SỐNG (NGƯỠNG ĐỘNG MỖI LẦN UỐNG THEO NGÀY & CÁ TÍNH)
             // ==============================================================================
             @try {
-                ROLHumanPersona farmPotP = getHumanPersona(cfg);
-                static float s_dynFarmHpThresh = 0.0f;
-                static float s_dynFarmMpThresh = 0.0f;
-                if (s_dynFarmHpThresh <= 1.0f) {
-                    s_dynFarmHpThresh = fminf(84.0f, fmaxf(61.0f, farmPotP.hpPotionBasePct + (float)rolHumanRand(-4.5, 4.5)));
-                }
-                if (s_dynFarmMpThresh <= 1.0f) {
-                    s_dynFarmMpThresh = fminf(56.0f, fmaxf(29.0f, farmPotP.mpPotionBasePct + (float)rolHumanRand(-5.5, 5.5)));
-                }
-                if (rolTryBotDrinkHpPotion(self, now, s_dynFarmHpThresh)) {
-                    s_dynFarmHpThresh = fminf(84.0f, fmaxf(61.0f, farmPotP.hpPotionBasePct + (float)rolHumanRand(-4.8, 4.8)));
-                }
-                if (rolTryBotDrinkMpPotion(self, now, s_dynFarmMpThresh)) {
-                    s_dynFarmMpThresh = fminf(56.0f, fmaxf(29.0f, farmPotP.mpPotionBasePct + (float)rolHumanRand(-6.0, 6.0)));
+                bool helperPotNative = (cfg.enableMuHelper && isHelperActive(self) && (cfg.heroLevel >= 20 || cfg.heroLevel == 0));
+                if (helperPotNative) {
+                    // MU Helper gốc đã tự uống HP/MP trong UpdateMuHelper -> chỉ giữ lưới an toàn HP khẩn cấp (<40%)!
+                    rolTryBotDrinkHpPotion(self, now, 40.0f);
+                } else {
+                    ROLHumanPersona farmPotP = getHumanPersona(cfg);
+                    static float s_dynFarmHpThresh = 0.0f;
+                    static float s_dynFarmMpThresh = 0.0f;
+                    if (s_dynFarmHpThresh <= 1.0f) {
+                        s_dynFarmHpThresh = fminf(84.0f, fmaxf(61.0f, farmPotP.hpPotionBasePct + (float)rolHumanRand(-4.5, 4.5)));
+                    }
+                    if (s_dynFarmMpThresh <= 1.0f) {
+                        s_dynFarmMpThresh = fminf(56.0f, fmaxf(29.0f, farmPotP.mpPotionBasePct + (float)rolHumanRand(-5.5, 5.5)));
+                    }
+                    if (rolTryBotDrinkHpPotion(self, now, s_dynFarmHpThresh)) {
+                        s_dynFarmHpThresh = fminf(84.0f, fmaxf(61.0f, farmPotP.hpPotionBasePct + (float)rolHumanRand(-4.8, 4.8)));
+                    }
+                    if (rolTryBotDrinkMpPotion(self, now, s_dynFarmMpThresh)) {
+                        s_dynFarmMpThresh = fminf(56.0f, fmaxf(29.0f, farmPotP.mpPotionBasePct + (float)rolHumanRand(-6.0, 6.0)));
+                    }
                 }
             } @catch (id ex) {}
 
@@ -40880,7 +40963,7 @@ run_main_fsm:
                                           (cfg.heroLevel >= 20 || cfg.heroLevel == 0) &&
                                           nightSpotSt.inSleepHelperWindow && !nightSpotSt.sleepCompleted);
                 bool isDevias3PlusSpotFarmer = (cfg.isFarmer && isMapAtOrAboveDevias3(cfg.targetMapName, cfg.selectedLevelPreset));
-                bool usePureHelperMode = (cfg.enableMuHelper && (cfg.heroLevel >= 28 || isDevias3PlusSpotFarmer || cfg.heroLevel == 0 || (!cfg.isFarmer && isSuperVipAccount(cfg)) || canNightSleepSpot));
+                bool usePureHelperMode = (cfg.enableMuHelper && (cfg.heroLevel >= 20 || isDevias3PlusSpotFarmer || cfg.heroLevel == 0 || !cfg.isFarmer || canNightSleepSpot));
                 if (usePureHelperMode) {
                     static int s_spotLootKey = -1;
                     static NSTimeInterval s_spotLootSeenAt = 0;
@@ -41098,8 +41181,8 @@ run_main_fsm:
                     }
 
                     bool walkingForDrop = false;
-                    // Đối với Farmer Devias 3+: để MU Helper TỰ NHẶT ĐỒ theo cấu hình Helper (không ngắt Helper chạy loot bằng hook)!
-                    if (!isDevias3PlusSpotFarmer && cfg.lootMode != 2 && !(cfg.highLevelGrassAuto && cfg.heroLevel >= 80)) {
+                    // Khi MU Helper đang bật: để HelperTryLoot gốc tự nhặt đồ trên mọi map (không ngắt Helper chạy spotLoot đè gói ItemGet)!
+                    if (!isHelperActive(self) && cfg.lootMode != 2 && !(cfg.highLevelGrassAuto && cfg.heroLevel >= 80)) {
                         ROLDropCandidate bestItem, bestMoney;
                         initDropCandidate(&bestItem);
                         initDropCandidate(&bestMoney);
@@ -41239,8 +41322,6 @@ run_main_fsm:
                 // CHẾ ĐỘ 1: TUẦN TRA & CHIẾN ĐẤU TRONG BÁN KÍNH QUANH BÃI (3, 6, 9, 12 Ô)
                 // ==============================================================================
                 int radius = (cfg.farmRadius > 0) ? (int)cfg.farmRadius : 6;
-                configureHelperLootMode(self, true);
-
                 float dxCenter = (float)(cfg.currentCoord.x - cfg.targetSpot.x);
                 float dyCenter = (float)(cfg.currentCoord.y - cfg.targetSpot.y);
                 float distFromCenter = sqrtf(dxCenter * dxCenter + dyCenter * dyCenter);
@@ -41252,6 +41333,23 @@ run_main_fsm:
                     g_statusText = [NSString stringWithFormat:@"Bị lệch khỏi bãi (%.1f > %d ô)! Đang di chuyển hành lang về bãi...", distFromCenter, radius];
                     break;
                 }
+
+                int maxSafeRadLvl = 0, radArmorPcs = 0;
+                bool radHitRunNeed = getLowLevelFarmerMaxSafeMonLevel(self, cfg, &maxSafeRadLvl, &radArmorPcs);
+                bool canRadHelper = (cfg.enableMuHelper && (cfg.heroLevel >= 20 || cfg.heroLevel == 0) &&
+                                     (!radHitRunNeed || !(s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5))));
+                if (canRadHelper && distFromCenter <= (float)radius + 1.5f) {
+                    configureHelperLootMode(self, false);
+                    ensureHelperRunning(self);
+                    static NSTimeInterval s_lastRadMonTime = 0;
+                    int nearRadMons = scanMonstersNearHero(self, cfg.targetSpot, (float)radius + 2.5f, NULL, NULL);
+                    if (nearRadMons > 0) s_lastRadMonTime = now;
+                    if (nearRadMons > 0 || (s_lastRadMonTime > 0 && now - s_lastRadMonTime < 3.5) || distFromCenter <= (float)radius + 0.5f) {
+                        g_statusText = [NSString stringWithFormat:@"MU Helper farm bán kính %d ô (%d quái)", radius, nearRadMons];
+                        break;
+                    }
+                }
+                configureHelperLootMode(self, true);
 
                 static NSTimeInterval s_lastRadiusMonsterSeen = 0;
                 static bool s_wasInRadiusCombat = false;
@@ -41358,12 +41456,12 @@ run_main_fsm:
                                                       &s_lastAoiBestAnchor, &s_lastAoiBestMons, &s_lastAoiNearComp);
                     }
                     double patrolElapsed = now - s_hybridPhaseStart;
-                    double minSettleElapsed = canNightSleepPatrol ? fmin(20.0, s_hybridPhaseDurationSec * 0.40) : fmin(65.0, s_hybridPhaseDurationSec * 0.45);
+                    double minSettleElapsed = canNightSleepPatrol ? fmin(16.0, s_hybridPhaseDurationSec * 0.35) : fmin(22.0, s_hybridPhaseDurationSec * 0.38);
                     bool nearClusterVerifiedHotspot = (s_lastAoiBestAnchor.x > 0 && rolHasVerifiedContinuousHotspotNear(curMapPatrolH, s_lastAoiBestAnchor, now));
                     bool opportunisticallySettleHere = (patrolElapsed >= minSettleElapsed &&
                                                         s_lastAoiBestAnchor.x > 0 && s_lastAoiNearComp == 0 &&
-                                                        (s_lastAoiBestMons >= 3 || (s_lastAoiBestMons >= 2 && nearClusterVerifiedHotspot)) &&
-                                                        hypotf((float)(s_lastAoiBestAnchor.x - cfg.currentCoord.x), (float)(s_lastAoiBestAnchor.y - cfg.currentCoord.y)) <= 9.5f);
+                                                        s_lastAoiBestMons >= 2 &&
+                                                        hypotf((float)(s_lastAoiBestAnchor.x - cfg.currentCoord.x), (float)(s_lastAoiBestAnchor.y - cfg.currentCoord.y)) <= 10.5f);
                     if (opportunisticallySettleHere || patrolElapsed >= s_hybridPhaseDurationSec) {
                         ROLCircadianBioProfile bioNow = getCircadianBioProfile(cfg);
                         // Ban ngày & tối cao điểm: thỉnh thoảng người chơi hứng thú dạo săn tiếp sang phân khu khác trước khi bật Helper (tắt hẳn khi tới giờ ngủ đêm VN)!
@@ -41561,6 +41659,33 @@ run_main_fsm:
 
                 bool isLowLvlLorDkSweep = (curMapSweep == 0 && !isHeroUsingBow(self) && cfg.heroLevel > 0 && cfg.heroLevel < 25);
                 bool cruisingForward = (isFastMazeSweep && now < s_mazeForwardCruiseUntil);
+                if (!isFastMazeSweep && !cruisingForward && cfg.enableMuHelper && (cfg.heroLevel >= 12 || cfg.heroLevel == 0)) {
+                    int hlpPending = (g_offset_pendingPickup > 0) ? *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) : -1;
+                    bool hlpPicking = (isHelperActive(self) && hlpPending >= 0);
+                    float distToCamp = (s_humanActiveTarget.x > 0)
+                        ? hypotf((float)(cfg.currentCoord.x - s_humanActiveTarget.x), (float)(cfg.currentCoord.y - s_humanActiveTarget.y))
+                        : 999.0f;
+                    int stMaxSafeLvl = 0, stArmorPcs = 0;
+                    bool stHitRun = getLowLevelFarmerMaxSafeMonLevel(self, cfg, &stMaxSafeLvl, &stArmorPcs);
+                    bool stDanger = (stHitRun && s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5));
+                    int stMonsNear = scanMonstersNearHero(self, cfg.currentCoord, 6.8f, NULL, NULL);
+                    static NSTimeInterval s_cm2LastHelperMonAt = 0;
+                    if (stMonsNear > 0 || hlpPicking) s_cm2LastHelperMonAt = now;
+                    bool keepHelperCamp = (isHelperActive(self) && (stMonsNear >= 1 || hlpPicking || (s_cm2LastHelperMonAt > 0 && now - s_cm2LastHelperMonAt < 1.8)));
+                    bool startHelperCamp = (distToCamp <= 5.2f && stMonsNear >= 2);
+                    if (!stDanger && (startHelperCamp || (distToCamp <= 7.2f && keepHelperCamp))) {
+                        s_helperCampAnchor = (s_humanActiveTarget.x > 0) ? s_humanActiveTarget : cfg.currentCoord;
+                        configureHelperLootMode(self, true);
+                        ensureHelperRunning(self);
+                        g_statusText = [NSString stringWithFormat:@"MU Helper dọn bãi Trạm [%d/%d] (%d quái)", s_patrolStationIdx + 1, numWps, stMonsNear];
+                        s_humanProgressTime = now;
+                        break;
+                    } else if (isHelperActive(self)) {
+                        stopHelperOnlyIfActive(self);
+                    }
+                } else if (isHelperActive(self)) {
+                    stopHelperOnlyIfActive(self);
+                }
                 // Với DK cận chiến cấp thấp ở Lorencia: giữ tầm quét gọn 10.2 ô để đánh gọn cụm quái trước mặt và lướt liên tục, không chạy ngược xa!
                 float patrolScanRange = cruisingForward ? 4.2f : (isFastMazeSweep ? (isHeroUsingBow(self) ? 11.5f : 9.5f) : (isHeroUsingBow(self) ? 16.0f : (isLowLvlLorDkSweep ? 10.2f : 12.0f)));
                 float patrolLootRange = cruisingForward ? 6.5f : (isFastMazeSweep ? 10.5f : (isLowLvlLorDkSweep ? 11.0f : MAX(patrolScanRange, 13.0f)));
@@ -49111,6 +49236,12 @@ static BOOL setup_game_hooks() {
     }
     if (GameBootstrap_UpdatePendingAttack && !orig_GameBootstrap_UpdatePendingAttack) {
         ROL_SafeHook((void *)GameBootstrap_UpdatePendingAttack, (void *)hook_GameBootstrap_UpdatePendingAttack, (void **)&orig_GameBootstrap_UpdatePendingAttack, "GameBootstrap.UpdatePendingAttack");
+    }
+    if (GameBootstrap_HaltWalkOnTile && !orig_GameBootstrap_HaltWalkOnTile) {
+        ROL_SafeHook((void *)GameBootstrap_HaltWalkOnTile, (void *)hook_GameBootstrap_HaltWalkOnTile, (void **)&orig_GameBootstrap_HaltWalkOnTile, "GameBootstrap.HaltWalkOnTile");
+    }
+    if (PlayerController_InstallPath && !orig_PlayerController_InstallPath) {
+        ROL_SafeHook((void *)PlayerController_InstallPath, (void *)hook_PlayerController_InstallPath, (void **)&orig_PlayerController_InstallPath, "PlayerController.InstallPath");
     }
     g_hooks_installed = YES;
     ROL_Log(@"[ROLAuto] >>> GameBootstrap.Update HOOK INSTALLED SUCCESSFULLY! <<<");
