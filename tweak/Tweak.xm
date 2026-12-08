@@ -16606,7 +16606,6 @@ static int (*orig_link)(const char *path1, const char *path2) = NULL;
 static int (*orig_symlink)(const char *path1, const char *path2) = NULL;
 static int (*orig_statfs)(const char *path, struct statfs *buf) = NULL;
 static int (*orig_statvfs)(const char *path, struct statvfs *buf) = NULL;
-static int (*orig_open)(const char *path, int oflag, ...) = NULL;
 static DIR *(*orig_opendir)(const char *name) = NULL;
 static struct dirent *(*orig_readdir)(DIR *dirp) = NULL;
 static char *(*orig_realpath)(const char *file_name, char *resolved_name) = NULL;
@@ -17252,31 +17251,6 @@ static int hook_statvfs(const char *path, struct statvfs *buf) {
     return rc;
 }
 
-static int hook_open(const char *path, int oflag, ...) {
-    mode_t mode = 0;
-    if (oflag & O_CREAT) {
-        va_list ap;
-        va_start(ap, oflag);
-        mode = (mode_t)va_arg(ap, int);
-        va_end(ap);
-    }
-    if (path && !isCallerInOwnDylib(__builtin_return_address(0))) {
-        if (isHiddenTweakOrJbToken(path)) {
-            __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
-            errno = ENOENT;
-            return -1;
-        }
-        bool isWriteFlag = ((oflag & (O_WRONLY | O_RDWR | O_CREAT | O_APPEND | O_TRUNC)) != 0);
-        if (isWriteFlag && isOutsideAppContainerWritePath(path) && strstr(path, ".txt") != NULL) {
-            __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
-            errno = EPERM;
-            return -1;
-        }
-    }
-    if (!orig_open) { errno = ENOSYS; return -1; }
-    return (oflag & O_CREAT) ? orig_open(path, oflag, mode) : orig_open(path, oflag);
-}
-
 static DIR *hook_opendir(const char *name) {
     if (name && !isCallerInOwnDylib(__builtin_return_address(0)) && isHiddenTweakOrJbToken(name)) {
         __sync_fetch_and_add(&s_blockedStealthProbeCount, 1);
@@ -17452,10 +17426,6 @@ static void installAntiCheatStealthHooks(void) {
     if (statvfsPtr && !orig_statvfs) {
         MSHookFunction(statvfsPtr, (void *)hook_statvfs, (void **)&orig_statvfs);
     }
-    void *openPtr = dlsym(RTLD_DEFAULT, "open");
-    if (openPtr && !orig_open) {
-        MSHookFunction(openPtr, (void *)hook_open, (void **)&orig_open);
-    }
     void *opendirPtr = dlsym(RTLD_DEFAULT, "opendir");
     if (opendirPtr && !orig_opendir) {
         MSHookFunction(opendirPtr, (void *)hook_opendir, (void **)&orig_opendir);
@@ -17511,7 +17481,7 @@ static void installAntiCheatStealthHooks(void) {
             method_setImplementation(mCanOpen, (IMP)hook_UIApplication_canOpenURL);
         }
     }
-    ROL_Log(@"[ROLStealth] ✅ Installed OS stealth hooks (_dyld/dladdr/open/opendir/readdir/realpath/statvfs/getenv/fork/sysctl/access/stat/lstat/fopen/link/NSFM/canOpenURL) + ufRange=0x%lx..0x%lx nativeHook=%p",
+    ROL_Log(@"[ROLStealth] ✅ Installed OS stealth hooks (_dyld/dladdr/opendir/readdir/realpath/statvfs/getenv/fork/sysctl/access/stat/lstat/fopen/link/NSFM/canOpenURL) + ufRange=0x%lx..0x%lx nativeHook=%p",
             (unsigned long)s_ufTextStart, (unsigned long)s_ufTextEnd, orig_uf_collectEnvIssues);
 }
 
