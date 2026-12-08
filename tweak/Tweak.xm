@@ -11104,12 +11104,12 @@ static inline int getElfBowBasePowerRank(int sub) {
         case 2:  return 64;   // Elven Bow
         case 10: return 78;   // Arquebus
         case 3:  return 94;   // Battle Bow (dmg 28-37)
-        case 11: return 102;  // Light Crossbow (DropLvl 32, dmg 35-44 < Tiger Bow 42-52)
-        case 4:  return 115;  // Tiger Bow (Vũ khí mạnh nhất bán trong shop: DropLvl 40, dmg 42-52)
+        case 11: return 96;   // Light Crossbow (DropLvl 32, dmg 35-44 < Tiger Bow 42-52)
+        case 4:  return 165;  // Tiger Bow (Vũ khí mạnh nhất bán trong shop: DropLvl 40, dmg 42-52, spd 30)
         // --- Mốc mạnh hơn Tiger Bow (chỉ từ rớt quái / PShop, KHÔNG mua trong shop) ---
-        case 12: return 165;  // Serpent Crossbow (DropLvl 48, dmg 50-61)
-        case 5:  return 185;  // Silver Bow (DropLvl 56, dmg 59-71)
-        case 6:  return 245;  // Chaos Nature Bow
+        case 12: return 190;  // Serpent Crossbow (DropLvl 48, dmg 50-61)
+        case 5:  return 210;  // Silver Bow (DropLvl 56, dmg 59-71)
+        case 6:  return 255;  // Chaos Nature Bow
         case 13: return 300;  // Bluewing Crossbow
         case 14: return 350;  // Aquagold Crossbow
         case 17: return 380;  // Celestial Bow
