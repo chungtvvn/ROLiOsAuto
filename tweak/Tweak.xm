@@ -7571,6 +7571,9 @@ static size_t g_offset_showSettings = 0;
 static size_t g_offset_showHelp = 0;
 static size_t g_offset_tabMapShown = 0;
 static size_t g_offset_showGameplay = 0;
+static size_t g_offset_showHelperCfg = 0;
+static size_t g_offset_showHelperItems = 0;
+static size_t g_offset_cfgBatterySaver = 0;
 
 static void (*MuLoginClient_SendMove)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3) = NULL;
 static void (*MuLoginClient_SendMoveStop)(void *client, uintptr_t a1, uintptr_t a2, uintptr_t a3) = NULL;
@@ -8379,8 +8382,11 @@ static void (*PlayerController_HaltOnTile)(void *player, int wireWp) = NULL;
 
 // BatterySaver Static Method Pointers
 static void (*BatterySaver_Enter)(void *ghost) = NULL;
+static void (*orig_BatterySaver_Enter)(void *ghost) = NULL;
 static void (*BatterySaver_Exit)(void) = NULL;
 static bool (*BatterySaver_get_Active)(void) = NULL;
+static volatile bool s_allowRemoteBatterySaverOverride = false;
+static void hook_BatterySaver_Enter(void *ghost);
 
 // MuLoginClient Methods for Stats & Trade
 static void (*MuLoginClient_SendAddStatPoint)(void *client, int statType) = NULL;
@@ -9829,8 +9835,21 @@ static void hook_MuLoginClient_SendAddStatPoint(void *client, uintptr_t a1, uint
 
 static void (*orig_MuLoginClient_SendHelperStart)(void *client, uintptr_t a1, uintptr_t a2, void *methodInfo) = NULL;
 static void hook_MuLoginClient_SendHelperStart(void *client, uintptr_t a1, uintptr_t a2, void *methodInfo) {
-    uint64_t sig = (uint64_t)(a1 & 0xFFFFu);
-    if (!rolPacketGuardAllow(ROLPktHelperStart, sig, true)) return;
+    // QUAN TRỌNG: GameBootstrap.StartHelper / StopHelper cập nhật <HelperActive> cục bộ TRƯỚC rồi mới gọi SendHelperStart(1 / 0)!
+    // Tuyệt đối KHÔNG chặn gói chuyển trạng thái 0->1 hoặc 1->0 (nếu chặn sẽ gây lệch trạng thái: client báo Helper=1 + bật Screen Saver nhưng server chưa nhận lệnh Start!).
+    static int s_lastSentHelperStartState = -1;
+    static NSTimeInterval s_lastSentHelperStartAt = 0;
+    int reqState = ((a1 & 1u) != 0) ? 1 : 0;
+    NSTimeInterval nowH = [NSDate timeIntervalSinceReferenceDate];
+    ROLSettings *cfgH = [ROLSettings shared];
+    if (cfgH && cfgH.isBotRunning && !isUserManuallyInteracting() &&
+        reqState == s_lastSentHelperStartState && (nowH - s_lastSentHelperStartAt < 0.75)) {
+        s_pktBuckets[ROLPktHelperStart].blockedRepeat++;
+        return;
+    }
+    s_lastSentHelperStartState = reqState;
+    s_lastSentHelperStartAt = nowH;
+    rolPktRecordSent(ROLPktHelperStart, (uint64_t)reqState, nowH);
     if (orig_MuLoginClient_SendHelperStart) orig_MuLoginClient_SendHelperStart(client, a1, a2, methodInfo);
 }
 
@@ -19473,6 +19492,7 @@ static volatile float s_cachedHpPct = 100.0f;
 static volatile float s_cachedMpPct = 100.0f;
 static volatile bool s_cachedHasValuablesToTrade = false;
 static volatile bool s_cachedBatterySaverActive = false;
+static volatile bool s_cachedHelperActive = false;
 
 static NSString *getTargetMonsterDescription(void *self) {
     ROLSettings *cfg = [ROLSettings shared];
@@ -21667,7 +21687,9 @@ static void rolPublishTelemetryStatusSnapshotIfDue(bool force) {
             @"friendly_roster_sig": getFriendlyRosterSigForStatus(),
             @"battery_saver": @{
                 @"auto_enabled": @(cfg.autoBatterySaver && cfg.combatMode == 0),
-                @"is_active": @(s_cachedBatterySaverActive)
+                @"is_active": @(s_cachedBatterySaverActive),
+                @"helper_active": @(s_cachedHelperActive),
+                @"enable_mu_helper": @(cfg.enableMuHelper)
             },
             @"stats": @{
                 @"auto_add_enabled": @(cfg.autoAddStatsEnabled),
@@ -26504,14 +26526,30 @@ static inline void armNormalAttackPendingTarget(void *self, int targetKey) {
     if (g_offset_pendingTarget > 0) *(int32_t *)((uintptr_t)self + g_offset_pendingTarget) = targetKey;
 }
 
+static inline void rolCloseBlockingHelperUiWindows(void *self) {
+    if (!self || (uintptr_t)self < 0x100000000 || isUserManuallyInteracting()) return;
+    if (g_offset_showHelperCfg > 0) *(bool *)((uintptr_t)self + g_offset_showHelperCfg) = false;
+    if (g_offset_showHelperItems > 0) *(bool *)((uintptr_t)self + g_offset_showHelperItems) = false;
+    if (g_offset_mapListOpen > 0) *(bool *)((uintptr_t)self + g_offset_mapListOpen) = false;
+    if (g_offset_invasionOpen > 0) *(bool *)((uintptr_t)self + g_offset_invasionOpen) = false;
+    if (g_offset_tabMapShown > 0) *(bool *)((uintptr_t)self + g_offset_tabMapShown) = false;
+    if (g_offset_showHelp > 0) *(bool *)((uintptr_t)self + g_offset_showHelp) = false;
+}
+
 static void ensureHelperRunning(void *self) {
     if (!self) return;
     
     // Tận dụng Helper tối đa theo yêu cầu người dùng ở mọi chế độ farm / tuần tra
     ROLSettings *cfg = [ROLSettings shared];
     if (cfg && !cfg.enableMuHelper) {
-        ensureHelperStoppedKeepTarget(self);
-        return;
+        if (cfg.isBotRunning && cfg.combatMode == 0 && (cfg.heroLevel >= 20 || cfg.heroLevel == 0)) {
+            cfg.enableMuHelper = YES;
+            [cfg save];
+            ROL_Log(@"[ROLAuto Helper] 🔧 Chế độ cắm bãi tại chỗ (combatMode=0) -> Tự động bật cờ enableMuHelper!");
+        } else {
+            ensureHelperStoppedKeepTarget(self);
+            return;
+        }
     }
     // MU Helper trong game Realm of Legends mở khóa từ cấp 20 trở lên:
     if (cfg && cfg.heroLevel > 0 && cfg.heroLevel < 20) {
@@ -26523,17 +26561,22 @@ static void ensureHelperRunning(void *self) {
         if (isAnyBlockingUiModalOpen(lHlp)) return;
         int curMapHlp = getCurrentMapIndex(self);
         TileCoord curPosHlp = getHeroCurrentCoord(self);
-        if (isInsideTownSafezone(curMapHlp, curPosHlp)) return; // Không bao giờ gửi StartHelper trong SafeZone làng!
+        void *plrHlp = (GameBootstrap_get_Player ? GameBootstrap_get_Player(self) : NULL);
+        bool inEngineSafe = (plrHlp && PlayerController_get_InSafeZone) ? PlayerController_get_InSafeZone(plrHlp) : false;
+        if (isInsideTownSafezone(curMapHlp, curPosHlp) || inEngineSafe) return; // Không bao giờ gửi StartHelper trên ô SafeZone!
+
+        rolCloseBlockingHelperUiWindows(self);
 
         static NSTimeInterval s_lastHelperStartAttempt = 0;
-        static double s_nextHelperStartGap = 2.4;
+        static double s_nextHelperStartGap = 2.2;
         NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-        if (now - s_lastHelperStartAttempt < s_nextHelperStartGap) return;
-        if (!rolPktCanAttemptQuick(ROLPktHelperStart, now)) return;
+        bool bsCurrentlyOn = (BatterySaver_get_Active ? BatterySaver_get_Active() : false);
+        double effGap = bsCurrentlyOn ? 0.95 : s_nextHelperStartGap;
+        if (now - s_lastHelperStartAttempt < effGap) return;
         s_lastHelperStartAttempt = now;
-        s_nextHelperStartGap = rolHumanRand(2.2, 3.6);
+        s_nextHelperStartGap = rolHumanRand(1.9, 3.2);
         
-        ROL_Log(@"[ROLAuto Helper] Activating MU Helper cleanly via StartHelper...");
+        ROL_Log(@"[ROLAuto Helper] Activating MU Helper cleanly via StartHelper%s...", bsCurrentlyOn ? " (recovering under ScreenSaver)" : "");
         @try {
             if (GameBootstrap_StartHelper) {
                 GameBootstrap_StartHelper(self);
@@ -26543,6 +26586,51 @@ static void ensureHelperRunning(void *self) {
         } @catch (id ex) {
             ROL_Log(@"[ROLAuto Helper] Exception activating helper: %@", ex);
         }
+    }
+}
+
+static void hook_BatterySaver_Enter(void *ghost) {
+    if (isIpBeaconActiveNow()) return;
+    if (!s_allowRemoteBatterySaverOverride) {
+        ROLSettings *cfg = [ROLSettings shared];
+        if (cfg && cfg.isBotRunning) {
+            void *bsSelf = g_bootstrapInstance;
+            int curMapBs = (bsSelf && (uintptr_t)bsSelf > 0x100000000) ? getCurrentMapIndex(bsSelf) : -1;
+            TileCoord curPosBs = (bsSelf && (uintptr_t)bsSelf > 0x100000000) ? getHeroCurrentCoord(bsSelf) : cfg.currentCoord;
+            void *plrBs = (bsSelf && (uintptr_t)bsSelf > 0x100000000 && GameBootstrap_get_Player) ? GameBootstrap_get_Player(bsSelf) : NULL;
+            bool inEngineSafe = (plrBs && PlayerController_get_InSafeZone) ? PlayerController_get_InSafeZone(plrBs) : false;
+            bool inTownSafe = (curMapBs >= 0) ? isInsideTownSafezone(curMapBs, curPosBs) : false;
+
+            if (cfg.partyFollowLeaderEnabled) {
+                if (!cfg.autoBatterySaver || inTownSafe || inEngineSafe) return;
+            } else {
+                // Chặn tuyệt đối coroutine tự bật Screen Saver ngầm của game (0x130f8b8) khi đang tuần tra / di chuyển / trong làng / chưa bật Helper!
+                if (!cfg.autoBatterySaver || cfg.combatMode != 0 || g_botState != ROLBotStateFarming || inTownSafe || inEngineSafe || !bsSelf) {
+                    return;
+                }
+                if (!cfg.enableMuHelper && (cfg.heroLevel >= 20 || cfg.heroLevel == 0)) {
+                    cfg.enableMuHelper = YES;
+                    [cfg save];
+                }
+                rolCloseBlockingHelperUiWindows(bsSelf);
+                if (!isHelperActive(bsSelf)) {
+                    configureHelperLootMode(bsSelf, false);
+                    ensureHelperRunning(bsSelf);
+                    if (!isHelperActive(bsSelf)) {
+                        static NSTimeInterval s_lastBsBlockLog = 0;
+                        NSTimeInterval nowB = [NSDate timeIntervalSinceReferenceDate];
+                        if (nowB - s_lastBsBlockLog >= 8.0) {
+                            s_lastBsBlockLog = nowB;
+                            ROL_Log(@"[ROLAuto BatterySaver] 🛡️ Chặn bật Screen Saver khi MU Helper chưa chạy -> Kích hoạt MU Helper trước!");
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    if (orig_BatterySaver_Enter) {
+        orig_BatterySaver_Enter(ghost);
     }
 }
 
@@ -36761,7 +36849,7 @@ static inline float clampSafeGroundV(float v) {
 
 static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
     ROLSettings *cfgG = [ROLSettings shared];
-    bool helperDriving = (cfgG && cfgG.combatMode == 0 && cfgG.enableMuHelper);
+    bool helperDriving = (cfgG && cfgG.combatMode == 0);
 
     // Chọn loại cử chỉ không lặp (0=bezier pan, 1=peek&return, 2=neutral tap/double-tap, 3=joy nudge, 4=two-step look, 5=edge focus glance)
     static int s_recentGestureKinds[6] = { -1, -1, -1, -1, -1, -1 };
@@ -36774,10 +36862,10 @@ static void performSingleHumanScreenGesture(ROLHumanPersona persona) {
         uint32_t roll = arc4random_uniform(100);
         int cand = 0;
         if (helperDriving) {
-            if (roll < 36) cand = 0;
-            else if (roll < 64) cand = 1;
-            else if (roll < 84) cand = 4;
-            else cand = 2;
+            // Khi cắm bãi tại chỗ (combatMode == 0): chỉ xoay góc nhìn Bezier mượt, tuyệt đối không tap điểm chạm lẻ tránh bấm trúng nút tắt/cấu hình MU Helper!
+            if (roll < 44) cand = 0;
+            else if (roll < 74) cand = 1;
+            else cand = 4;
         } else {
             uint32_t totW = MAX(1u, (uint32_t)persona.weightPan + (uint32_t)persona.weightPeek +
                                     (uint32_t)persona.weightTap + (uint32_t)persona.weightJoy + 26u);
@@ -37721,6 +37809,8 @@ static void hook_GameBootstrap_Update(void *self) {
         s_cachedMonstersNear = (self ? MAX((GameBootstrap_HelperMonstersNear ? GameBootstrap_HelperMonstersNear(self) : 0), scanMonstersNearHero(self, sCfg.currentCoord, 8.0f, NULL, NULL)) : 0);
         s_cachedAttackersNear = (self && GameBootstrap_HelperAttackersNear ? GameBootstrap_HelperAttackersNear(self) : 0);
         s_cachedMonsterDesc = getTargetMonsterDescription(self);
+        s_cachedBatterySaverActive = (BatterySaver_get_Active ? BatterySaver_get_Active() : false);
+        s_cachedHelperActive = (self ? isHelperActive(self) : false);
 
         // Tôn trọng 100% cấu hình vật tư do người dùng thiết lập (không tự ý ghi đè buyMp hay buyArrows)
     }
@@ -37835,7 +37925,9 @@ static void hook_GameBootstrap_Update(void *self) {
         int bCmd = g_remoteCmdBatterySaver;
         g_remoteCmdBatterySaver = 0;
         if (bCmd == 1) {
+            s_allowRemoteBatterySaverOverride = true;
             if (BatterySaver_Enter) BatterySaver_Enter(NULL);
+            s_allowRemoteBatterySaverOverride = false;
             setScreenDimmed(true);
             s_partyBrightnessReduced = true;
             ROL_Log(@"[ROLCluster] ⚡ Đã bật Tiết Kiệm Pin từ xa trên Unity thread!");
@@ -37851,7 +37943,9 @@ static void hook_GameBootstrap_Update(void *self) {
                 setScreenDimmed(false);
                 s_partyBrightnessReduced = false;
             } else {
+                s_allowRemoteBatterySaverOverride = true;
                 if (BatterySaver_Enter) BatterySaver_Enter(NULL);
+                s_allowRemoteBatterySaverOverride = false;
                 setScreenDimmed(true);
                 s_partyBrightnessReduced = true;
             }
@@ -39370,6 +39464,24 @@ static void hook_GameBootstrap_Update(void *self) {
         }
     } else {
         s_scoutSafezoneDwellSince = 0;
+    }
+
+    // Đồng bộ tắt cờ tự bật Screen Saver ngầm của game (_cfgBatterySaver) khi không ở chế độ cắm MU Helper tại chỗ,
+    // và tự động thoát ngay Screen Saver nếu đang ở ngoài trạng thái cắm bãi MU Helper hợp lệ!
+    if (g_offset_cfgBatterySaver > 0) {
+        bool allowNativeAutoBs = (cfg.autoBatterySaver && cfg.combatMode == 0 && g_botState == ROLBotStateFarming &&
+                                  !inTownSafe && !inSafeZone && isHelperActive(self));
+        *(uint8_t *)((uintptr_t)self + g_offset_cfgBatterySaver) = allowNativeAutoBs ? 1 : 0;
+    }
+    if (!cfg.partyFollowLeaderEnabled && BatterySaver_get_Active && BatterySaver_get_Active()) {
+        if (isIpBeaconActiveNow() || !cfg.autoBatterySaver || cfg.combatMode != 0 ||
+            g_botState != ROLBotStateFarming || inTownSafe || inSafeZone) {
+            if (BatterySaver_Exit) BatterySaver_Exit();
+            s_batterySaverAutoEntered = false;
+            g_forceWake3dCameraNow = true;
+            ROL_Log(@"[ROLAuto BatterySaver] 💡 Thoát Screen Saver tự động do nhân vật không ở trạng thái cắm Helper ngoài bãi (state=%ld, cm=%ld, safe=%d/%d)!",
+                    (long)g_botState, (long)cfg.combatMode, (int)inTownSafe, (int)inSafeZone);
+        }
     }
     
     // ==============================================================================
@@ -41309,8 +41421,82 @@ run_main_fsm:
                 }
                 s_multiPointBrightnessDimmed = false;
             } else if (cfg.autoBatterySaver && cfg.combatMode == 0) {
-                // Sau khi ổn định tại bãi: random vài thao tác tự nhiên trước khi bật chế độ tiết kiệm pin (30-60s)
+                static NSTimeInterval s_helperContinuouslyActiveSince = 0;
+                static NSTimeInterval s_bsWithoutHelperSince = 0;
+                static NSTimeInterval s_spotSafeZoneStuckSince = 0;
+
+                if ((cfg.heroLevel >= 20 || cfg.heroLevel == 0) && !cfg.enableMuHelper) {
+                    cfg.enableMuHelper = YES;
+                    [cfg save];
+                    ROL_Log(@"[ROLAuto Helper] 🔧 Cắm bãi tại chỗ (combatMode=0, Lv%d) -> Tự động bật MU Helper!", cfg.heroLevel);
+                }
+
+                // Nếu điểm cắm bãi hiện tại vô tình rơi trúng mép SafeZone của bản đồ (vd: rìa thành Devias 185,110 khiến StartHelper bị game chặn):
+                // tự động thoát Screen Saver và dời ra bãi quái hợp lệ ngoài SafeZone ngay!
+                if (inSafeZone || inTownSafe) {
+                    s_helperContinuouslyActiveSince = 0;
+                    if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
+                        BatterySaver_Exit();
+                        s_batterySaverAutoEntered = false;
+                    }
+                    if (s_spotSafeZoneStuckSince == 0) s_spotSafeZoneStuckSince = now;
+                    if (now - s_spotSafeZoneStuckSince >= 2.2) {
+                        s_spotSafeZoneStuckSince = 0;
+                        int curMapReloc = getCurrentMapIndex(self);
+                        int relocMons = 0;
+                        TileCoord relocSpot = pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapReloc, (int)cfg.selectedLevelPreset, cfg.currentCoord, 8.0f, false, &relocMons);
+                        if (relocSpot.x > 0 && relocSpot.y > 0 && !isInsideTownSafezone(curMapReloc, relocSpot)) {
+                            cfg.targetSpot = relocSpot;
+                            cfg.recentMarkedSpot = relocSpot;
+                            [cfg save];
+                            g_corridorStepIdx = -1;
+                            g_botState = ROLBotStateNavigatingToSpot;
+                            ROL_Log(@"[ROLAuto Spot] ⚠️ Tọa độ cắm (%d,%d) nằm trên ô SafeZone (game không cho bật Helper) -> Dời ra bãi quái (%d,%d)!",
+                                    cfg.currentCoord.x, cfg.currentCoord.y, relocSpot.x, relocSpot.y);
+                            break;
+                        }
+                    }
+                } else {
+                    s_spotSafeZoneStuckSince = 0;
+                }
+
                 bool bsOnNow = (BatterySaver_get_Active ? BatterySaver_get_Active() : false);
+                bool hlpActiveNow = isHelperActive(self);
+                if (hlpActiveNow && !inSafeZone && !inTownSafe) {
+                    if (s_helperContinuouslyActiveSince == 0) s_helperContinuouslyActiveSince = now;
+                    s_bsWithoutHelperSince = 0;
+                    rolCloseBlockingHelperUiWindows(self);
+                } else {
+                    s_helperContinuouslyActiveSince = 0;
+                    if (bsOnNow && !inSafeZone && !inTownSafe) {
+                        // Screen Saver đang bật nhưng MU Helper lại tắt -> lập tức đóng cửa sổ phụ & kích hoạt lại MU Helper!
+                        rolCloseBlockingHelperUiWindows(self);
+                        configureHelperLootMode(self, false);
+                        ensureHelperRunning(self);
+                        hlpActiveNow = isHelperActive(self);
+                        if (hlpActiveNow) {
+                            s_bsWithoutHelperSince = 0;
+                            s_helperContinuouslyActiveSince = now;
+                            ROL_Log(@"[ROLAuto BatterySaver] ✅ Đã tự động kích hoạt lại MU Helper ngay khi Screen Saver đang bật tại (%d, %d)!",
+                                    cfg.currentCoord.x, cfg.currentCoord.y);
+                        } else {
+                            if (s_bsWithoutHelperSince == 0) {
+                                s_bsWithoutHelperSince = now;
+                            } else if (now - s_bsWithoutHelperSince >= 2.5) {
+                                if (BatterySaver_Exit) BatterySaver_Exit();
+                                s_batterySaverAutoEntered = false;
+                                s_bsWithoutHelperSince = 0;
+                                g_forceWake3dCameraNow = true;
+                                ROL_Log(@"[ROLAuto BatterySaver] ⚠️ Screen Saver đang bật nhưng MU Helper chưa chạy (>2.5s) -> Tắt Screen Saver để khôi phục chiến đấu!");
+                                bsOnNow = false;
+                            }
+                        }
+                    } else {
+                        s_bsWithoutHelperSince = 0;
+                    }
+                }
+
+                // Sau khi ổn định tại bãi: random vài thao tác xoay camera tự nhiên trước khi bật chế độ tiết kiệm pin
                 if (!bsOnNow && !s_batterySaverAutoEntered &&
                     s_postSettleActionsDone < s_postSettleActionsTarget &&
                     now >= s_postSettleNextActionAt &&
@@ -41322,16 +41508,23 @@ run_main_fsm:
                     ROL_Log(@"[ROLAuto HumanSim] ✨ Thao tác ngẫu nhiên sau khi ổn định bãi [%d/%d] tại (%d, %d)!",
                             s_postSettleActionsDone, s_postSettleActionsTarget, cfg.currentCoord.x, cfg.currentCoord.y);
                 }
-                if ((now - s_farmingStartTime >= s_postSettleBatteryDelaySec) &&
+                // CHỈ BẬT SCREEN SAVER KHI MU HELPER ĐÃ CHẠY ỔN ĐỊNH LIÊN TỤC >= 5.0 GIÂY TẠI BÃI NGOÀI SAFEZONE!
+                bool helperStableReady = (hlpActiveNow && !inSafeZone && !inTownSafe &&
+                                          s_helperContinuouslyActiveSince > 0 &&
+                                          (now - s_helperContinuouslyActiveSince >= 5.0));
+                if (helperStableReady &&
+                    (now - s_farmingStartTime >= s_postSettleBatteryDelaySec) &&
                     (!s_batterySaverAutoEntered || (now - s_lastBatterySaverPeriodicCheck >= 15.0))) {
                     s_lastBatterySaverPeriodicCheck = now;
                     if (!bsOnNow && BatterySaver_Enter) {
                         BatterySaver_Enter(NULL);
-                        s_batterySaverAutoEntered = true;
-                        s_multiPointBrightnessDimmed = true;
-                        setScreenDimmed(true);
-                        ROL_Log(@"[ROLAuto BatterySaver] ⚡ Đã tự động kích hoạt Tiết Kiệm Pin sau %.1fs (Cắm bãi Helper tại chỗ)!",
-                                (double)(now - s_farmingStartTime));
+                        if (BatterySaver_get_Active && BatterySaver_get_Active()) {
+                            s_batterySaverAutoEntered = true;
+                            s_multiPointBrightnessDimmed = true;
+                            setScreenDimmed(true);
+                            ROL_Log(@"[ROLAuto BatterySaver] ⚡ Đã tự động kích hoạt Tiết Kiệm Pin sau %.1fs (MU Helper đang đánh ổn định tại %d,%d)!",
+                                    (double)(now - s_farmingStartTime), cfg.currentCoord.x, cfg.currentCoord.y);
+                        }
                     }
                 }
             } else {
@@ -49202,7 +49395,12 @@ static BOOL setup_game_hooks() {
     Il2CppClass *batterySaverClass = p_il2cpp_class_from_name(image, "WorldOfMu.World", "BatterySaver");
     if (batterySaverClass) {
         const MethodInfo *mEnter = p_il2cpp_class_get_method_from_name(batterySaverClass, "Enter", 1);
-        if (mEnter) BatterySaver_Enter = (void (*)(void *))(*(void **)mEnter);
+        if (mEnter) {
+            BatterySaver_Enter = (void (*)(void *))(*(void **)mEnter);
+            if (BatterySaver_Enter && !orig_BatterySaver_Enter) {
+                ROL_SafeHook((void *)BatterySaver_Enter, (void *)hook_BatterySaver_Enter, (void **)&orig_BatterySaver_Enter, "BatterySaver.Enter");
+            }
+        }
         
         const MethodInfo *mExit = p_il2cpp_class_get_method_from_name(batterySaverClass, "Exit", 0);
         if (mExit) BatterySaver_Exit = (void (*)(void))(*(void **)mExit);
@@ -49398,7 +49596,10 @@ static BOOL setup_game_hooks() {
         {"_showSettings", &g_offset_showSettings},
         {"_showHelp", &g_offset_showHelp},
         {"_tabMapShown", &g_offset_tabMapShown},
-        {"_showGameplay", &g_offset_showGameplay}
+        {"_showGameplay", &g_offset_showGameplay},
+        {"_showHelperCfg", &g_offset_showHelperCfg},
+        {"_showHelperItems", &g_offset_showHelperItems},
+        {"_cfgBatterySaver", &g_offset_cfgBatterySaver}
     };
     for (size_t i = 0; i < sizeof(gbFieldMap) / sizeof(gbFieldMap[0]); i++) {
         FieldInfo *gf = p_il2cpp_class_get_field_from_name(bootstrapClass, gbFieldMap[i].name);
