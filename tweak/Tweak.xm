@@ -6520,6 +6520,18 @@ static bool rolPacketGuardAllow(ROLPktKind kind, uint64_t sig, bool allowManualB
     // s_nextAnyCombatPktAt, nếu không ~100% gói sát thương mũi tên của Elf sẽ bị chặn thành "bắn trượt"!
     bool isCombatCastKind = (kind == ROLPktAttack || kind == ROLPktSkill || kind == ROLPktDurationSkill);
 
+    // Khi MU Helper gốc của game đang bật: tuyệt đối không chặn gói đánh/skill/nhặt/di chuyển của MU Helper
+    // (chỉ chống misfire trùng y hệt trong < 40ms) để nhân vật đánh và farm liên tục không bị khựng!
+    if (g_bootstrapInstance && isHelperActive(g_bootstrapInstance) &&
+        (isCombatCastKind || kind == ROLPktMultiAttack || kind == ROLPktMove ||
+         kind == ROLPktMoveStop || kind == ROLPktItemGet || kind == ROLPktItemUse)) {
+        if (b->lastSentAt > 0.0 && b->lastSig == sig && (now - b->lastSentAt) < 0.04) {
+            return false;
+        }
+        rolPktRecordSent(kind, sig, now);
+        return true;
+    }
+
     // 1. Kiểm tra cổng nhịp tối thiểu đã được ấn định trước đó (anti-burst / anti-metronome)
     if (b->nextAllowedAt > 0.0 && now < b->nextAllowedAt) {
         b->blockedBurst++;
@@ -7907,7 +7919,8 @@ static void (*GameBootstrap_UpdatePendingAttack)(void *self) = NULL;
 static void (*orig_GameBootstrap_UpdatePendingAttack)(void *self, const void *method) = NULL;
 static void hook_GameBootstrap_UpdatePendingAttack(void *self, const void *method) {
     ROLSettings *cfg = [ROLSettings shared];
-    if (cfg && cfg.isBotRunning && !isUserManuallyInteracting()) {
+    if (cfg && cfg.isBotRunning && !isUserManuallyInteracting() &&
+        !(cfg.combatMode == 0 || isHelperActive(self))) {
         NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
         if (rolCombatPacketCooldownActive(now)) {
             return;
@@ -8239,19 +8252,19 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
     NSString *heroKey = (cfg.characterName.length > 0) ? cfg.characterName : @"default";
     NSString *tierPrefKey = isDK
         ? [NSString stringWithFormat:@"ROL_FarmerSupplyTierV5_DK_%@", heroKey]
-        : [NSString stringWithFormat:@"ROL_FarmerSupplyTierV4_ELF_%@", heroKey];
+        : [NSString stringWithFormat:@"ROL_FarmerSupplyTierV5_ELF_%@", heroKey];
     int lastAppliedTier = [defaults objectForKey:tierPrefKey] ? (int)[defaults integerForKey:tierPrefKey] : -1;
 
     if (!forceApply && lastAppliedTier == tier) {
         return forcedDkHpChanged;
     }
 
-    // Elf cấp thấp (<160): tiết kiệm Zen, tắt HP/MP, mua Cung Tên; từ Lv160+ (Atlans 3 / Tarkan / Aida): bật 35 HP / 15 MP an toàn!
-    // Dark Knight: < Lv35 dồn Zen mua kiếm & giáp; Lv35+ 50 HP / 10 MP; Lv160+ 65 HP / 20 MP!
+    // Elf: luôn mua 25 bình Mana từ Lv20+ để MU Helper xả Triple Shot/Skill liên tục không bị cạn MP; HP bật từ Lv160+.
+    // Dark Knight: < Lv35 dồn Zen mua kiếm & giáp; Lv35+ 50 HP / 15 MP; Lv160+ 65 HP / 20 MP!
     BOOL targetBuyHp = isDK ? (lvl >= 35) : (lvl >= 160);
     int targetHpQty = isDK ? ((lvl >= 160) ? 65 : 50) : ((lvl >= 160) ? 35 : 15);
-    BOOL targetBuyMp = isDK ? (lvl >= 35) : (lvl >= 160);
-    int targetMpQty = (lvl >= 160) ? (isDK ? 20 : 15) : 10;
+    BOOL targetBuyMp = isDK ? (lvl >= 35) : (lvl >= 20);
+    int targetMpQty = isDK ? ((lvl >= 160) ? 20 : 15) : 25;
     BOOL targetBuyArrows = isDK ? NO : YES;
     int targetArrowQty = isDK ? 0 : ((tier <= 1) ? 18 : ((tier == 2) ? 22 : 26));
 
@@ -15655,19 +15668,22 @@ static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
             if (g_off_hlp_pickExcellent > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExcellent) = (cfg.lootExcellent ? 1 : 0);
             if (g_off_hlp_pickExtra > 0)     *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_pickExtra) = (cfg.lootLevel3LuckOpt ? 1 : 0);
         }
+        int32_t skillBeforeSan = (g_off_hlp_skillBasicId > 0) ? *(int32_t *)((uintptr_t)helperObj + g_off_hlp_skillBasicId) : 0;
+        sanitizeMuHelperSkillsAndLog(self, helperObj, cfg);
+        int32_t skillAfterSan = (g_off_hlp_skillBasicId > 0) ? *(int32_t *)((uintptr_t)helperObj + g_off_hlp_skillBasicId) : 0;
+        bool helperSkillChanged = (skillAfterSan != skillBeforeSan);
         if (lootChanged) {
             rolSyncHelperObtainPickItemList(helperObj, cfg);
             s_lastLootSyncSig = lootSig;
-            if (GameBootstrap_SaveHelperConfig && cfg.isBotRunning && (now - s_lastHelperServerSaveAt >= 8.0)) {
-                s_lastHelperServerSaveAt = now;
-                @try {
-                    GameBootstrap_SaveHelperConfig(self);
-                    ROL_Log(@"[ROLAuto HelperLoot] 📋 Đồng bộ danh sách loot MU Helper trùng Auto (Jewel=%d Exc=%d Anc=%d Zen=%d +Op=%d)",
-                            (int)cfg.lootJewels, (int)cfg.lootExcellent, (int)cfg.lootAncient, (int)cfg.lootZen, (int)cfg.lootLevel3LuckOpt);
-                } @catch (id ex) {}
-            }
         }
-        sanitizeMuHelperSkillsAndLog(self, helperObj, cfg);
+        if ((lootChanged || helperSkillChanged) && GameBootstrap_SaveHelperConfig && cfg.isBotRunning && (now - s_lastHelperServerSaveAt >= 8.0)) {
+            s_lastHelperServerSaveAt = now;
+            @try {
+                GameBootstrap_SaveHelperConfig(self);
+                ROL_Log(@"[ROLAuto HelperLoot] 📋 Đồng bộ cấu hình & danh sách loot MU Helper (Skill=%d, Jewel=%d Exc=%d Anc=%d Zen=%d)",
+                        skillAfterSan, (int)cfg.lootJewels, (int)cfg.lootExcellent, (int)cfg.lootAncient, (int)cfg.lootZen);
+            } @catch (id ex) {}
+        }
     }
 }
 
@@ -38529,7 +38545,9 @@ static void updateSmartPatrolAndHelperScreenBrightness(ROLSettings *cfg, NSTimeI
     bool remoteViewing = (g_lastRemoteScreenReqTime > 0 && (now - g_lastRemoteScreenReqTime < 15.0));
     bool beaconActive = isIpBeaconActiveNow();
 
-    if (beaconActive || !cfg || !cfg.isBotRunning || !cfg.autoBatterySaver || panelVisible || userTouchWake || remoteViewing) {
+    bool helperActiveDimNow = (g_bootstrapInstance && isHelperActive(g_bootstrapInstance));
+    bool dimEligibleNow = (cfg && cfg.isBotRunning && (helperActiveDimNow || cfg.combatMode == 0 || cfg.autoBatterySaver));
+    if (beaconActive || !dimEligibleNow || panelVisible || userTouchWake || remoteViewing) {
         if (cfg && cfg.isBotRunning) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (![UIApplication sharedApplication].idleTimerDisabled) {
@@ -38542,7 +38560,7 @@ static void updateSmartPatrolAndHelperScreenBrightness(ROLSettings *cfg, NSTimeI
             s_multiPointBrightnessDimmed = false;
             setScreenDimmed(false);
             g_forceWake3dCameraNow = true;
-        } else if (cfg && !cfg.autoBatterySaver) {
+        } else if (!dimEligibleNow) {
             writeAutoDimDaemonFlag(NO);
             g_forceWake3dCameraNow = true;
         }
@@ -38555,7 +38573,12 @@ static void updateSmartPatrolAndHelperScreenBrightness(ROLSettings *cfg, NSTimeI
     bool atTrainingSpotReady = ((g_botState == ROLBotStateFarming || g_botState == ROLBotStatePatrolling) && !inTownNow);
     bool navigatingOutInField = (g_botState == ROLBotStateNavigatingToSpot && !inTownNow);
 
-    if (!atTrainingSpotReady && !navigatingOutInField) {
+    if (!atTrainingSpotReady && !navigatingOutInField && !helperActiveDimNow) {
+        if (s_patrolMinBrightnessActive || s_multiPointBrightnessDimmed) {
+            s_patrolMinBrightnessActive = false;
+            s_multiPointBrightnessDimmed = false;
+            setScreenDimmed(false);
+        }
         return;
     }
 
@@ -41911,7 +41934,7 @@ run_main_fsm:
                 
                 if (cfg.combatMode == 0) {
                     configureHelperLootMode(self, false);
-                    s_spotArrivalHelperReadyAt = now + rolHumanRand(1.85, 4.85);
+                    s_spotArrivalHelperReadyAt = now + rolHumanRand(0.65, 1.55);
                     g_statusText = [NSString stringWithFormat:@"🎯 Đã đến bãi (%d, %d). Quan sát & đánh dọn nhịp đầu trước khi bật MU Helper...", cfg.currentCoord.x, cfg.currentCoord.y];
                 } else if (cfg.combatMode == 1) {
                     configureHelperLootMode(self, true);
@@ -42646,7 +42669,6 @@ run_main_fsm:
                 if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
                     BatterySaver_Exit();
                     s_batterySaverAutoEntered = false;
-                    setScreenDimmed(false);
                 }
                 g_forceWake3dCameraNow = true;
                 updateSmartPatrolAndHelperScreenBrightness(cfg, now);
@@ -42660,8 +42682,9 @@ run_main_fsm:
             @try {
                 bool helperPotNative = (cfg.enableMuHelper && isHelperActive(self) && (cfg.heroLevel >= 20 || cfg.heroLevel == 0));
                 if (helperPotNative) {
-                    // MU Helper gốc đã tự uống HP/MP trong UpdateMuHelper -> chỉ giữ lưới an toàn HP khẩn cấp (<40%)!
+                    // MU Helper gốc tự uống HP/MP; giữ lưới an toàn uống HP < 40% & MP < 25% để skill Helper không bị hụt Mana!
                     rolTryBotDrinkHpPotion(self, now, 40.0f);
+                    rolTryBotDrinkMpPotion(self, now, 25.0f);
                 } else {
                     ROLHumanPersona farmPotP = getHumanPersona(cfg);
                     static float s_dynFarmHpThresh = 0.0f;
@@ -42997,10 +43020,25 @@ run_main_fsm:
                         bool emptyTooLong = (s_pureHelperLastMonSeen > 0 && (now - s_pureHelperLastMonSeen >= s_hybridDynEmptyTolSec));
                         bool sparseTooLong = verifyFailedLeave || (s_pureHelperLastMultiMonSeen > 0 && (now - s_pureHelperLastMultiMonSeen >= s_hybridDynSparseTolSec));
 
+                        // Kiểm tra nếu điểm cắm vô tình kẹt sai tầng Devias (vd targetMap=Devias 3 nhưng anchor lại nằm ở Devias 1) -> sửa về đúng bãi ngay!
+                        if (curMapIdx == 2 && (cfg.selectedLevelPreset == 2 || cfg.selectedLevelPreset == 3) &&
+                            ![[getDetailedMapName(2, validAnchor.x, validAnchor.y) lowercaseString] isEqualToString:[cfg.targetMapName lowercaseString]]) {
+                            stopHelperOnlyIfActive(self);
+                            populateLevelPatrolPreset(cfg, (int)cfg.selectedLevelPreset);
+                            [cfg save];
+                            g_corridorStepIdx = -1;
+                            g_botState = ROLBotStateNavigatingToSpot;
+                            ROL_Log(@"[ROLAuto Spot] 🔧 Bãi (%d,%d) bị lệch tầng khỏi [%@] -> Di chuyển đúng về phân khu [%@]!",
+                                    validAnchor.x, validAnchor.y, cfg.targetMapName, cfg.targetMapName);
+                            break;
+                        }
+
                         // Khi đã kiểm tra kỹ & khóa ngủ đêm (s_nightSleepSpotLocked == true):
-                        // TUYỆT ĐỐI giữ Helper cắm chuột suốt giấc ngủ dài như người thật, KHÔNG thức dậy hay bỏ bãi vì hết/thưa quái!
+                        // Giữ Helper cắm chuột suốt giấc ngủ dài; chỉ rời nếu thực sự trống trơn 0 quái >= 3 phút liên tục để không đứng không cả đêm!
+                        bool deadSpotNight = (s_pureHelperLastMonSeen > 0 && (now - s_pureHelperLastMonSeen >= 180.0) &&
+                                              s_hybridPhaseStart > 0 && (now - s_hybridPhaseStart >= 180.0));
                         bool shouldLeaveSpotNow = s_nightSleepSpotLocked
-                            ? helperTimerDone
+                            ? (helperTimerDone || deadSpotNight)
                             : (s_nightSleepVerifyPending
                                 ? (helperTimerDone || verifyFailedLeave)
                                 : (helperTimerDone || crowdedTooLong || emptyTooLong || sparseTooLong));
@@ -43193,7 +43231,7 @@ run_main_fsm:
                                 } else {
                                     // Dự phòng an toàn (vd: tạm cạn Zen trả phí bật Helper): vẫn tự đánh & nhặt Zen/Ngọc ngay tại bãi để không bao giờ đứng không, đủ Zen bật lại Helper tức thì!
                                     if (s_helperFailedStartSince == 0) s_helperFailedStartSince = now;
-                                    if (now - s_helperFailedStartSince >= 6.0) {
+                                    if (now - s_helperFailedStartSince >= 2.0) {
                                         if (!cfg.lootZen) { cfg.lootZen = YES; [cfg save]; }
                                         static NSTimeInterval s_fbMonSeen = 0;
                                         static bool s_fbInCombat = false;
@@ -43391,7 +43429,9 @@ run_main_fsm:
                                                2));
                     // Gặp ổ quái >= 3 con (hoặc >= 2 con tại ổ hồi liên tục) không người KS -> dừng lại bật MU Helper ngay!
                     int reqOppSettleMons = nearDenseVerifiedHotspot ? 2 : 3;
-                    bool opportunisticallySettleHere = (patrolElapsed >= minSettleElapsed &&
+                    bool aoiMatchesTargetFloor = (curMapPatrolH != 2 || (cfg.selectedLevelPreset != 2 && cfg.selectedLevelPreset != 3) ||
+                                                  [[getDetailedMapName(2, s_lastAoiBestAnchor.x, s_lastAoiBestAnchor.y) lowercaseString] isEqualToString:[cfg.targetMapName lowercaseString]]);
+                    bool opportunisticallySettleHere = (patrolElapsed >= minSettleElapsed && aoiMatchesTargetFloor &&
                                                         s_lastAoiBestAnchor.x > 0 && s_lastAoiNearComp == 0 &&
                                                         s_lastAoiBestMons >= reqOppSettleMons &&
                                                         hypotf((float)(s_lastAoiBestAnchor.x - cfg.currentCoord.x), (float)(s_lastAoiBestAnchor.y - cfg.currentCoord.y)) <= 14.0f);
@@ -43467,7 +43507,7 @@ run_main_fsm:
                                                     pickedSpot.x, pickedSpot.y, pickedMons];
                                 } else {
                                     configureHelperLootMode(self, false);
-                                    s_spotArrivalHelperReadyAt = now + rolHumanRand(1.85, 4.65);
+                                    s_spotArrivalHelperReadyAt = now + rolHumanRand(0.65, 1.55);
                                     g_statusText = [NSString stringWithFormat:@"🎯 Đã chọn bãi đông quái (%d, %d, ~%d con) -> Ổn định bật MU Helper...",
                                                     pickedSpot.x, pickedSpot.y, pickedMons];
                                 }
