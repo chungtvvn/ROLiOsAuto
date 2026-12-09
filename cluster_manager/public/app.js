@@ -392,7 +392,7 @@ function renderClusters(clusters) {
           ? `⛔ ${cap.count}/${cap.max} Acc (QUÁ GIỚI HẠN)`
           : (cap.isFull ? `⚠️ ${cap.count}/${cap.max} Acc (Đầy)` : `✅ ${cap.count}/${cap.max} Acc`));
     const onlineDevs = c.deviceDetails.filter(d => d.online);
-    const tradeReadyCount = onlineDevs.filter(d => d.data && (d.data.level || 0) >= 150 && d.data.quest_trade && d.data.quest_trade.q150_evolved).length;
+    const tradeReadyCount = onlineDevs.filter(d => d.data && (d.data.level || 0) >= 220 && d.data.quest_trade && (d.data.quest_trade.trade_eligible || d.data.quest_trade.q220_completed)).length;
     const cColor = c.ipGroupColor || '#38bdf8';
     const cColorText = isBrightHexColor(cColor) ? '#090d16' : '#ffffff';
     const isClusterBeaconOn = !isPerDevSocks && beacon.active && (beacon.mode === 'all' || (c.ipGroupKey && beacon.ipGroupKey === c.ipGroupKey));
@@ -600,14 +600,15 @@ function renderDeviceCard(dev, clusterId) {
   const hasIpCheck = !!(devProxyInfo.real_ip && devProxyInfo.proxy_ip);
   const isIpMatched = hasIpCheck && (devProxyInfo.real_ip === devProxyInfo.proxy_ip || devProxyInfo.ip_match);
   const isQ150Done = !!(d.quest_trade && d.quest_trade.q150_evolved);
-  const canTrade = isQ150Done && (d.level || 0) >= 150;
+  const isQ220Done = !!(d.quest_trade && (d.quest_trade.q220_completed || d.quest_trade.trade_eligible));
+  const canTrade = isQ220Done && (d.level || 0) >= 220;
 
   return `
     <div class="device-card ${canTrade && !isOverBlocked && !isAccBlocked ? 'q150-trade-ready' : ''} ${beaconCardCls}" style="--beacon-color:${grpColor}; ${(isOverBlocked || isAccBlocked) ? 'border: 2px solid #ef4444; box-shadow: 0 0 16px rgba(239,68,68,0.35); background: rgba(127,29,29,0.16);' : ''}">
       ${beaconTopBannerHtml}
       ${isAccBlocked ? `<div style="background:#991b1b; color:#fecaca; font-size:11px; font-weight:700; padding:5px 8px; border-radius:6px; margin-bottom:6px; text-align:center;">⛔ TÀI KHOẢN BỊ BLOCK (${escDailyHtml(dev.blockedReason || 'Đã loại tài nguyên khỏi Tổng Sạch')})</div>` : ''}
       ${isOverBlocked ? `<div style="background:#dc2626; color:#fff; font-size:11px; font-weight:700; padding:5px 8px; border-radius:6px; margin-bottom:8px; text-align:center;">⛔ BỊ CHẶN (#${slotNum}/5 CÙNG IP) — Đổi SOCKS5 để chạy</div>` : ''}
-      ${canTrade ? `<div class="q150-trade-banner"><span>🎓 ĐÃ XONG Q150 • 🤝 TRADE OK</span><button class="btn btn-xs" style="background:#10b981; color:#052e16; font-weight:800; padding:2px 7px; border-radius:4px; border:none; cursor:pointer; font-size:10px;" onclick="openTransferValuablesModal('${dev.ip}')" title="Chuyển Đồ Quý + Ngọc từ máy này sang 1 nhân vật đích">💎 Chuyển Đồ</button></div>` : ((d.level || 0) >= 150 && !isQ150Done ? `<div class="q150-pending-banner">⏳ Đang làm Q150 (Chưa Trade)</div>` : '')}
+      ${canTrade ? `<div class="q150-trade-banner"><span>🏅 XONG NV 220 • 🤝 TRADE OK</span><button class="btn btn-xs" style="background:#10b981; color:#052e16; font-weight:800; padding:2px 7px; border-radius:4px; border:none; cursor:pointer; font-size:10px;" onclick="openTransferValuablesModal('${dev.ip}')" title="Chuyển Đồ Quý + Ngọc từ máy này sang 1 nhân vật đích">💎 Chuyển Đồ</button></div>` : ((d.level || 0) >= 220 && !isQ220Done ? `<div class="q150-pending-banner">⏳ Đang làm NV 220 Marlon (Chưa Trade)</div>` : ((d.level || 0) >= 150 && !isQ150Done ? `<div class="q150-pending-banner">⏳ Đang làm NV 150 (Chưa Trade)</div>` : ''))}
       ${(d.login_cooldown && d.login_cooldown.in_cooldown && d.login_cooldown.remaining_seconds > 0) ? `<div style="background:#b45309; color:#fef3c7; font-size:11px; font-weight:700; padding:4px 8px; border-radius:6px; margin-bottom:6px; text-align:center;">${d.login_cooldown.reason === 'server_maintenance' ? '🛠️ Server bảo trì' : '☕ Đang nghỉ chống bot'} — Còn ${Math.floor(d.login_cooldown.remaining_seconds / 60)}p ${d.login_cooldown.remaining_seconds % 60}s</div>` : ''}
       <div class="dev-top">
         <div class="dev-char">
@@ -2060,11 +2061,11 @@ function renderDailyGroupReport(data) {
       const ct = ch.traded || {};
       const isBlk = !!ch.isBlocked;
       const receiver = ch.dailyTradeReceiver || ch.tradePartnerName || g.mule || '-';
-      const evoBadge = ch.evolved
-        ? '<span style="color:#4ade80; font-weight:700;">✅ Q150+Trade</span>'
-        : (Number(ch.level || 0) >= 150
-            ? '<span style="color:#facc15;">⏳ Chưa xong Q150</span>'
-            : '<span style="color:#94a3b8;">Farm Lv</span>');
+      const evoBadge = (ch.evolved && Number(ch.level || 0) >= 220)
+        ? '<span style="color:#4ade80; font-weight:700;">✅ NV220+Trade</span>'
+        : (Number(ch.level || 0) >= 220
+            ? '<span style="color:#facc15;">⏳ Chưa xong NV220</span>'
+            : '<span style="color:#94a3b8;">Farm Lv220</span>');
       const outItemsText = Array.isArray(ct.out_items) && ct.out_items.length
         ? ct.out_items.slice(0, 4).map(escDailyHtml).join(', ')
         : '-';
@@ -2168,7 +2169,7 @@ async function syncClusterDailyTrade(clusterId) {
     defaultReceiver
   );
   if (receiverInput === null) return;
-  const triggerNow = confirm('Bạn có muốn kích hoạt gom & trade đồ quý ngay lập tức cho các nhân vật Lv >= 150 đã xong Q150 trong cụm này không?\n(OK = Gom ngay bây giờ, Cancel = Chỉ đồng bộ cấu hình gom hàng ngày lúc 23:30)');
+  const triggerNow = confirm('Bạn có muốn kích hoạt gom & trade đồ quý ngay lập tức cho các nhân vật Lv >= 220 đã xong NV 220 trong cụm này không?\n(OK = Gom ngay bây giờ, Cancel = Chỉ đồng bộ cấu hình gom hàng ngày lúc 23:30)');
   try {
     const res = await fetch('/api/cluster/sync_daily_trade', {
       method: 'POST',
@@ -2201,8 +2202,8 @@ function getAllOnlineClusterDevices() {
   currentSummaryData.clusters.forEach(c => {
     (c.deviceDetails || []).forEach(d => {
       if (d && d.online && d.data) {
-        const isQ150 = !!(d.data.quest_trade && d.data.quest_trade.q150_evolved);
-        const canTrade = isQ150 && (d.data.level || 0) >= 150;
+        const isQ220 = !!(d.data.quest_trade && (d.data.quest_trade.q220_completed || d.data.quest_trade.trade_eligible));
+        const canTrade = isQ220 && (d.data.level || 0) >= 220;
         list.push({ ...d, clusterId: c.id, clusterName: c.name, canTrade });
       }
     });
@@ -2220,12 +2221,12 @@ function openTransferValuablesModal(preselectSenderIp = '') {
 
   targetSel.innerHTML = '';
   if (tradeReadyDevs.length === 0) {
-    targetSel.innerHTML = '<option value="">-- Chưa có nhân vật nào xong Q150 & Lv ≥ 150 --</option>';
+    targetSel.innerHTML = '<option value="">-- Chưa có nhân vật nào xong NV 220 & Lv ≥ 220 --</option>';
   } else {
     tradeReadyDevs.forEach(d => {
       const charName = d.data.character_name || d.ip;
       const srv = d.data.server || 'Realm 1';
-      targetSel.innerHTML += `<option value="${d.ip}">🎓 ${escDailyHtml(charName)} (Lv.${d.data.level || 0} • ${escDailyHtml(srv)} • ${d.ip})</option>`;
+      targetSel.innerHTML += `<option value="${d.ip}">🏅 ${escDailyHtml(charName)} (Lv.${d.data.level || 0} • ${escDailyHtml(srv)} • ${d.ip})</option>`;
     });
   }
 
@@ -2236,9 +2237,9 @@ function openTransferValuablesModal(preselectSenderIp = '') {
     const preLabel = preDev ? `${preDev.data.character_name || preDev.ip} (${preDev.ip})` : preselectSenderIp;
     scopeSel.innerHTML += `<option value="single:${preselectSenderIp}" selected>📌 Chỉ máy: ${escDailyHtml(preLabel)}</option>`;
   }
-  scopeSel.innerHTML += `<option value="all">🌐 Tất cả máy đủ Q150 & Trade OK toàn dàn (${tradeReadyDevs.length} máy trừ đích)</option>`;
+  scopeSel.innerHTML += `<option value="all">🌐 Tất cả máy đủ NV 220 & Trade OK toàn dàn (${tradeReadyDevs.length} máy trừ đích)</option>`;
   (currentSummaryData.clusters || []).forEach(c => {
-    const cnt = (c.deviceDetails || []).filter(d => d.online && d.data && (d.data.level || 0) >= 150 && d.data.quest_trade && d.data.quest_trade.q150_evolved).length;
+    const cnt = (c.deviceDetails || []).filter(d => d.online && d.data && (d.data.level || 0) >= 220 && d.data.quest_trade && (d.data.quest_trade.q220_completed || d.data.quest_trade.trade_eligible)).length;
     scopeSel.innerHTML += `<option value="cluster:${c.id}">📁 Cụm [${escDailyHtml(c.name)}] (${cnt} máy Trade OK)</option>`;
   });
   tradeReadyDevs.forEach(d => {

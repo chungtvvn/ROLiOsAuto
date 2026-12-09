@@ -81,6 +81,7 @@ typedef NS_ENUM(NSInteger, ROLBotState) {
     ROLBotStateBuyingGear,
     ROLBotStateNavigatingToSpot,
     ROLBotStateDoingQuest150,
+    ROLBotStateDoingQuest220,
     ROLBotStateDoingPostQuestTrade,
     ROLBotStateGoingToVault,
     ROLBotStateStashingVault,
@@ -2082,15 +2083,14 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
         }
     }
 
-    // Khi khởi động lại vào ban ngày (ngoài giờ ngủ đêm VN): luôn xuất phát bằng chế độ Tuần Tra Lộ Trình (combatMode = 2)
-    // để khảo sát thực địa mật độ quái trên server hiện tại rồi mới dừng cắm MU Helper tại bãi đông quái sinh liên tục!
+    // Khi khởi động lại: ưu tiên mặc định MU Helper (combatMode = 0) để giống thói quen người chơi thật;
+    // tân thủ Lv < 20 vẫn được autoLevelProgression chuyển sang tuần tra linh hoạt ngoài cổng thành.
     {
-        ROLNightSleepStatus bootNightSt = getVietnamNightSleepStatus(self);
-        if (!bootNightSt.inSleepHelperWindow) {
-            self.combatMode = 2;
-        }
         self.enableMuHelper = YES;
         self.autoLevelProgression = YES;
+        if (self.combatMode != 1) {
+            self.combatMode = 0;
+        }
     }
     // Đồng bộ PlayerPrefs WoM_AutoAcceptParty chuẩn xác theo cấu hình người chơi
     [defaults setInteger:(self.autoPartyAccept ? 1 : 0) forKey:@"WoM_AutoAcceptParty"];
@@ -5530,14 +5530,14 @@ static void ensureNightSleepPlanForVietnamTime(ROLSettings *cfg, time_t nowUnix,
     ROLChronotype chrono = (ROLChronotype)(idHash % 4u);
 
     // Dải giờ đi ngủ sau 23:00 VN (từng máy mỗi đêm random lệch hoàn toàn khác nhau):
-    // - EarlyBird:  23:03 .. 00:26 VN (+180s .. +5160s)
-    // - Standard:   23:14 .. 01:12 VN (+840s .. +7920s)
-    // - FlexWorker: 23:08 .. 01:36 VN (+480s .. +9360s)
-    // - NightOwl:   23:38 .. 02:14 VN (+2280s .. +11640s)
-    double minOffSec = 840.0, maxOffSec = 7920.0;
-    if (chrono == ROLChronoEarlyBird)       { minOffSec = 180.0;  maxOffSec = 5160.0; }
-    else if (chrono == ROLChronoNightOwl)   { minOffSec = 2280.0; maxOffSec = 11640.0; }
-    else if (chrono == ROLChronoFlexWorker) { minOffSec = 480.0;  maxOffSec = 9360.0; }
+    // - EarlyBird:  23:02 .. 23:40 VN (+120s .. +2400s)
+    // - Standard:   23:08 .. 00:05 VN (+480s .. +3900s)
+    // - FlexWorker: 23:12 .. 00:25 VN (+720s .. +5100s)
+    // - NightOwl:   23:20 .. 00:50 VN (+1200s .. +6600s)
+    double minOffSec = 480.0, maxOffSec = 3900.0;
+    if (chrono == ROLChronoEarlyBird)       { minOffSec = 120.0;  maxOffSec = 2400.0; }
+    else if (chrono == ROLChronoNightOwl)   { minOffSec = 1200.0; maxOffSec = 6600.0; }
+    else if (chrono == ROLChronoFlexWorker) { minOffSec = 720.0;  maxOffSec = 5100.0; }
 
     long long chosenStartOffset = (long long)minOffSec;
     double chosenDurSec = 21600.0; // Fallback 6h
@@ -5774,61 +5774,61 @@ static ROLCircadianBioProfile getCircadianBioProfile(ROLSettings *cfg) {
         prof.settleMinSec = 12.0;
         prof.settleMaxSec = 24.0;
     } else if (nightSt.state == ROLNightStatePreBedtimeScout) {
-        // ĐÃ QUA 23H00 GIỜ VN, CHỜ ĐẾN GIỜ NGỦ RIÊNG CỦA MÁY HÔM NAY: khảo sát ổ quái đông nhưng ưu tiên bám Helper nhiều hơn!
+        // ĐÃ QUA 23H00 GIỜ VN, CHỜ ĐẾN GIỜ NGỦ RIÊNG CỦA MÁY HÔM NAY: dạo nhanh 18-45s tìm ổ vắng rồi bật MU Helper!
         prof.phase = ROLCircPreSleepWindDown;
-        prof.patrolMinSec = 55.0;
-        prof.patrolMaxSec = 235.0;
-        prof.helperMinSec = 780.0;
-        prof.helperMaxSec = 2880.0;
-        prof.touchDensityMult = 0.52f;
+        prof.patrolMinSec = 18.0;
+        prof.patrolMaxSec = 45.0;
+        prof.helperMinSec = 1800.0;
+        prof.helperMaxSec = 4200.0;
+        prof.touchDensityMult = 0.35f;
         prof.reactionMult = 1.08f;
-        prof.extraRoamProbPct = 7u;
-        prof.settleMinSec = 14.0;
-        prof.settleMaxSec = 26.0;
+        prof.extraRoamProbPct = 2u;
+        prof.settleMinSec = 10.0;
+        prof.settleMaxSec = 20.0;
     } else if (inMealOrFocus) {
         prof.phase = ROLCircMealOrFocus;
-        prof.patrolMinSec = 38.0;
-        prof.patrolMaxSec = 150.0;
-        prof.helperMinSec = 1320.0 * hourHelperMult;
-        prof.helperMaxSec = 5400.0 * hourHelperMult;
-        prof.touchDensityMult = 0.24f;
+        prof.patrolMinSec = 18.0;
+        prof.patrolMaxSec = 42.0;
+        prof.helperMinSec = 2100.0 * hourHelperMult;
+        prof.helperMaxSec = 5700.0 * hourHelperMult;
+        prof.touchDensityMult = 0.20f;
         prof.reactionMult = 1.12f;
-        prof.extraRoamProbPct = 3u;
-        prof.settleMinSec = 12.0;
-        prof.settleMaxSec = 24.0;
+        prof.extraRoamProbPct = 1u;
+        prof.settleMinSec = 10.0;
+        prof.settleMaxSec = 20.0;
     } else if (localHour >= 5.0 && localHour < 9.5) {
         prof.phase = ROLCircMorningWake;
-        prof.patrolMinSec = 42.0 * hourPatrolMult;
-        prof.patrolMaxSec = 315.0 * hourPatrolMult;
-        prof.helperMinSec = 540.0 * hourHelperMult;
-        prof.helperMaxSec = 5800.0 * hourHelperMult;
-        prof.touchDensityMult = 1.02f;
+        prof.patrolMinSec = 18.0 * hourPatrolMult;
+        prof.patrolMaxSec = 52.0 * hourPatrolMult;
+        prof.helperMinSec = 1500.0 * hourHelperMult;
+        prof.helperMaxSec = 6000.0 * hourHelperMult;
+        prof.touchDensityMult = 0.55f;
         prof.reactionMult = 0.99f;
-        prof.extraRoamProbPct = 14u;
-        prof.settleMinSec = 14.0;
-        prof.settleMaxSec = 28.0;
+        prof.extraRoamProbPct = 3u;
+        prof.settleMinSec = 10.0;
+        prof.settleMaxSec = 22.0;
     } else if (localHour >= 9.5 && localHour < 18.0) {
         prof.phase = ROLCircDaytimeActive;
-        prof.patrolMinSec = 45.0 * hourPatrolMult;
-        prof.patrolMaxSec = 435.0 * hourPatrolMult;
-        prof.helperMinSec = 600.0 * hourHelperMult;
+        prof.patrolMinSec = 20.0 * hourPatrolMult;
+        prof.patrolMaxSec = 58.0 * hourPatrolMult;
+        prof.helperMinSec = 1800.0 * hourHelperMult;
         prof.helperMaxSec = 6900.0 * hourHelperMult;
-        prof.touchDensityMult = 1.16f;
-        prof.reactionMult = 0.95f;
-        prof.extraRoamProbPct = (chrono == ROLChronoFlexWorker) ? 18u : 12u;
-        prof.settleMinSec = 14.0;
-        prof.settleMaxSec = 30.0;
+        prof.touchDensityMult = 0.62f;
+        prof.reactionMult = 0.96f;
+        prof.extraRoamProbPct = (chrono == ROLChronoFlexWorker) ? 4u : 3u;
+        prof.settleMinSec = 10.0;
+        prof.settleMaxSec = 22.0;
     } else {
         prof.phase = ROLCircEveningPrime;
-        prof.patrolMinSec = 48.0 * hourPatrolMult;
-        prof.patrolMaxSec = 540.0 * hourPatrolMult;
-        prof.helperMinSec = 480.0 * hourHelperMult;
-        prof.helperMaxSec = 5400.0 * hourHelperMult;
-        prof.touchDensityMult = 1.32f;
-        prof.reactionMult = 0.89f;
-        prof.extraRoamProbPct = 22u;
-        prof.settleMinSec = 14.0;
-        prof.settleMaxSec = 32.0;
+        prof.patrolMinSec = 20.0 * hourPatrolMult;
+        prof.patrolMaxSec = 58.0 * hourPatrolMult;
+        prof.helperMinSec = 1620.0 * hourHelperMult;
+        prof.helperMaxSec = 6300.0 * hourHelperMult;
+        prof.touchDensityMult = 0.68f;
+        prof.reactionMult = 0.92f;
+        prof.extraRoamProbPct = 4u;
+        prof.settleMinSec = 10.0;
+        prof.settleMaxSec = 24.0;
     }
     return prof;
 }
@@ -8246,13 +8246,12 @@ static bool syncFarmerSupplyProfileForLevel(ROLSettings *cfg, bool forceApply) {
         return forcedDkHpChanged;
     }
 
-    // Elf cấp thấp (<220): tiết kiệm Zen, tắt HP/MP, mua Cung Tên (trần 26 bó để luôn chừa ô trống 2x3/2x4 trong túi 8x8!);
-    // Dark Knight: < Lv35 dồn Zen mua 2 thanh Serpent Sword & giáp;
-    // từ Lv35 trở lên LUÔN BẬT mua 50 bình Máu dự trữ (kèm 10 bình Mana)!
-    BOOL targetBuyHp = isDK ? (lvl >= 35) : NO;
-    int targetHpQty = isDK ? 50 : 15;
-    BOOL targetBuyMp = isDK ? (lvl >= 35) : NO;
-    int targetMpQty = 10;
+    // Elf cấp thấp (<160): tiết kiệm Zen, tắt HP/MP, mua Cung Tên; từ Lv160+ (Atlans 3 / Tarkan / Aida): bật 35 HP / 15 MP an toàn!
+    // Dark Knight: < Lv35 dồn Zen mua kiếm & giáp; Lv35+ 50 HP / 10 MP; Lv160+ 65 HP / 20 MP!
+    BOOL targetBuyHp = isDK ? (lvl >= 35) : (lvl >= 160);
+    int targetHpQty = isDK ? ((lvl >= 160) ? 65 : 50) : ((lvl >= 160) ? 35 : 15);
+    BOOL targetBuyMp = isDK ? (lvl >= 35) : (lvl >= 160);
+    int targetMpQty = (lvl >= 160) ? (isDK ? 20 : 15) : 10;
     BOOL targetBuyArrows = isDK ? NO : YES;
     int targetArrowQty = isDK ? 0 : ((tier <= 1) ? 18 : ((tier == 2) ? 22 : 26));
 
@@ -8587,6 +8586,79 @@ static int s_q150LtCrowdStreak = 0;
 static NSTimeInterval s_q150LastLtCrowdHitAt = 0;
 static int s_q150LtEmptyStationStreak = 0;
 static BOOL s_q150AutoAssignedAtlans = NO;
+
+// Trạng thái theo dõi Nhiệm Vụ 220 (Marlon: Q[2]=Ring of Honor cho mọi Class 2, Q[3]=Dark Stone riêng Blade Knight -> mở khóa Trade & Combo)
+static int s_q220Phase = 0; // 0=Kiểm tra/Nhận Marlon, 1=Săn Ring of Honor (14:23 +1), 2=BK Săn Dark Stone (14:24 +1), 3=Hoàn tất Q220
+static volatile BOOL s_q220ServerConfirmedDone = NO;
+static NSTimeInterval s_q220HuntStartedAt = 0;
+static BOOL s_q220SavedLootQuest = NO;
+static BOOL s_q220LootOverridden = NO;
+static int s_q220LoadedForCharHash = 0;
+static int s_q220ActiveHuntPreset = -1;
+static NSTimeInterval s_q220WaitCooldownUntil = 0;
+
+static void syncQuest220CompletionFromClient(void *bootstrap, ROLSettings *cfg);
+static bool isHeroQuest220Completed(void *bootstrap, ROLSettings *cfg);
+static bool isHeroReadyForTrade(void *bootstrap, ROLSettings *cfg);
+static int pickQuest220HuntPreset(ROLSettings *cfg, int lvl);
+static int resolveMarlonNpcIndex(void *self);
+
+static void persistQuestPhaseFile(NSString *fileName, NSString *charName, int phase) {
+    if (!charName || charName.length == 0 || [charName isEqualToString:@"Đang cập nhật..."]) return;
+    NSMutableDictionary *root = nil;
+    NSString *docsQPath = [getContainerDocumentsPath() stringByAppendingPathComponent:fileName];
+    NSString *tmpPath = [@"/private/var/tmp" stringByAppendingPathComponent:fileName];
+    NSString *prefPath = [@"/var/mobile/Library/Preferences" stringByAppendingPathComponent:fileName];
+    NSData *d = [NSData dataWithContentsOfFile:docsQPath];
+    if (!d) d = [NSData dataWithContentsOfFile:tmpPath];
+    if (!d) d = [NSData dataWithContentsOfFile:prefPath];
+    if (d) {
+        id obj = [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil];
+        if ([obj isKindOfClass:[NSMutableDictionary class]]) root = obj;
+    }
+    if (!root) root = [[NSMutableDictionary alloc] init];
+    root[charName] = @{ @"phase": @(phase), @"ts": @([[NSDate date] timeIntervalSince1970]) };
+    NSData *outD = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
+    if (outD) {
+        [outD writeToFile:docsQPath atomically:YES];
+        [outD writeToFile:tmpPath atomically:YES];
+        chmod([tmpPath UTF8String], 0666);
+        [outD writeToFile:prefPath atomically:YES];
+        chmod([prefPath UTF8String], 0666);
+    }
+}
+
+static int readQuestPhaseFile(NSString *fileName, NSString *charName) {
+    if (!charName || charName.length == 0 || [charName isEqualToString:@"Đang cập nhật..."]) return 0;
+    NSString *docsQPath = [getContainerDocumentsPath() stringByAppendingPathComponent:fileName];
+    NSData *d = [NSData dataWithContentsOfFile:docsQPath];
+    if (!d) d = [NSData dataWithContentsOfFile:[@"/private/var/tmp" stringByAppendingPathComponent:fileName]];
+    if (!d) d = [NSData dataWithContentsOfFile:[@"/var/mobile/Library/Preferences" stringByAppendingPathComponent:fileName]];
+    if (!d) return 0;
+    NSDictionary *root = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+    if ([root isKindOfClass:[NSDictionary class]] && [root[charName] isKindOfClass:[NSDictionary class]]) {
+        return [root[charName][@"phase"] intValue];
+    }
+    return 0;
+}
+
+static void persistQ220PhaseForCharacter(NSString *charName, int phase) {
+    persistQuestPhaseFile(@"rol_q220_state.json", charName, phase);
+}
+
+static void restoreQ220PhaseIfNeeded(NSString *charName) {
+    if (!charName || charName.length == 0 || [charName isEqualToString:@"Đang cập nhật..."]) return;
+    int ch = (int)[charName hash];
+    if (s_q220LoadedForCharHash == ch) return;
+    s_q220LoadedForCharHash = ch;
+    int savedP = readQuestPhaseFile(@"rol_q220_state.json", charName);
+    if (savedP > s_q220Phase && savedP <= 3) {
+        s_q220Phase = savedP;
+        if (savedP >= 3) s_q220ServerConfirmedDone = YES;
+        else if (s_q220HuntStartedAt <= 0) s_q220HuntStartedAt = [NSDate timeIntervalSinceReferenceDate];
+        ROL_Log(@"[ROLQuest220] 💾 Khôi phục trạng thái Q220 từ đĩa cho '%@': phase=%d", charName, s_q220Phase);
+    }
+}
 
 static void persistQ150PhaseForCharacter(NSString *charName, int phase) {
     if (!charName || charName.length == 0 || [charName isEqualToString:@"Đang cập nhật..."]) return;
@@ -13389,16 +13461,7 @@ static inline NSString *getEffectiveHeroClassName(ROLSettings *cfg) {
 // Kiểm tra vật phẩm Nhiệm Vụ 150 (14:23 Sách Đế Vương + 14:24/25/26 vật phẩm Class) mà nhân vật CẦN giữ để chuyển Class 2
 // - Bắt buộc nhân vật chưa chuyển Class 2
 // - Mỗi loại chỉ nhặt & giữ ĐÚNG 1 CÁI trong Balo (selfBagSlot < 0 khi xét nhặt đất; selfBagSlot >= 12 khi xét giữ trong túi)
-static bool isNeededQuest150ItemForHero(int cat, int sub, ROLSettings *cfg, int selfBagSlot) {
-    if (cat != 14 || sub < 23 || sub > 26) return false;
-    if (!cfg) cfg = [ROLSettings shared];
-    NSString *effCls = getEffectiveHeroClassName(cfg);
-    if (isHeroClassEvolved(effCls) || s_q150Phase >= 3) return false;
-
-    int wantedClassSub = getHeroClassQuestItemSub(cfg);
-    bool isWantedSub = (sub == 23 && s_q150Phase < 2) || (sub == wantedClassSub);
-    if (!isWantedSub) return false;
-
+static bool rolHasDuplicateQuestItemInBag(int sub, int reqLevel, int selfBagSlot) {
     void *login = getLoginClient(g_bootstrapInstance);
     if (!login) login = s_currentLoginClient ? s_currentLoginClient : g_loginClient;
     if (login && (uintptr_t)login > 0x100000000 && g_offset_invSlots > 0) {
@@ -13410,14 +13473,49 @@ static bool isNeededQuest150ItemForHero(int cat, int sub, ROLSettings *cfg, int 
                 void *bObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
                 if (!bObj || (uintptr_t)bObj < 0x100000000) continue;
                 int16_t bt = getItemTypeFromByteObj(bObj);
-                if (bt >= 0 && (bt / 512) == 14 && (bt % 512) == sub) {
-                    if (selfBagSlot < 0) return false; // Đã có 1 cái trong túi -> không nhặt trùng!
-                    return ((int)s == selfBagSlot);    // Chỉ giữ đúng cái đầu tiên trong túi!
-                }
+                if (bt < 0 || (bt / 512) != 14 || (bt % 512) != sub) continue;
+                uint8_t *rawB = (uint8_t *)((uintptr_t)bObj + 0x20);
+                int bLvl = (rawB[1] >> 3) & 0x0F;
+                if (reqLevel >= 0 && bLvl != reqLevel) continue;
+                if (selfBagSlot < 0) return false; // Đã có 1 cái đúng loại+level trong túi -> không nhặt trùng!
+                return ((int)s == selfBagSlot);    // Chỉ giữ đúng cái đầu tiên trong túi!
             }
         }
     }
     return true;
+}
+
+static bool isNeededQuest150ItemForHero(int cat, int sub, ROLSettings *cfg, int selfBagSlot, int itemLevel = 0) {
+    if (cat != 14 || sub < 23 || sub > 26) return false;
+    if (itemLevel > 0) return false; // Scroll/BrokenSword/Tear/Soul của Q150 luôn ItemLevel = 0 (+1 là Ring of Honor / Dark Stone Q220!)
+    if (!cfg) cfg = [ROLSettings shared];
+    NSString *effCls = getEffectiveHeroClassName(cfg);
+    if (isHeroClassEvolved(effCls) || s_q150Phase >= 3) return false;
+
+    int wantedClassSub = getHeroClassQuestItemSub(cfg);
+    bool isWantedSub = (sub == 23 && s_q150Phase < 2) || (sub == wantedClassSub);
+    if (!isWantedSub) return false;
+
+    return rolHasDuplicateQuestItemInBag(sub, 0, selfBagSlot);
+}
+
+static bool isNeededQuest220ItemForHero(int cat, int sub, int itemLevel, ROLSettings *cfg, int selfBagSlot) {
+    if (cat != 14 || (sub != 23 && sub != 24)) return false;
+    if (itemLevel != 1) return false; // Ring of Honor = (14,23,+1), Dark Stone = (14,24,+1)
+    if (!cfg) cfg = [ROLSettings shared];
+    if (cfg.heroLevel < 220 || !isHeroClassEvolved(s_lastKnownHeroClass)) return false;
+    if (isHeroQuest220Completed(g_bootstrapInstance, cfg)) return false;
+
+    bool isBK = isHeroDarkKnightClass(cfg);
+    if (sub == 23) {
+        if (s_q220Phase >= 2) return false; // Đã nộp Ring of Honor xong
+        return rolHasDuplicateQuestItemInBag(23, 1, selfBagSlot);
+    }
+    if (sub == 24) {
+        if (!isBK) return false; // Dark Stone (Q[3]) chỉ dành riêng cho Blade Knight!
+        return rolHasDuplicateQuestItemInBag(24, 1, selfBagSlot);
+    }
+    return false;
 }
 
 static bool isClassWantedLootItemEx(int cat, int sub, int lvl, uint8_t excFlags, bool hasLuck, int opt3, bool isAncient, bool hasSkill, NSString *dispName, ROLSettings *cfg, int selfBagSlot, void *groundMuItem = NULL, void *bagByteObj = NULL) {
@@ -13665,7 +13763,8 @@ static bool isKeepableCleanJunkItem(int16_t t, void *byteObj, ROLSettings *cfg, 
         // Giữ toàn bộ Ngọc (chuẩn + custom ROL), Box of Kundun (+1..+5 lvl>=8), Đồ Nhiệm Vụ 150 cần dùng
         if (isJewelItemType(14, sub)) return true;
         if (sub == 11 && invLvl >= 8) return true;
-        if (sub >= 23 && sub <= 26 && isNeededQuest150ItemForHero(14, sub, cfg, bagSlot)) return true;
+        if (sub >= 23 && sub <= 26 && isNeededQuest150ItemForHero(14, sub, cfg, bagSlot, invLvl)) return true;
+        if ((sub == 23 || sub == 24) && isNeededQuest220ItemForHero(14, sub, invLvl, cfg, bagSlot)) return true;
         // Máu (HP Potions): Luôn giữ bình Máu trong balo để bảo vệ mạng sống (tối thiểu 30 bình), không bán làm rác!
         if (sub <= 3 || (sub >= 38 && sub <= 40) || sub == 70 || sub == 94) {
             return (cfg.buyHp || getRemainingHpCount(g_bootstrapInstance) < 30);
@@ -13938,7 +14037,7 @@ static inline int getHeroClassQuestItemSub(ROLSettings *cfg) {
     return 25; // Default Fairy Elf
 }
 
-static bool heroHasInventoryItem(int wantedCat, int wantedSub) {
+static bool heroHasInventoryItemWithLevel(int wantedCat, int wantedSub, int wantedLevel) {
     void *login = getLoginClient(g_bootstrapInstance);
     if (!login) login = s_currentLoginClient;
     if (!login) login = g_loginClient;
@@ -13946,14 +14045,26 @@ static bool heroHasInventoryItem(int wantedCat, int wantedSub) {
     void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
     if (!invSlots || (uintptr_t)invSlots < 0x100000000) return false;
     uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
-    for (uint32_t s = 12; s < numSlots; s++) {
+    uint32_t maxU = getUnlockedInvSlotLimit(login, numSlots);
+    for (uint32_t s = 12; s < maxU; s++) {
         void *byteObj = ((void **)((uintptr_t)invSlots + 0x20))[s];
         if (!byteObj || (uintptr_t)byteObj < 0x100000000) continue;
         int16_t t = getItemTypeFromByteObj(byteObj);
         if (t < 0) continue;
-        if ((t / 512) == wantedCat && (t % 512) == wantedSub) return true;
+        if ((t / 512) == wantedCat && (t % 512) == wantedSub) {
+            if (wantedLevel >= 0) {
+                uint8_t *rawB = (uint8_t *)((uintptr_t)byteObj + 0x20);
+                int bLvl = (rawB[1] >> 3) & 0x0F;
+                if (bLvl != wantedLevel) continue;
+            }
+            return true;
+        }
     }
     return false;
+}
+
+static bool heroHasInventoryItem(int wantedCat, int wantedSub) {
+    return heroHasInventoryItemWithLevel(wantedCat, wantedSub, -1);
 }
 
 static inline bool isValuableTradeItem(int cat, int sub, uint8_t excFlags, bool isAncient, int opt3 = 0) {
@@ -14126,6 +14237,68 @@ static void syncQuest150CompletionFromClient(void *bootstrap, ROLSettings *cfg) 
         if (cfg) persistQ150PhaseForCharacter(cfg.characterName, 2);
         ROL_Log(@"[ROLQuest150] 📜 CsQuest xác nhận Q1 (idx=0) đã hoàn tất -> Cập nhật s_q150Phase = 2!");
     }
+}
+
+static int rolGetQuestStateSafe(void *bootstrap, int questIdx) {
+    if (!bootstrap || g_offset_quest == 0 || !CsQuest_GetQuestState) return -1;
+    void *quest = *(void **)((uintptr_t)bootstrap + g_offset_quest);
+    if (!quest || (uintptr_t)quest < 0x100000000) return -1;
+    return CsQuest_GetQuestState(quest, questIdx);
+}
+
+static bool isClassWithMarlonQuest220(ROLSettings *cfg) {
+    NSString *cls = getEffectiveHeroClassName(cfg);
+    NSString *l = cls ? [cls lowercaseString] : @"";
+    if ([l containsString:@"gladiator"] || [l containsString:@"lord"] || [l containsString:@"summon"] || [l containsString:@"fighter"]) {
+        return false; // MG / DL không có chuỗi Quest 150/220 của Marlon
+    }
+    return true;
+}
+
+static void syncQuest220CompletionFromClient(void *bootstrap, ROLSettings *cfg) {
+    if (!cfg) cfg = [ROLSettings shared];
+    if (!cfg || cfg.heroLevel < 220) return;
+    if (!isClassWithMarlonQuest220(cfg)) {
+        s_q220Phase = 3;
+        s_q220ServerConfirmedDone = YES;
+        return;
+    }
+    int q2State = rolGetQuestStateSafe(bootstrap, 2); // Gain 'Hero status' (Ring of Honor 14:23 +1)
+    int q3State = rolGetQuestStateSafe(bootstrap, 3); // Secret of 'Dark Stone' (BK only, 14:24 +1)
+    if (q2State < 0) return;
+
+    bool isBK = isHeroDarkKnightClass(cfg);
+    if (q2State == 2 && (!isBK || q3State == 2)) {
+        if (!s_q220ServerConfirmedDone || s_q220Phase < 3) {
+            s_q220Phase = 3;
+            s_q220ServerConfirmedDone = YES;
+            persistQ220PhaseForCharacter(cfg.characterName, 3);
+            ROL_Log(@"[ROLQuest220] ✅ CsQuest xác nhận Quest 220 hoàn tất! (q2=%d, q3=%d, BK=%d)", q2State, q3State, (int)isBK);
+        }
+    } else if (q2State == 2 && isBK && s_q220Phase < 2) {
+        s_q220Phase = 2;
+        persistQ220PhaseForCharacter(cfg.characterName, 2);
+        ROL_Log(@"[ROLQuest220] 📜 CsQuest xác nhận Ring of Honor (idx=2) xong -> BK chuyển sang Dark Stone (idx=3)!");
+    } else if (q2State == 1 && s_q220Phase < 1) {
+        s_q220Phase = 1;
+        persistQ220PhaseForCharacter(cfg.characterName, 1);
+        ROL_Log(@"[ROLQuest220] 📜 CsQuest xác nhận đã nhận Quest Ring of Honor (idx=2) từ Marlon!");
+    }
+}
+
+static bool isHeroQuest220Completed(void *bootstrap, ROLSettings *cfg) {
+    if (!cfg) cfg = [ROLSettings shared];
+    if (!cfg || cfg.heroLevel < 220) return false;
+    if (!isClassWithMarlonQuest220(cfg)) return true;
+    if (!isHeroClassEvolved(s_lastKnownHeroClass)) return false;
+    restoreQ220PhaseIfNeeded(cfg.characterName);
+    if (bootstrap) syncQuest220CompletionFromClient(bootstrap, cfg);
+    return (s_q220ServerConfirmedDone || s_q220Phase >= 3);
+}
+
+static bool isHeroReadyForTrade(void *bootstrap, ROLSettings *cfg) {
+    if (!cfg) cfg = [ROLSettings shared];
+    return (cfg && cfg.heroLevel >= 220 && isHeroQuest220Completed(bootstrap, cfg));
 }
 
 static void hook_GameBootstrap_ApplyHeroClassChange(void *self, int clientClass) {
@@ -14344,15 +14517,31 @@ static bool shouldLootItem(void *item) {
                         (lowerName.length > 0 && ([lowerName containsString:@"soul of wizard"] || [lowerName containsString:@"linh hồn phù"]));
 
     if (!isHeroClassEvolved(getEffectiveHeroClassName(cfg)) && s_q150Phase < 3) {
-        if (isScrollOfEmperor && isNeededQuest150ItemForHero(14, 23, cfg, -1)) {
+        if (isScrollOfEmperor && dropLvlVal == 0 && isNeededQuest150ItemForHero(14, 23, cfg, -1, dropLvlVal)) {
             ROL_Log(@"[ROLAuto Loot] 📜 Phát hiện Cuốn Sách Đế Vương (Scroll of the Emperor)! Tiến hành nhặt để làm nhiệm vụ 150!");
             return true;
         }
         int heroQSub = getHeroClassQuestItemSub(cfg);
-        if ((heroQSub == 25 && isElfTear && isNeededQuest150ItemForHero(14, 25, cfg, -1)) ||
-            (heroQSub == 24 && isBrokenSword && isNeededQuest150ItemForHero(14, 24, cfg, -1)) ||
-            (heroQSub == 26 && isWizardSoul && isNeededQuest150ItemForHero(14, 26, cfg, -1))) {
+        if (dropLvlVal == 0 &&
+            ((heroQSub == 25 && isElfTear && isNeededQuest150ItemForHero(14, 25, cfg, -1, dropLvlVal)) ||
+             (heroQSub == 24 && isBrokenSword && isNeededQuest150ItemForHero(14, 24, cfg, -1, dropLvlVal)) ||
+             (heroQSub == 26 && isWizardSoul && isNeededQuest150ItemForHero(14, 26, cfg, -1, dropLvlVal)))) {
             ROL_Log(@"[ROLAuto Loot] ⚔️ Phát hiện vật phẩm Nhiệm Vụ 150 đúng hệ (14:%d - %@)! Tiến hành nhặt!", heroQSub, dispName ?: @"Quest150");
+            return true;
+        }
+    }
+    if (cfg.heroLevel >= 220 && isHeroClassEvolved(getEffectiveHeroClassName(cfg)) && !isHeroQuest220Completed(g_bootstrapInstance, cfg)) {
+        if (((cat == 14 && sub == 23 && dropLvlVal == 1) ||
+             (lowerName.length > 0 && ([lowerName containsString:@"ring of honor"] || [lowerName containsString:@"ring of glory"] || [lowerName containsString:@"nhẫn vinh quang"]))) &&
+            isNeededQuest220ItemForHero(14, 23, 1, cfg, -1)) {
+            ROL_Log(@"[ROLAuto Loot] 💍 Phát hiện Ring of Honor (14:23 +1)! Nhặt để nộp Nhiệm Vụ 220 Marlon!");
+            return true;
+        }
+        if (isHeroDarkKnightClass(cfg) &&
+            ((cat == 14 && sub == 24 && dropLvlVal == 1) ||
+             (lowerName.length > 0 && ([lowerName containsString:@"dark stone"] || [lowerName containsString:@"đá ma thuật"]))) &&
+            isNeededQuest220ItemForHero(14, 24, 1, cfg, -1)) {
+            ROL_Log(@"[ROLAuto Loot] 🪨 Phát hiện Dark Stone (14:24 +1)! Nhặt để BK hoàn thành Combo Nhiệm Vụ 220!");
             return true;
         }
     }
@@ -16089,13 +16278,13 @@ static void rolUpdateDynamicHelperTolerances(bool nightSleepMode) {
     if (nightSleepMode) {
         // Khi bật Helper đi ngủ sau 23h VN: chịu đựng chu kỳ hồi quái server (15-45s), chỉ đổi bãi nếu mất quái thực sự lâu hoặc bị KS lì!
         s_hybridDynKsTolSec = rolNextUniqueShortRange(22.0, 38.0, &s_hybridDynKsTolSec, 2.5);
-        s_hybridDynEmptyTolSec = rolNextUniqueShortRange(82.0, 128.0, &s_hybridDynEmptyTolSec, 6.0);
-        s_hybridDynSparseTolSec = rolNextUniqueShortRange(185.0, 270.0, &s_hybridDynSparseTolSec, 14.0);
+        s_hybridDynEmptyTolSec = rolNextUniqueShortRange(85.0, 135.0, &s_hybridDynEmptyTolSec, 6.0);
+        s_hybridDynSparseTolSec = rolNextUniqueShortRange(200.0, 290.0, &s_hybridDynSparseTolSec, 14.0);
     } else {
-        // Ban ngày & giờ hoạt động: chỉ cắm MU Helper ở bãi đông quái sinh liên tục; rút nhanh nếu bị KS hoặc bãi tụt < 3 quái!
-        s_hybridDynKsTolSec = rolNextUniqueShortRange(10.5, 17.5, &s_hybridDynKsTolSec, 1.6);
-        s_hybridDynEmptyTolSec = rolNextUniqueShortRange(20.0, 32.0, &s_hybridDynEmptyTolSec, 2.5);
-        s_hybridDynSparseTolSec = rolNextUniqueShortRange(38.0, 58.0, &s_hybridDynSparseTolSec, 5.0);
+        // Ban ngày: giữ MU Helper ổn định lâu như người thật, vượt qua nhịp chờ quái hồi sinh (48..80s vắng hoàn toàn mới đổi bãi)!
+        s_hybridDynKsTolSec = rolNextUniqueShortRange(14.0, 22.0, &s_hybridDynKsTolSec, 1.8);
+        s_hybridDynEmptyTolSec = rolNextUniqueShortRange(48.0, 78.0, &s_hybridDynEmptyTolSec, 5.0);
+        s_hybridDynSparseTolSec = rolNextUniqueShortRange(150.0, 240.0, &s_hybridDynSparseTolSec, 14.0);
     }
 }
 
@@ -22025,9 +22214,10 @@ static void rolPublishTelemetryStatusSnapshotIfDue(bool force) {
                           (g_botState == ROLBotStateGoingToVault || g_botState == ROLBotStateStashingVault ? @"Đang cất đồ Ex vào Thùng đồ" :
                           (g_botState == ROLBotStateDoingPostQuestTrade ? @"Đang gom đồ, Ngọc & Zen" :
                           (g_botState == ROLBotStateDoingQuest150 ? @"Đang làm Nhiệm Vụ 150" :
+                          (g_botState == ROLBotStateDoingQuest220 ? @"Đang làm Nhiệm Vụ 220" :
                           (g_botState == ROLBotStateBrowsingLorenciaPShops ? @"Đang dạo Shop Lorencia tìm đồ" :
                           (g_botState == ROLBotStateBuyingSupplies || g_botState == ROLBotStateGoingToNPC ? @"Đang tiếp tế tại làng" :
-                          (g_botState == ROLBotStateDeadRecovering ? @"Hồi sinh chạy lại bãi" : @"Tạm dừng"))))))))),
+                          (g_botState == ROLBotStateDeadRecovering ? @"Hồi sinh chạy lại bãi" : @"Tạm dừng")))))))))),
                 @"action_detail": safeStatusText,
                 @"monster_name": safeMonsterDesc,
                 @"monsters_near": @(s_cachedMonstersNear),
@@ -22066,7 +22256,10 @@ static void rolPublishTelemetryStatusSnapshotIfDue(bool force) {
                 @"q150_phase": @(s_q150Phase),
                 @"q150_active_preset": @(s_q150ActiveHuntPreset),
                 @"q150_using_atlans": @(s_q150AutoAssignedAtlans),
-                @"trade_eligible": @(cfg.heroLevel >= 150 && isHeroClassEvolved(s_lastKnownHeroClass)),
+                @"q220_completed": @(isHeroQuest220Completed(g_bootstrapInstance, cfg)),
+                @"q220_phase": @(s_q220Phase),
+                @"q220_active_preset": @(s_q220ActiveHuntPreset),
+                @"trade_eligible": @(isHeroReadyForTrade(g_bootstrapInstance, cfg)),
                 @"post_trade_pending": @(g_botState == ROLBotStateDoingPostQuestTrade &&
                                          !(cfg.dailyTradeIsReceiver || (cfg.tradePartnerName.length > 0 && safeHeroName.length > 0 && [safeHeroName caseInsensitiveCompare:cfg.tradePartnerName] == NSOrderedSame)) &&
                                          g_postTradePqStageSnapshot >= 0 && (g_postTradePqStageSnapshot <= 4 || g_postTradePqStageSnapshot == 7)),
@@ -23826,12 +24019,74 @@ static int resolveSebinaNpcIndex(void *self) {
                     int tx = 0, ty = 0;
                     bool hasTile = (NpcManager_TryGetTile ? NpcManager_TryGetTile(npcMgr, key, &tx, &ty) : false);
                     bool isPl = (NpcManager_IsPlayerIndex ? NpcManager_IsPlayerIndex(npcMgr, key) : false);
-                    if (monType == 229) {
-                        ROL_Log(@"[ROLAuto Quest150] Chốt Priestess Sebina qua MonTypeOf: npcIndex=%d (type=229, tile=%d,%d)", key, tx, ty);
+                    if (monType == 235) {
+                        ROL_Log(@"[ROLAuto Quest150] Chốt Priestess Sebina qua MonTypeOf: npcIndex=%d (type=235, tile=%d,%d)", key, tx, ty);
                         return key;
                     }
                     if (!isPl && hasTile && abs(tx - 183) <= 3 && abs(ty - 31) <= 3) {
                         ROL_Log(@"[ROLAuto Quest150] Chốt Priestess Sebina qua Tọa độ: npcIndex=%d (tile=%d,%d, monType=%d)", key, tx, ty, monType);
+                        return key;
+                    }
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+static int resolveMarlonNpcIndex(void *self) {
+    if (!self) return -1;
+    if (g_offset_talkNear > 0) {
+        void *talkNear = *(void **)((uintptr_t)self + g_offset_talkNear);
+        if (talkNear && (uintptr_t)talkNear > 0x100000000) {
+            int count = *(int *)((uintptr_t)talkNear + 0x18);
+            void *itemsArray = *(void **)((uintptr_t)talkNear + 0x10);
+            if (itemsArray && count > 0 && count < 20) {
+                for (int i = 0; i < count; i++) {
+                    uintptr_t elem = (uintptr_t)itemsArray + 0x20 + (i * 24);
+                    int idx = *(int *)elem;
+                    void *nameObj = *(void **)(elem + 8);
+                    NSString *name = il2cpp_string_to_nsstring(nameObj);
+                    if (name && ([name rangeOfString:@"Marlon" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                                 [name rangeOfString:@"Mallon" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                        ROL_Log(@"[ROLQuest220] Chốt Marlon từ _talkNear: npcIndex=%d, name='%@'", idx, name);
+                        return idx;
+                    }
+                }
+            }
+        }
+    }
+    void *npcMgr = (g_offset_npcs > 0) ? *(void **)((uintptr_t)self + g_offset_npcs) : NULL;
+    if (npcMgr && (uintptr_t)npcMgr > 0x100000000) {
+        void *dict = *(void **)((uintptr_t)npcMgr + 0x60);
+        if (dict) {
+            int count = *(int *)((uintptr_t)dict + 0x20);
+            void *entries = *(void **)((uintptr_t)dict + 0x18);
+            if (entries && count > 0 && count < 3000) {
+                for (int i = 0; i < count; i++) {
+                    uintptr_t entry = (uintptr_t)entries + 0x20 + (i * 24);
+                    if (*(int *)entry < 0) continue;
+                    int key = *(int *)(entry + 8);
+                    int monType = -1;
+                    if (NpcManager_MonTypeOf) {
+                        monType = NpcManager_MonTypeOf(npcMgr, key);
+                    } else {
+                        void *npc = *(void **)(entry + 16);
+                        if (npc) monType = *(int *)((uintptr_t)npc + 0xd4);
+                    }
+                    int tx = 0, ty = 0;
+                    bool hasTile = (NpcManager_TryGetTile ? NpcManager_TryGetTile(npcMgr, key, &tx, &ty) : false);
+                    bool isPl = (NpcManager_IsPlayerIndex ? NpcManager_IsPlayerIndex(npcMgr, key) : false);
+                    if (monType == 229) {
+                        ROL_Log(@"[ROLQuest220] Chốt Marlon qua MonTypeOf: npcIndex=%d (type=229, tile=%d,%d)", key, tx, ty);
+                        return key;
+                    }
+                    if (!isPl && hasTile &&
+                        ((abs(tx - 137) <= 3 && abs(ty - 87) <= 3) ||
+                         (abs(tx - 169) <= 3 && abs(ty - 89) <= 3) ||
+                         (abs(tx - 198) <= 3 && abs(ty - 47) <= 3) ||
+                         (abs(tx - 17) <= 3 && abs(ty - 25) <= 3))) {
+                        ROL_Log(@"[ROLQuest220] Chốt Marlon qua Tọa độ: npcIndex=%d (tile=%d,%d, monType=%d)", key, tx, ty, monType);
                         return key;
                     }
                 }
@@ -27516,12 +27771,17 @@ static void appendDeviasZoneWaypointsWithStyle(ROLSettings *cfg, const ROLDevias
 }
 
 static int getPresetIndexForLevel(int level) {
-    if (level < 20) return 0;   // Cấp 1-19: Noria Rừng Siêu Rộng (26 trạm tân thủ / 32 trạm full)
-    if (level < 28) return 14;  // Cấp 20-27: Devias 1 Thảo Nguyên Tuyết Rộng (20 trạm)
-    if (level < 48) return 15;  // Cấp 28-47: Devias 2 Bãi Rộng Liên Hoàn Tây-Đông (22 trạm)
-    if (level < 65) return 2;   // Cấp 48-64: Devias 3 Bãi Yeti (cắm MU Helper an toàn trước khi sang Ice Queen)
-    if (level < 150) return 3;  // Cấp 65-149 (mặc định Elf): Devias 4 16 phân khu riêng (X=21..119)
-    return 9;                   // Cấp >= 150: Atlans 3
+    if (level < 20) return 0;    // Cấp 1-19: Noria Rừng Siêu Rộng (26 trạm tân thủ / 32 trạm full)
+    if (level < 28) return 14;   // Cấp 20-27: Devias 1 Thảo Nguyên Tuyết Rộng (20 trạm)
+    if (level < 48) return 15;   // Cấp 28-47: Devias 2 Bãi Rộng Liên Hoàn Tây-Đông (22 trạm)
+    if (level < 65) return 2;    // Cấp 48-64: Devias 3 Bãi Yeti
+    if (level < 125) return 3;   // Cấp 65-124 (Elf): Devias 4 16 phân khu riêng (X=21..119)
+    if (level < 150) return 4;   // Cấp 125-149: Atlans 1
+    if (level < 170) return 7;   // Cấp 150-169: Atlans 2
+    if (level < 190) return 9;   // Cấp 170-189: Atlans 3
+    if (level < 220) return 11;  // Cấp 190-219: Tarkan 1
+    if (level < 260) return 12;  // Cấp 220-259: Tarkan 2 (cũng tránh giới hạn maxLvl=220 của Atlans!)
+    return 13;                   // Cấp >= 260: Aida 1
 }
 
 static int getPresetIndexForHero(ROLSettings *cfg, int level) {
@@ -27529,7 +27789,7 @@ static int getPresetIndexForHero(ROLSettings *cfg, int level) {
         if (level < 20) return 1;    // Dark Knight Cấp 1-19: Lorencia Ngoài Thành & Vòng Ngoài
         if (level < 28) return 14;   // Dark Knight Cấp 20-27: Devias 1
         if (level < 45) return 15;   // Dark Knight Cấp 28-44: Devias 2
-        if (level < 150) return 2;   // Dark Knight Cấp 45-149: Devias 3 16 phân khu riêng (X=128..232)
+        if (level < 120) return 2;   // Dark Knight Cấp 45-119: Devias 3 16 phân khu riêng (X=128..232)
     }
     return getPresetIndexForLevel(level);
 }
@@ -28056,6 +28316,22 @@ static int pickQuest150HuntPreset(ROLSettings *cfg, int qPhase, bool forceChange
         s_q150AutoAssignedAtlans = YES;
     }
     return bestPreset;
+}
+
+static int pickQuest220HuntPreset(ROLSettings *cfg, int lvl) {
+    // movereq_eng.bmd giới hạn Atlans maxLvl=220; Tarkan 1 (11), Tarkan 2 (12), Lost Tower 7 (8), Aida 1 (13) lên đến Lv400!
+    // Ở đúng Lv220 dùng Tarkan 1 / Atlans 3 / Lost Tower 7; nếu đã vượt >220 tuyệt đối tránh Atlans!
+    uint32_t seed = ensureCharacterPatrolPersonality(cfg);
+    if (lvl > 220) {
+        static const int kQ220HighPool[4] = { 11, 12, 8, 13 }; // Tarkan 1, Tarkan 2, Lost Tower 7, Aida 1
+        int picked = kQ220HighPool[(seed + arc4random_uniform(2)) % 4u];
+        s_q220ActiveHuntPreset = picked;
+        return picked;
+    }
+    static const int kQ220ExactPool[4] = { 11, 9, 8, 12 }; // Tarkan 1, Atlans 3, Lost Tower 7, Tarkan 2
+    int picked = kQ220ExactPool[seed % 4u];
+    s_q220ActiveHuntPreset = picked;
+    return picked;
 }
 
 static bool rotateQuest150SpotIfCrowded(ROLSettings *cfg, bool forceFromCrowd, bool fromLostTowerCrowd, NSString *reasonTag) {
@@ -34020,6 +34296,7 @@ static void rolApplyManualWarpDestinationIfNeeded(void *self, int mapNumber, int
     if (s_isBotExecutingWarp) return;
     if (s_lastBotWarpIssuedAt > 0 && (nowW - s_lastBotWarpIssuedAt) < 8.0) return;
     if (g_botState == ROLBotStateDoingPostQuestTrade || g_botState == ROLBotStateDoingQuest150 ||
+        g_botState == ROLBotStateDoingQuest220 ||
         g_botState == ROLBotStateBrowsingLorenciaPShops || g_botState == ROLBotStateGoingToNPC ||
         g_botState == ROLBotStateBuyingSupplies || g_botState == ROLBotStateGoingToGearShop ||
         g_botState == ROLBotStateBuyingGear || g_botState == ROLBotStateGoingToVault ||
@@ -37835,18 +38112,22 @@ static void enforcePostTradeMinimumDevias34(ROLSettings *cfg, const char *caller
     }
 
     bool belowMinFloor = isMapBelowDevias34Floor(cfg.targetMapName, cfg.selectedLevelPreset, cfg.targetSpot);
-    if (belowMinFloor) {
+    bool atlansOver220 = (cfg.heroLevel > 220 && isPresetAtlansQ150((int)cfg.selectedLevelPreset));
+    if (belowMinFloor || atlansOver220) {
         NSString *oldMap = cfg.targetMapName ?: @"?";
         NSInteger oldPreset = cfg.selectedLevelPreset;
         s_manualMapHoldUntil = 0;
         s_manualMapHoldMapIdx = -1;
         s_farmingZenForWarp = false;
         cfg.activeSavedRouteId = @"";
-        int minPreset = isHeroDarkKnightClass(cfg) ? 2 : 3; // DK -> Devias 3, Elf/Khác -> Devias 4
-        populateLevelPatrolPreset(cfg, minPreset);
+        int targetHighPreset = getPresetIndexForHero(cfg, (int)cfg.heroLevel);
+        if (targetHighPreset < 0 || (cfg.heroLevel > 220 && isPresetAtlansQ150(targetHighPreset))) {
+            targetHighPreset = (cfg.heroLevel >= 220) ? 12 : (isHeroDarkKnightClass(cfg) ? 2 : 3);
+        }
+        populateLevelPatrolPreset(cfg, targetHighPreset);
         [cfg save];
-        ROL_Log(@"[ROLTrade150] 🛡️ (%s) Chặn lùi map thấp [%@] (preset=%ld) sau Trade -> Nâng về tối thiểu [%@] (preset=%d)!",
-                callerTag ?: "PostTrade", oldMap, (long)oldPreset, cfg.targetMapName, minPreset);
+        ROL_Log(@"[ROLTrade220] 🛡️ (%s) Nâng map [%@] (preset=%ld, Lv%ld) -> [%@] (preset=%d)!",
+                callerTag ?: "PostTrade", oldMap, (long)oldPreset, (long)cfg.heroLevel, cfg.targetMapName, targetHighPreset);
     } else if (cfg.combatMode == 2 && cfg.customPatrolWaypoints.count == 0 &&
                cfg.selectedLevelPreset >= 0 && cfg.selectedLevelPreset < g_levelPatrolPresetCount) {
         populateLevelPatrolPreset(cfg, (int)cfg.selectedLevelPreset);
@@ -38132,23 +38413,25 @@ static void rolRestorePostTradeState(void *bootstrap, void *player, ROLSettings 
 
 static bool rolMaybeStartPostQ150ValuablesTrade(void *bootstrap, void *login, ROLSettings *cfg) {
     if (!cfg || !cfg.autoTradeAfterQuest150 || cfg.tradePartnerName.length == 0) return false;
+    if (!isHeroReadyForTrade(bootstrap, cfg)) return false;
     bool isSelfRecv = cfg.dailyTradeIsReceiver ||
                       (cfg.characterName.length > 0 && [cfg.characterName caseInsensitiveCompare:cfg.tradePartnerName] == NSOrderedSame);
     if (isSelfRecv) return false;
     NSString *ck = rolNormalizeCharKey(cfg.characterName);
     if (!ck) return false;
-    NSString *doneKey = [@"ROL_Q150PostTradeDone_" stringByAppendingString:ck];
+    NSString *doneKey = [@"ROL_Q220PostTradeDone_" stringByAppendingString:ck];
     if ([[NSUserDefaults standardUserDefaults] boolForKey:doneKey]) return false;
     if (!hasFarmerPreciousItemsToTrade(login, cfg)) return false;
 
     int curSelPreset = (int)cfg.selectedLevelPreset;
     bool wasOnAutoAtlans = (s_q150AutoAssignedAtlans && isPresetAtlansQ150(curSelPreset));
     bool wasOnTempOrDefaultMap = (isMapBelowDevias34Floor(cfg.targetMapName, curSelPreset, cfg.targetSpot) ||
-                                  curSelPreset == 2 || curSelPreset == 3 || curSelPreset == 16 ||
+                                  (cfg.heroLevel > 220 && isPresetAtlansQ150(curSelPreset)) ||
                                   isPresetLostTowerQ150(curSelPreset) || wasOnAutoAtlans);
     s_q150AutoAssignedAtlans = NO;
     if (wasOnTempOrDefaultMap && cfg.activeSavedRouteId.length == 0) {
-        int postPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
+        int postPreset = getPresetIndexForHero(cfg, (int)cfg.heroLevel);
+        if (cfg.heroLevel > 220 && isPresetAtlansQ150(postPreset)) postPreset = 12;
         populateLevelPatrolPreset(cfg, postPreset);
         cfg.selectedLevelPreset = postPreset;
     }
@@ -38167,8 +38450,8 @@ static bool rolMaybeStartPostQ150ValuablesTrade(void *bootstrap, void *login, RO
     if (bootstrap) ensureHelperStopped(bootstrap);
     g_corridorStepIdx = -1;
     g_botState = ROLBotStateDoingPostQuestTrade;
-    g_statusText = [NSString stringWithFormat:@"💎 Xong Q150! Tự động chuyển Đồ Quý cho '%@'...", cfg.tradePartnerName];
-    ROL_Log(@"[ROLQuest150] 🚀 Hoàn thành Q150 & phát hiện có Đồ Quý/Ngọc -> Tự động chuyển về '%@' (SV %ld), xong quay lại SV %ld!",
+    g_statusText = [NSString stringWithFormat:@"💎 Xong NV 220! Tự động chuyển Đồ Quý cho '%@'...", cfg.tradePartnerName];
+    ROL_Log(@"[ROLQuest220] 🚀 Hoàn thành NV 220 & phát hiện có Đồ Quý/Ngọc -> Tự động chuyển về '%@' (SV %ld), xong quay lại SV %ld!",
             cfg.tradePartnerName, (long)(cfg.tradePartnerServerIdx + 1), (long)(cfg.selectedServerIdx + 1));
     return true;
 }
@@ -38945,7 +39228,9 @@ static void hook_GameBootstrap_Update(void *self) {
                                        g_botState == ROLBotStateGoingToVault || g_botState == ROLBotStateStashingVault ||
                                        g_botState == ROLBotStateDoingPostQuestTrade || g_botState == ROLBotStateBrowsingLorenciaPShops);
         bool manualMapHoldActive = (s_manualMapHoldUntil > 0 && now < s_manualMapHoldUntil);
-        if (!manualMapHoldActive && !s_farmingZenForWarp && !busyWithNpcOrVaultProg && g_botState != ROLBotStateDoingQuest150 && cfg.isFarmer && cfg.autoLevelProgression && cfg.isBotRunning && cfg.heroLevel > 0) {
+        if (!manualMapHoldActive && !s_farmingZenForWarp && !busyWithNpcOrVaultProg &&
+            g_botState != ROLBotStateDoingQuest150 && g_botState != ROLBotStateDoingQuest220 &&
+            cfg.isFarmer && cfg.autoLevelProgression && cfg.isBotRunning && cfg.heroLevel > 0) {
             static int s_lastProgressionPreset = -1;
             static int s_lastAppliedStarterTier = -1;
             int targetPreset = -1;
@@ -38970,7 +39255,7 @@ static void hook_GameBootstrap_Update(void *self) {
             }
             bool guardStepDownActive = (s_deviasStepDownUntil > 0 &&
                                         (now < s_deviasStepDownUntil ||
-                                         (s_stepDownMinResumeLevel > 0 && lvl < s_stepDownMinResumeLevel && lvl < 150)));
+                                         (s_stepDownMinResumeLevel > 0 && lvl < s_stepDownMinResumeLevel && lvl < 280)));
             if (!guardStepDownActive && s_deviasStepDownUntil > 0) {
                 s_deviasStepDownUntil = 0;
                 s_stepDownMinResumeLevel = 0;
@@ -38997,17 +39282,19 @@ static void hook_GameBootstrap_Update(void *self) {
             }
 
             int desiredPreset = starterBasePreset;
-            if (guardStepDownActive && s_deathStepDownTargetPreset >= 0 && lvl < 150) {
+            if (guardStepDownActive && s_deathStepDownTargetPreset >= 0 && lvl < 280) {
                 desiredPreset = s_deathStepDownTargetPreset;
+                if (lvl > 220 && isPresetAtlansQ150(desiredPreset)) desiredPreset = 8; // >Lv220 không lùi về Atlans -> Lost Tower 7
             } else if (lvl >= 150) {
                 restoreQ150PhaseIfNeeded(cfg.characterName);
+                restoreQ220PhaseIfNeeded(cfg.characterName);
                 if (cfg.autoQuest150Enabled && !isHeroClassEvolved(s_lastKnownHeroClass) && s_q150Phase < 3) {
                     // Q150 Lần 1: Lost Tower 1..3 + Atlans 1 | Q150 Lần 2: Lost Tower 4..7 + Atlans 2..3 (tự nhảy sang Atlans khi đông!)
                     int qSubP = getHeroClassQuestItemSub(cfg);
-                    if (s_q150Phase == 1 && !heroHasInventoryItem(14, 23)) {
+                    if (s_q150Phase == 1 && !heroHasInventoryItemWithLevel(14, 23, 0)) {
                         if (s_q150HuntStartedAt <= 0) s_q150HuntStartedAt = now;
                         desiredPreset = pickQuest150HuntPreset(cfg, 1, false, false, now);
-                    } else if (s_q150Phase == 2 && !heroHasInventoryItem(14, qSubP)) {
+                    } else if (s_q150Phase == 2 && !heroHasInventoryItemWithLevel(14, qSubP, 0)) {
                         if (s_q150HuntStartedAt <= 0) s_q150HuntStartedAt = now;
                         desiredPreset = pickQuest150HuntPreset(cfg, 2, false, false, now);
                     } else {
@@ -39024,54 +39311,97 @@ static void hook_GameBootstrap_Update(void *self) {
                         cfg.lootZen = YES;
                         [cfg save];
                     }
-                } else {
-                    // Sau khi hoàn tất 2 nhiệm vụ Lv150 (hoặc tắt autoQuest150):
-                    // CHỈ tự động trả nhân vật về Devias 3/4 ĐÚNG 1 LẦN nếu nhân vật vẫn đang kẹt trên bãi Q150 (Lost Tower 1..7 hoặc Atlans do Q150 tự gán)
-                    // hoặc bãi tân thủ (Noria/Lorencia/Devias 1-2).
-                    // Nếu người chơi đã chủ động chọn map/bãi khác (Atlans 1/2/3, Tarkan, Dungeon 3, Aida, Icarus, hoặc Lộ trình tùy chỉnh),
-                    // TUYỆT ĐỐI GIỮ NGUYÊN map người chơi đã chọn, KHÔNG ép quay lại Devias!
-                    NSString *ck150 = rolNormalizeCharKey(cfg.characterName) ?: @"default";
-                    NSString *retKey150 = [@"ROL_PostQ150DefaultReturned_" stringByAppendingString:ck150];
-                    BOOL alreadyReturnedPost150 = [[NSUserDefaults standardUserDefaults] boolForKey:retKey150];
-                    int curP150 = (int)cfg.selectedLevelPreset;
-                    bool onAutoQ150Atlans = (s_q150AutoAssignedAtlans && isPresetAtlansQ150(curP150));
-                    bool belowDevias34Floor = isMapBelowDevias34Floor(cfg.targetMapName, curP150, cfg.targetSpot);
-                    bool onQ150OnlyPreset = ((!alreadyReturnedPost150 && isPresetLostTowerQ150(curP150)) || onAutoQ150Atlans) &&
-                                            cfg.activeSavedRouteId.length == 0;
-                    if (!alreadyReturnedPost150) {
-                        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:retKey150];
+                } else if (lvl >= 220 && cfg.autoQuest150Enabled && isHeroClassEvolved(s_lastKnownHeroClass) && !isHeroQuest220Completed(self, cfg)) {
+                    // NV 220 Marlon: Ring of Honor (14:23 +1) & BK Dark Stone (14:24 +1) tại Tarkan 1 / Tarkan 2 / LT7 / Atlans 3 (<=220)
+                    bool hasRingHonor = heroHasInventoryItemWithLevel(14, 23, 1);
+                    bool hasDarkStone = isDkHeroProg ? heroHasInventoryItemWithLevel(14, 24, 1) : false;
+                    if (s_q220Phase == 1 && !hasRingHonor) {
+                        if (s_q220HuntStartedAt <= 0) s_q220HuntStartedAt = now;
+                        desiredPreset = (isPresetValidForQuest150Phase((int)cfg.selectedLevelPreset, 2) && lvl <= 220)
+                            ? (int)cfg.selectedLevelPreset
+                            : ((cfg.selectedLevelPreset == 11 || cfg.selectedLevelPreset == 12 || cfg.selectedLevelPreset == 8 || cfg.selectedLevelPreset == 13)
+                                ? (int)cfg.selectedLevelPreset
+                                : pickQuest220HuntPreset(cfg, lvl));
+                    } else if (s_q220Phase == 2 && isDkHeroProg && !hasDarkStone) {
+                        if (s_q220HuntStartedAt <= 0) s_q220HuntStartedAt = now;
+                        desiredPreset = (cfg.selectedLevelPreset == 11 || cfg.selectedLevelPreset == 12 || cfg.selectedLevelPreset == 8 || cfg.selectedLevelPreset == 13)
+                            ? (int)cfg.selectedLevelPreset
+                            : pickQuest220HuntPreset(cfg, lvl);
+                    } else {
+                        desiredPreset = (lvl > 220 && isPresetAtlansQ150((int)cfg.selectedLevelPreset)) ? 11 : -1;
                     }
+                    if (!cfg.lootQuest) {
+                        if (!s_q220LootOverridden) { s_q220SavedLootQuest = NO; s_q220LootOverridden = YES; }
+                        cfg.lootQuest = YES;
+                        [cfg save];
+                    }
+                    void *loginQ220Zen = getLoginClient(self);
+                    int goldQ220 = (loginQ220Zen && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(loginQ220Zen) : 0;
+                    if (goldQ220 < 3000000 && !cfg.lootZen) {
+                        cfg.lootZen = YES;
+                        [cfg save];
+                    }
+                } else {
+                    // Lộ trình thăng cấp lên tận Lv 220 -> 260+ (chỉ đổi nếu đang kẹt ở map cũ/thấp hoặc Atlans khi >Lv220, không đè saved route):
                     s_q150AutoAssignedAtlans = NO;
                     s_q150ActiveHuntPreset = -1;
                     s_q150ActiveHuntPhase = 0;
-                    if (belowDevias34Floor || onQ150OnlyPreset) {
+                    s_q220ActiveHuntPreset = -1;
+                    int curP150 = (int)cfg.selectedLevelPreset;
+                    bool belowDevias34Floor = isMapBelowDevias34Floor(cfg.targetMapName, curP150, cfg.targetSpot);
+                    bool onTempLowPreset = (belowDevias34Floor || curP150 == 2 || curP150 == 3 || curP150 == 16 ||
+                                            curP150 == 5 || curP150 == 18 || curP150 == 19 || curP150 == 20 || curP150 == 21);
+                    bool atlansMaxLvlExceeded = (lvl > 220 && isPresetAtlansQ150(curP150));
+                    bool gearGoodHigh = (progArmorPcs >= 4 && (progHasUpgradedWpn || progHasWing));
+                    uint32_t progSeed = ensureCharacterPatrolPersonality(cfg);
+
+                    int tierTarget = curP150;
+                    if (lvl >= 260 && (progHasWing || gearGoodHigh)) {
+                        tierTarget = (lvl >= 280 && progHasWing && (progSeed % 3u == 0)) ? 10 : 13; // Aida 1 / Icarus
+                    } else if (lvl >= 220) {
+                        tierTarget = (progSeed % 2u == 0) ? 12 : 11; // Tarkan 2 / Tarkan 1 (an toàn mọi level >=220!)
+                    } else if (lvl >= 190 && gearGoodHigh) {
+                        tierTarget = 11; // Tarkan 1
+                    } else if (lvl >= 170 && gearGoodHigh) {
+                        tierTarget = (progSeed % 3u == 0) ? 8 : 9; // Atlans 3 hoặc Lost Tower 7
+                    } else if (progArmorPcs >= 3 && progHasWpn) {
+                        tierTarget = 7; // Lv 150-169: Atlans 2
+                    } else {
+                        tierTarget = isDkHeroProg ? 2 : 3;
+                    }
+
+                    bool isTierHigher = (curP150 == 4 && tierTarget != 4) ||
+                                        (curP150 == 7 && (tierTarget == 9 || tierTarget == 8 || tierTarget == 11 || tierTarget == 12 || tierTarget == 13 || tierTarget == 10)) ||
+                                        ((curP150 == 9 || curP150 == 8 || curP150 == 17) && (tierTarget == 11 || tierTarget == 12 || tierTarget == 13 || tierTarget == 10)) ||
+                                        (curP150 == 11 && (tierTarget == 12 || tierTarget == 13 || tierTarget == 10)) ||
+                                        (curP150 == 12 && (tierTarget == 13 || tierTarget == 10));
+                    if (cfg.activeSavedRouteId.length == 0 && (onTempLowPreset || atlansMaxLvlExceeded || isTierHigher)) {
                         s_manualMapHoldUntil = 0;
                         s_manualMapHoldMapIdx = -1;
-                        desiredPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
-                        ROL_Log(@"[ROLAuto Progression] 🏆 Nhân vật Lv%d (belowD34=%d, q150Preset=%d) -> Đảm bảo bãi farm tối thiểu %@ (giữ nguyên mọi map >= Devias 3+4)!",
-                                cfg.heroLevel, (int)belowDevias34Floor, (int)onQ150OnlyPreset,
-                                isHeroDarkKnightClass(cfg) ? @"Devias 3 (DK)" : @"Devias 4 (Elf)");
+                        desiredPreset = tierTarget;
                     } else {
-                        // Tôn trọng 100% bãi / lộ trình người dùng đang chọn ở Lv >= 150 (Devias 3/4, Atlans, Tarkan, Aida, Icarus...)!
                         desiredPreset = -1;
                     }
                 }
+            } else if (lvl >= 120 && progArmorPcs >= 4 && (progHasUpgradedWpn || progHasWing) && hasWarpFeeProg) {
+                desiredPreset = 4; // Lv 120-149 đủ giáp + vũ khí nâng cấp -> lên Atlans 1 farm lên Lv150 nhanh!
             } else if (lvl >= 65 && readyForDevias4) {
                 desiredPreset = 3; // Elf Lv 65+ đã đủ giáp & vũ khí -> Devias 4 cắm MU Helper an toàn!
             } else if (lvl >= minLvlDevias3 && readyForDevias3) {
                 desiredPreset = 2; // DK Lv 45+ & Elf Lv 48-64 -> Devias 3 cắm MU Helper bãi Yeti an toàn (tránh Ice Queen Lv52)!
             } else if (lvl >= 28 && readyForDevias2) {
-                desiredPreset = 15; // Devias 2 (Lv 28-44 DK / Lv 28-47 Elf) kết hợp Hit-and-Run tuần tra an toàn!
+                desiredPreset = 15; // Devias 2 (Lv 28-44 DK / Lv 28-47 Elf)
             } else if (lvl >= 20 && readyForDevias1) {
-                desiredPreset = 14; // Devias 1 (Lv 20-27: săn Worm 20, Ice Monster 22, Hommerd 24)
+                desiredPreset = 14; // Devias 1 (Lv 20-27)
             } else {
-                desiredPreset = starterBasePreset; // Noria (Elf) hoặc Lorencia (DK) Lv 1-19 / chờ mặc đủ giáp & Zen
+                desiredPreset = starterBasePreset; // Noria (Elf) hoặc Lorencia (DK) Lv 1-19
             }
 
             if (desiredPreset >= 0 && desiredPreset < g_levelPatrolPresetCount) {
                 NSString *desiredMapName = [NSString stringWithUTF8String:g_levelPatrolPresets[desiredPreset].mapName];
                 bool allowHybridCycleModes = (cfg.isFarmer &&
                     (isMapAtOrAboveDevias3(desiredMapName, desiredPreset) ||
+                     (lvl >= 28 && progArmorPcs >= 3) ||
                      (desiredPreset == 15 && lvl >= 35 && progArmorPcs >= 4)));
                 bool modeMatchesExpected = allowHybridCycleModes
                     ? (cfg.combatMode == 0 || cfg.combatMode == 2)
@@ -39726,10 +40056,11 @@ static void hook_GameBootstrap_Update(void *self) {
         }
     }
     
-    // Xử lý lệnh mở giao dịch chuyển Zen / Đồ từ Remote API (Yêu cầu nhân vật Level >= 150)
+    // Xử lý lệnh mở giao dịch chuyển Zen / Đồ từ Remote API (Yêu cầu Level >= 220 & hoàn tất NV 220)
     if (g_remoteCmdTradeZen) {
-        if (cfg.heroLevel < 150) {
-            ROL_Log(@"[ROLTrade] ⚠️ Nhân vật Level %d (< 150). Game yêu cầu Level 150 mới được mở Trade -> Hủy lệnh!", cfg.heroLevel);
+        if (!isHeroReadyForTrade(self, cfg)) {
+            ROL_Log(@"[ROLTrade] ⚠️ Nhân vật Level %d (q220Done=%d). Server yêu cầu Lv 220 & xong NV 220 mới được Trade -> Hủy lệnh!",
+                    cfg.heroLevel, (int)isHeroQuest220Completed(self, cfg));
             g_remoteCmdTradeZen = NO;
         }
     }
@@ -39777,7 +40108,7 @@ static void hook_GameBootstrap_Update(void *self) {
     // Nếu nhân vật có nhiều Zen (> 200,000 Zen), định kỳ quét xem có đồng đội nào trong cụm đứng gần (cách <= 3.5 ô)
     // Nếu có và chưa giao dịch gần đây (> 90s): Tự động mở giao dịch chuyển 100,000 Zen hỗ trợ đồng đội!
     static NSTimeInterval s_lastAutoZenShareCheck = 0;
-    if (cfg.isBotRunning && cfg.autoShareZenEnabled && cfg.heroLevel >= 150 && (now - s_lastAutoZenShareCheck >= 15.0) && !isTradeOpen && !g_autoTradeActive) {
+    if (cfg.isBotRunning && cfg.autoShareZenEnabled && isHeroReadyForTrade(self, cfg) && (now - s_lastAutoZenShareCheck >= 15.0) && !isTradeOpen && !g_autoTradeActive) {
         s_lastAutoZenShareCheck = now;
         int myGold = (tradeLogin && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(tradeLogin) : 0;
         if (myGold >= 200000 && cfg.partyClusterMembers.length > 0) {
@@ -40297,14 +40628,30 @@ static void hook_GameBootstrap_Update(void *self) {
             getHeroEquippedGearReadiness(self, &dgArmor, &dgWpn, &dgWing);
             resetDeathLoopWindow();
 
-            if (cfg.heroLevel > 0 && cfg.heroLevel < 150 &&
+            if (cfg.heroLevel > 0 && cfg.heroLevel < 280 &&
+                !(cfg.heroLevel >= 150 && cfg.autoQuest150Enabled && !isHeroClassEvolved(s_lastKnownHeroClass) && s_q150Phase == 2 && cfg.selectedLevelPreset == 9) &&
                 ![cfg.targetMapName isEqualToString:@"Noria"] &&
                 ![cfg.targetMapName isEqualToString:@"Lorencia"]) {
-                // Case A: Hạ 1 bậc bãi an toàn với thời gian ngẫu nhiên như người thật + yêu cầu tăng thêm 1-2 cấp mới quay lại (chống vòng lặp chết 900s!)
+                // Case A: Hạ 1 bậc bãi an toàn với thời gian ngẫu nhiên như người thật + yêu cầu tăng thêm 1-2 cấp mới quay lại
                 bool dgIsDk = isHeroDarkKnightClass(cfg);
                 int stepPreset = dgIsDk ? 1 : 0;
                 NSString *stepMapLabel = dgIsDk ? @"Lorencia" : @"Noria";
-                if ([cfg.targetMapName isEqualToString:@"Devias 4"]) {
+                if ([cfg.targetMapName containsString:@"Aida"] || [cfg.targetMapName isEqualToString:@"Icarus"]) {
+                    stepPreset = 12; stepMapLabel = @"Tarkan 2";
+                } else if ([cfg.targetMapName isEqualToString:@"Tarkan 2"]) {
+                    stepPreset = 11; stepMapLabel = @"Tarkan 1";
+                } else if ([cfg.targetMapName isEqualToString:@"Tarkan 1"]) {
+                    if (cfg.heroLevel <= 220) { stepPreset = 9; stepMapLabel = @"Atlans 3"; }
+                    else { stepPreset = 8; stepMapLabel = @"Lost Tower 7"; }
+                } else if ([cfg.targetMapName isEqualToString:@"Atlans 3"] || [cfg.targetMapName isEqualToString:@"Lost Tower 7"]) {
+                    if (cfg.heroLevel <= 220) { stepPreset = 7; stepMapLabel = @"Atlans 2"; }
+                    else { stepPreset = 17; stepMapLabel = @"Lost Tower 6"; }
+                } else if ([cfg.targetMapName isEqualToString:@"Atlans 2"]) {
+                    stepPreset = 4; stepMapLabel = @"Atlans 1";
+                } else if ([cfg.targetMapName isEqualToString:@"Atlans 1"]) {
+                    if (!dgIsDk) { stepPreset = 3; stepMapLabel = @"Devias 4"; }
+                    else { stepPreset = 2; stepMapLabel = @"Devias 3"; }
+                } else if ([cfg.targetMapName isEqualToString:@"Devias 4"]) {
                     if (cfg.heroLevel >= 48 && dgArmor >= 4) {
                         stepPreset = 2; stepMapLabel = @"Devias 3";
                     } else if (cfg.heroLevel >= 28 && dgArmor >= 3) {
@@ -40328,7 +40675,7 @@ static void hook_GameBootstrap_Update(void *self) {
                 double stepDurSec = (s_consecutiveDeathStepDowns <= 1)
                     ? rolHumanRand(1080.0, 1740.0)   // Lần 1: 18..29 phút ngẫu nhiên
                     : rolHumanRand(1980.0, 3180.0);  // Lặp lại: 33..53 phút ngẫu nhiên
-                int reqGainLv = (s_consecutiveDeathStepDowns >= 2 && cfg.heroLevel < 148) ? 2 : ((cfg.heroLevel < 149) ? 1 : 0);
+                int reqGainLv = (s_consecutiveDeathStepDowns >= 2 && cfg.heroLevel < 270) ? 2 : ((cfg.heroLevel < 278) ? 1 : 0);
                 s_stepDownMinResumeLevel = (reqGainLv > 0) ? ((int)cfg.heroLevel + reqGainLv) : 0;
                 s_deathStepDownTargetPreset = stepPreset;
                 s_deviasStepDownUntil = now + stepDurSec;
@@ -40552,7 +40899,8 @@ static void hook_GameBootstrap_Update(void *self) {
         g_botState == ROLBotStateGoingToGearShop || g_botState == ROLBotStateBuyingGear ||
         g_botState == ROLBotStateGoingToVault || g_botState == ROLBotStateStashingVault ||
         g_botState == ROLBotStateBrowsingLorenciaPShops ||
-        g_botState == ROLBotStateDoingQuest150 || g_botState == ROLBotStateDoingPostQuestTrade) {
+        g_botState == ROLBotStateDoingQuest150 || g_botState == ROLBotStateDoingQuest220 ||
+        g_botState == ROLBotStateDoingPostQuestTrade) {
         goto run_main_fsm;
     }
     
@@ -40576,8 +40924,8 @@ static void hook_GameBootstrap_Update(void *self) {
             uint32_t vGold = (loginClient && MuLoginClient_get_VaultGold) ? MuLoginClient_get_VaultGold(loginClient) : 0;
             int effGold = gold + (int)MIN((uint64_t)vGold, (uint64_t)100000000ULL);
             int classSub = getHeroClassQuestItemSub(cfg);
-            bool hasPart1 = heroHasInventoryItem(14, 23);
-            bool hasPart2 = heroHasInventoryItem(14, classSub);
+            bool hasPart1 = heroHasInventoryItemWithLevel(14, 23, 0);
+            bool hasPart2 = heroHasInventoryItemWithLevel(14, classSub, 0);
 
             // Chỉ quay lại Sebina khi:
             // (a) Đã nhặt được vật phẩm Q1/Q2 & đủ Zen (Túi + Kho) nộp, HOẶC
@@ -40602,15 +40950,58 @@ static void hook_GameBootstrap_Update(void *self) {
         }
     }
 
-    // KHÔI PHỤC lootQuest SAU KHI ĐÃ HOÀN TẤT Q150 (LÊN CLASS 2)
+    // KHÔI PHỤC lootQuest SAU KHI ĐÃ HOÀN TẤT Q150 (LÊN CLASS 2) — Trade chỉ mở từ Lv 220 + xong NV 220!
     if (s_q150LootOverridden && isHeroClassEvolved(s_lastKnownHeroClass)) {
         cfg.lootQuest = s_q150SavedLootQuest;
         s_q150LootOverridden = NO;
         s_q150Phase = 0;
         [cfg save];
-        ROL_Log(@"[ROLQuest150] 🎉 Đã tiến hóa cấp 2 ('%@')! Khôi phục lootQuest=%d và kiểm tra chuyển đồ quý...", s_lastKnownHeroClass, (int)cfg.lootQuest);
-        if (rolMaybeStartPostQ150ValuablesTrade(self, loginClient, cfg)) {
-            goto run_main_fsm;
+        ROL_Log(@"[ROLQuest150] 🎉 Đã tiến hóa cấp 2 ('%@')! Khôi phục lootQuest=%d -> tiếp tục train lên Lv 220!", s_lastKnownHeroClass, (int)cfg.lootQuest);
+    }
+
+    // ĐỒNG BỘ & KIỂM TRA NHIỆM VỤ 220 (MARLON: RING OF HONOR + BK DARK STONE -> MỞ KHÓA TRADE)
+    if (cfg.isBotRunning && cfg.heroLevel >= 220 && isHeroClassEvolved(s_lastKnownHeroClass)) {
+        syncQuest220CompletionFromClient(self, cfg);
+        if (s_q220LootOverridden && isHeroQuest220Completed(self, cfg)) {
+            cfg.lootQuest = s_q220SavedLootQuest;
+            s_q220LootOverridden = NO;
+            [cfg save];
+            ROL_Log(@"[ROLQuest220] 🎉 Đã hoàn tất Nhiệm Vụ 220! Khôi phục lootQuest=%d và kiểm tra chuyển đồ quý...", (int)cfg.lootQuest);
+            if (rolMaybeStartPostQ150ValuablesTrade(self, loginClient, cfg)) {
+                goto run_main_fsm;
+            }
+        }
+        if (cfg.autoQuest150Enabled && !isHeroQuest220Completed(self, cfg) && now >= s_q220WaitCooldownUntil) {
+            restoreQ220PhaseIfNeeded(cfg.characterName);
+            static NSTimeInterval s_lastQ220Check = 0;
+            if (now - s_lastQ220Check >= 10.0) {
+                s_lastQ220Check = now;
+                int gold220 = (loginClient && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(loginClient) : 0;
+                uint32_t vGold220 = (loginClient && MuLoginClient_get_VaultGold) ? MuLoginClient_get_VaultGold(loginClient) : 0;
+                int effGold220 = gold220 + (int)MIN((uint64_t)vGold220, (uint64_t)100000000ULL);
+                bool isBk220 = isHeroDarkKnightClass(cfg);
+                bool hasRing220 = heroHasInventoryItemWithLevel(14, 23, 1);
+                bool hasStone220 = isBk220 && heroHasInventoryItemWithLevel(14, 24, 1);
+                int q2St = rolGetQuestStateSafe(self, 2);
+                int q3St = isBk220 ? rolGetQuestStateSafe(self, 3) : 2;
+                bool needAcceptQ2 = (q2St != 1 && q2St != 2 && s_q220Phase == 0 && !hasRing220 && effGold220 >= 3000000);
+                bool needSubmitQ2 = (hasRing220 && q2St != 2 && effGold220 >= 3000000);
+                bool needAcceptQ3 = (isBk220 && q2St == 2 && q3St != 1 && q3St != 2 && !hasStone220 && effGold220 >= 2000000);
+                bool needSubmitQ3 = (isBk220 && hasStone220 && q3St != 2 && effGold220 >= 2000000);
+                bool needResyncQ220 = (s_q220Phase > 0 && s_q220HuntStartedAt > 0 && (now - s_q220HuntStartedAt >= 2100.0) && effGold220 >= 2000000);
+                if (needAcceptQ2 || needSubmitQ2 || needAcceptQ3 || needSubmitQ3 || needResyncQ220) {
+                    if (g_botState == ROLBotStateFarming || g_botState == ROLBotStatePatrolling ||
+                        g_botState == ROLBotStateIdle || g_botState == ROLBotStateNavigatingToSpot) {
+                        ROL_Log(@"[ROLQuest220] 🚀 Lv%ld (phase=%d, q2=%d, q3=%d, ring=%d, stone=%d, Zen=%d) -> Đi gặp Marlon!",
+                                (long)cfg.heroLevel, s_q220Phase, q2St, q3St, (int)hasRing220, (int)hasStone220, gold220);
+                        ensureHelperStopped(self);
+                        g_corridorStepIdx = -1;
+                        g_botState = ROLBotStateDoingQuest220;
+                        g_statusText = @"🏅 Đang tìm Marlon làm Nhiệm Vụ 220...";
+                        goto run_main_fsm;
+                    }
+                }
+            }
         }
     }
 
@@ -40636,8 +41027,8 @@ static void hook_GameBootstrap_Update(void *self) {
         }
     }
 
-    // KIỂM TRA GOM ĐỒ EX + NGỌC + ZEN HÀNG NGÀY (HOẶC BẤM GOM NGAY / NGAY SAU KHI XONG Q150)
-    if (cfg.isBotRunning && cfg.heroLevel >= 150 && isHeroClassEvolved(s_lastKnownHeroClass) &&
+    // KIỂM TRA GOM ĐỒ EX + NGỌC + ZEN HÀNG NGÀY (CHỈ MỞ KHÓA KHI ĐẠT LV >= 220 VÀ HOÀN TẤT NV 220)
+    if (cfg.isBotRunning && isHeroReadyForTrade(self, cfg) &&
         (g_botState == ROLBotStateFarming || g_botState == ROLBotStatePatrolling || g_botState == ROLBotStateIdle || g_botState == ROLBotStateNavigatingToSpot)) {
         bool isSelfReceiver = cfg.dailyTradeIsReceiver ||
                               (cfg.tradePartnerName.length > 0 && cfg.characterName.length > 0 &&
@@ -40706,11 +41097,11 @@ static void hook_GameBootstrap_Update(void *self) {
                 goto run_main_fsm;
             }
         }
-    } else if (g_remoteCmdTriggerDailyTrade && (!isHeroClassEvolved(s_lastKnownHeroClass) || cfg.heroLevel < 150)) {
+    } else if (g_remoteCmdTriggerDailyTrade && !isHeroReadyForTrade(self, cfg)) {
         g_remoteCmdTriggerDailyTrade = NO;
         rolClearPreTradeSnapshot();
-        ROL_Log(@"[ROLTrade150] ⚠️ Bỏ qua lệnh gom đồ: nhân vật Lv %ld (%@) chưa hoàn tất Q150 / chưa đủ điều kiện Trade!",
-                (long)cfg.heroLevel, s_lastKnownHeroClass ?: @"Unknown");
+        ROL_Log(@"[ROLTrade220] ⚠️ Bỏ qua lệnh gom đồ: nhân vật Lv %ld (%@, q220Done=%d) chưa đủ Lv 220 + xong NV 220!",
+                (long)cfg.heroLevel, s_lastKnownHeroClass ?: @"Unknown", (int)isHeroQuest220Completed(self, cfg));
     }
 
     // TỰ ĐỘNG VỀ NHÀ CẤT ĐỒ EX VÀO THÙNG ĐỒ (HOẶC KHI FULL TÚI ĐỒ) ĐỂ TRÁNH TỐN VỊ TRÍ
@@ -40823,6 +41214,7 @@ static void hook_GameBootstrap_Update(void *self) {
                             g_botState == ROLBotStateBuyingGear ||
                             g_botState == ROLBotStateBrowsingLorenciaPShops ||
                             g_botState == ROLBotStateDoingQuest150 ||
+                            g_botState == ROLBotStateDoingQuest220 ||
                             g_botState == ROLBotStateDoingPostQuestTrade ||
                             g_botState == ROLBotStateDeadRecovering);
         if (!isDead && cfg.isBotRunning && eligibleAutoAmmo && !busyForAmmo &&
@@ -40922,6 +41314,7 @@ static void hook_GameBootstrap_Update(void *self) {
                                           g_botState == ROLBotStateStashingVault ||
                                           g_botState == ROLBotStateBrowsingLorenciaPShops ||
                                           g_botState == ROLBotStateDoingQuest150 ||
+                                          g_botState == ROLBotStateDoingQuest220 ||
                                           g_botState == ROLBotStateDoingPostQuestTrade ||
                                           g_botState == ROLBotStateDeadRecovering);
                 if (s_pendingBowSwapAmmoBuy && !busyInShopOrQuest && now >= s_quiverEquipPauseUntil) {
@@ -42489,17 +42882,17 @@ run_main_fsm:
                         static NSString *s_cachedSpotCompName = nil;
                         bool verifyFailedLeave = false;
                         bool verifyCrowdedFail = false;
-                        // Kiểm định nhanh 18s ngay khi vừa tới bãi cắm ban ngày: CHỈ giữ MU Helper nếu bãi thực sự ĐÔNG QUÁI SINH LIÊN TỤC (peak >= 4 hoặc >= 3 quái lặp lại nhiều nhịp)!
+                        // Kiểm định ổn định 32s khi vừa tới bãi cắm ban ngày: giữ MU Helper khi bãi có >= 3 quái hoặc >= 2 quái hồi liên tục (>= 2 nhịp)!
                         if (!canNightSleepSpot && !s_nightSleepSpotLocked && !s_nightSleepVerifyPending &&
-                            !s_curAnchorDayVerified && s_curAnchorArrivedAt > 0 && (now - s_curAnchorArrivedAt >= 18.0)) {
+                            !s_curAnchorDayVerified && s_curAnchorArrivedAt > 0 && (now - s_curAnchorArrivedAt >= 32.0)) {
                             s_curAnchorDayVerified = true;
-                            bool denseContinuousOk = (s_curAnchorPeakMon >= 4) || (s_curAnchorPeakMon >= 3 && s_curAnchorDenseSamples >= 2);
+                            bool denseContinuousOk = (s_curAnchorPeakMon >= 3) || (s_curAnchorPeakMon >= 2 && s_curAnchorDenseSamples >= 2);
                             if (!denseContinuousOk) {
                                 verifyFailedLeave = true;
-                                ROL_Log(@"[ROLAuto SpotVerify] ⚡ Ban ngày kiểm tra 18s tại (%d,%d) chưa đủ đông liên tục (peak=%d, denseSamples=%d) -> Tắt Helper, đi tuần tra tìm ổ quái đông!",
+                                ROL_Log(@"[ROLAuto SpotVerify] ⚡ Ban ngày kiểm tra 32s tại (%d,%d) quá thưa (peak=%d, denseSamples=%d) -> Dạo tìm bãi quái khác!",
                                         validAnchor.x, validAnchor.y, s_curAnchorPeakMon, s_curAnchorDenseSamples);
                             } else {
-                                ROL_Log(@"[ROLAuto SpotVerify] ✅ Xác nhận bãi (%d,%d) quái đông sinh liên tục (peak=%d, denseSamples=%d) -> Cắm MU Helper & nhặt đồ!",
+                                ROL_Log(@"[ROLAuto SpotVerify] ✅ Xác nhận bãi (%d,%d) ổn định (peak=%d, denseSamples=%d) -> Tiếp tục cắm MU Helper!",
                                         validAnchor.x, validAnchor.y, s_curAnchorPeakMon, s_curAnchorDenseSamples);
                             }
                         }
@@ -42991,20 +43384,19 @@ run_main_fsm:
                                                       &s_lastAoiBestAnchor, &s_lastAoiBestMons, &s_lastAoiNearComp);
                     }
                     double patrolElapsed = now - s_hybridPhaseStart;
-                    double minSettleElapsed = canNightSleepPatrol ? fmin(12.0, s_hybridPhaseDurationSec * 0.30) : fmin(10.0, s_hybridPhaseDurationSec * 0.25);
+                    double minSettleElapsed = canNightSleepPatrol ? fmin(8.0, s_hybridPhaseDurationSec * 0.25) : fmin(6.0, s_hybridPhaseDurationSec * 0.20);
                     bool nearDenseVerifiedHotspot = (s_lastAoiBestAnchor.x > 0 &&
                         rolHasDenseHotspotNear(curMapPatrolH, s_lastAoiBestAnchor, now,
-                                               canNightSleepPatrol ? 3.3f : 3.8f,
+                                               canNightSleepPatrol ? 3.3f : 3.6f,
                                                2));
-                    // CHỈ DỪNG LẠI CẮM MU HELPER TẠI CHỖ KHI BẮT GẶP BÃI THỰC SỰ ĐÔNG QUÁI (>= 5 con sống, hoặc >= 4 con tại ổ hồi quái liên tục nhiều đợt, 0 người KS)!
-                    int reqOppSettleMons = canNightSleepPatrol ? (nearDenseVerifiedHotspot ? 3 : 4) : (nearDenseVerifiedHotspot ? 4 : 5);
+                    // Gặp ổ quái >= 3 con (hoặc >= 2 con tại ổ hồi liên tục) không người KS -> dừng lại bật MU Helper ngay!
+                    int reqOppSettleMons = nearDenseVerifiedHotspot ? 2 : 3;
                     bool opportunisticallySettleHere = (patrolElapsed >= minSettleElapsed &&
                                                         s_lastAoiBestAnchor.x > 0 && s_lastAoiNearComp == 0 &&
                                                         s_lastAoiBestMons >= reqOppSettleMons &&
-                                                        hypotf((float)(s_lastAoiBestAnchor.x - cfg.currentCoord.x), (float)(s_lastAoiBestAnchor.y - cfg.currentCoord.y)) <= 13.5f);
+                                                        hypotf((float)(s_lastAoiBestAnchor.x - cfg.currentCoord.x), (float)(s_lastAoiBestAnchor.y - cfg.currentCoord.y)) <= 14.0f);
                     if (opportunisticallySettleHere || patrolElapsed >= s_hybridPhaseDurationSec) {
                         ROLCircadianBioProfile bioNow = getCircadianBioProfile(cfg);
-                        // Ban ngày & tối cao điểm: thỉnh thoảng người chơi hứng thú dạo săn tiếp sang phân khu khác trước khi bật Helper (tắt hẳn khi tới giờ ngủ đêm VN)!
                         static int s_spontaneousDayRoamStreak = 0;
                         if (!canNightSleepPatrol && !opportunisticallySettleHere && s_spontaneousDayRoamStreak < 1 &&
                             bioNow.extraRoamProbPct > 0 && arc4random_uniform(100) < bioNow.extraRoamProbPct) {
@@ -43013,19 +43405,19 @@ run_main_fsm:
                             if ((int)cfg.selectedLevelPreset >= 0 && (int)cfg.selectedLevelPreset < g_levelPatrolPresetCount) {
                                 populateLevelPatrolPreset(cfg, (int)cfg.selectedLevelPreset);
                             }
-                            static double s_lastDayExtraRoamSec = 260.0;
-                            double extraRoamSec = rolNextUniqueShortRange(150.0, 390.0, &s_lastDayExtraRoamSec, 36.0);
+                            static double s_lastDayExtraRoamSec = 42.0;
+                            double extraRoamSec = rolNextUniqueShortRange(22.0, 58.0, &s_lastDayExtraRoamSec, 8.0);
                             s_hybridInHelperPhase = false;
                             s_nightSleepSpotLocked = false;
                             s_hybridPhaseStart = now;
                             s_hybridPhaseDurationSec = extraRoamSec;
                             s_humanActiveTarget = { -1, -1 };
-                            ROL_Log(@"[ROLAuto HybridCycle] ☀️ Nhịp sinh học [%s] (giờ bio=%.2fh): hứng chơi tay -> Đảo sang phân khu mới tuần tra thêm %.2f phút trước khi cắm Helper!",
-                                    rolCircadianPhaseName(bioNow.phase), bioNow.bioHourFrac, extraRoamSec / 60.0);
+                            ROL_Log(@"[ROLAuto HybridCycle] ☀️ Nhịp sinh học [%s] (giờ bio=%.2fh): dạo thêm %.0fs qua phân khu mới rồi cắm Helper!",
+                                    rolCircadianPhaseName(bioNow.phase), bioNow.bioHourFrac, extraRoamSec);
                         } else {
                             s_spontaneousDayRoamStreak = 0;
                             int pickedMons = 0;
-                            bool allowCuratedFallback = (canNightSleepPatrol && s_hybridPatrolExtendCount >= 2);
+                            bool allowCuratedFallback = (s_hybridPatrolExtendCount >= 1);
                             TileCoord pickedSpot = opportunisticallySettleHere
                                 ? rolHumanizeCampAnchorOffset(self, curMapPatrolH, s_lastAoiBestAnchor)
                                 : pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapPatrolH, (int)cfg.selectedLevelPreset, (TileCoord){0, 0}, 0.0f, !allowCuratedFallback, &pickedMons);
@@ -43036,16 +43428,7 @@ run_main_fsm:
                                 rolHasDenseHotspotNear(curMapPatrolH, pickedSpot, now,
                                                        isNightModeNow ? 3.3f : 3.9f,
                                                        isNightModeNow ? 2 : 3));
-                            int minReqMons = 4;
-                            if (isNightModeNow) {
-                                minReqMons = (verifiedClusterSpot || s_hybridPatrolExtendCount >= 1 || allowCuratedFallback) ? 2 : 3;
-                            } else if (s_hybridPatrolExtendCount == 0) {
-                                minReqMons = 4; // Lượt đầu bắt buộc bãi >= 4 quái mới đứng cắm MU Helper!
-                            } else if (s_hybridPatrolExtendCount == 1) {
-                                minReqMons = verifiedClusterSpot ? 3 : 4;
-                            } else {
-                                minReqMons = (s_hybridPatrolExtendCount >= 4) ? 2 : 3;
-                            }
+                            int minReqMons = (isNightModeNow || verifiedClusterSpot || s_hybridPatrolExtendCount >= 1 || allowCuratedFallback) ? 2 : 3;
                             if (pickedSpot.x > 0 && pickedSpot.y > 0 && (pickedMons >= minReqMons || allowCuratedFallback)) {
                                 s_activeCampPeakMons = pickedMons;
                                 ROLHumanPersona hpCamp = getHumanPersona(cfg);
@@ -43090,10 +43473,10 @@ run_main_fsm:
                                 }
                                 break;
                             } else {
-                                // Chưa gặp được bãi đủ đông -> đổi sang phân khu mới và tuần tra thêm một khoảng random không lặp!
+                                // Chưa gặp được bãi đủ đông -> đổi phân khu ngắn 18-38s rồi bật MU Helper ngay!
                                 s_hybridPatrolExtendCount++;
-                                static double s_lastExtendSec = 95.0;
-                                double extSec = rolNextUniqueShortRange(68.0, 148.0, &s_lastExtendSec, 14.0);
+                                static double s_lastExtendSec = 26.0;
+                                double extSec = rolNextUniqueShortRange(18.0, 38.0, &s_lastExtendSec, 5.0);
                                 if (curMapPatrolH == 2 && (cfg.selectedLevelPreset == 2 || cfg.selectedLevelPreset == 3 || cfg.selectedLevelPreset == 16)) {
                                     populateLevelPatrolPreset(cfg, (int)cfg.selectedLevelPreset);
                                 }
@@ -46526,7 +46909,7 @@ run_main_fsm:
 
             // Nếu đã nộp Q2 xong và vật phẩm Q2 biến mất khỏi túi đồ -> Xác nhận hoàn thành Q150!
             int classItemSubCheck = getHeroClassQuestItemSub(cfg);
-            if (s_q150Q2SubmittedAt > 0 && (now - s_q150Q2SubmittedAt >= 0.65) && !heroHasInventoryItem(14, classItemSubCheck)) {
+            if (s_q150Q2SubmittedAt > 0 && (now - s_q150Q2SubmittedAt >= 0.65) && !heroHasInventoryItemWithLevel(14, classItemSubCheck, 0)) {
                 ROL_Log(@"[ROLQuest150] 💧 Vật phẩm Q2 (14:%d) đã được nộp thành công -> Thăng cấp Class 2!", classItemSubCheck);
                 promoteHeroClassEvolvedFromCurrent(cfg);
             }
@@ -46556,23 +46939,21 @@ run_main_fsm:
                 s_q150AutoAssignedAtlans = NO;
                 s_q150ActiveHuntPreset = -1;
                 s_q150ActiveHuntPhase = 0;
-                if (!rolMaybeStartPostQ150ValuablesTrade(self, login, cfg)) {
-                    int curSelAfterQ = (int)cfg.selectedLevelPreset;
-                    bool keepUserMapAfterQ = (!wasAutoQ150Atlans &&
-                                              curSelAfterQ != 0 && curSelAfterQ != 1 && curSelAfterQ != 2 && curSelAfterQ != 3 &&
-                                              !isPresetLostTowerQ150(curSelAfterQ) && curSelAfterQ != 14 && curSelAfterQ != 15 &&
-                                              curSelAfterQ != 16);
-                    if (keepUserMapAfterQ && curSelAfterQ >= 0) {
-                        applyLevelPatrolPreset(cfg, curSelAfterQ);
-                    } else if (!keepUserMapAfterQ && cfg.activeSavedRouteId.length == 0) {
-                        int postPreset = isHeroDarkKnightClass(cfg) ? 2 : 3;
-                        applyLevelPatrolPreset(cfg, postPreset); // Quay thẳng về bãi riêng (DK: Devias 3, Elf: Devias 4) tiếp tục farm!
-                    } else {
-                        g_botState = ROLBotStateNavigatingToSpot;
-                    }
-                    [cfg save];
-                    g_statusText = [NSString stringWithFormat:@"🏆 Xong Q150! Đang về bãi [%@] tiếp tục farm...", cfg.targetMapName ?: @"Devias"];
+                int curSelAfterQ = (int)cfg.selectedLevelPreset;
+                bool keepUserMapAfterQ = (!wasAutoQ150Atlans &&
+                                          curSelAfterQ != 0 && curSelAfterQ != 1 && curSelAfterQ != 2 && curSelAfterQ != 3 &&
+                                          !isPresetLostTowerQ150(curSelAfterQ) && curSelAfterQ != 14 && curSelAfterQ != 15 &&
+                                          curSelAfterQ != 16);
+                if (keepUserMapAfterQ && curSelAfterQ >= 0) {
+                    applyLevelPatrolPreset(cfg, curSelAfterQ);
+                } else if (!keepUserMapAfterQ && cfg.activeSavedRouteId.length == 0) {
+                    int postPreset = getPresetIndexForHero(cfg, (int)cfg.heroLevel);
+                    applyLevelPatrolPreset(cfg, postPreset);
+                } else {
+                    g_botState = ROLBotStateNavigatingToSpot;
                 }
+                [cfg save];
+                g_statusText = [NSString stringWithFormat:@"🏆 Xong Q150! Lên [%@] farm tiếp lên Lv 220...", cfg.targetMapName ?: @"Atlans 2"];
                 break;
             }
 
@@ -46707,7 +47088,7 @@ run_main_fsm:
             if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
 
             int sebinaIdx = resolveSebinaNpcIndex(self);
-            if (sebinaIdx < 0) sebinaIdx = 229;
+            if (sebinaIdx < 0) sebinaIdx = 235;
 
             if (!s_q150TalkOpened) {
                 if (now - s_q150LastTalkTry >= 2.0) {
@@ -46725,8 +47106,8 @@ run_main_fsm:
             if (now - s_q150LastTalkTry >= 2.0) {
                 s_q150LastTalkTry = now;
                 int classItemSub = getHeroClassQuestItemSub(cfg);
-                bool hasPart1Item = heroHasInventoryItem(14, 23); // Scroll of the Emperor
-                bool hasPart2Item = heroHasInventoryItem(14, classItemSub); // Tear of Elf / Broken Sword / Soul of Wizard
+                bool hasPart1Item = heroHasInventoryItemWithLevel(14, 23, 0); // Scroll of the Emperor (+0)
+                bool hasPart2Item = heroHasInventoryItemWithLevel(14, classItemSub, 0); // Tear / Broken Sword (+0) / Soul
                 int heroGold = (login && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 0;
                 uint32_t vGoldQ = (login && MuLoginClient_get_VaultGold) ? MuLoginClient_get_VaultGold(login) : 0;
 
@@ -46825,7 +47206,345 @@ run_main_fsm:
         }
 
         // ==============================================================================
-        // GOM TOÀN BỘ ĐỒ EX + NGỌC + ZEN (TỪ THÙNG ĐỒ & BALO) KHI XONG Q150 VÀ ĐỦ ĐK TRADE
+        // TỰ ĐỘNG LÀM NHIỆM VỤ CẤP 220 TẠI NPC MARLON (LORENCIA / NORIA / DEVIAS / ATLANS <=220)
+        // - Q[2] (Mọi Class 2): Ring of Honor (14:23 +1) + 3,000,000 Zen
+        // - Q[3] (Riêng Blade Knight): Dark Stone (14:24 +1) + 2,000,000 Zen -> Mở khóa Combo + Trade!
+        // ==============================================================================
+        case ROLBotStateDoingQuest220: {
+            void *login = getLoginClient(self);
+            int curMapIdx = getCurrentMapIndex(self);
+            static NSTimeInterval s_q220StartTime = 0;
+            static NSTimeInterval s_q220LastWarpTry = 0;
+            static NSTimeInterval s_q220LastTalkTry = 0;
+            static NSTimeInterval s_q220NpcTalkSentAt = 0;
+            static NSTimeInterval s_q220WaitAcceptUntil = 0;
+            static NSTimeInterval s_q220WaitVerifyUntil = 0;
+            static NSTimeInterval s_q220WaitCloseUntil = 0;
+            static NSTimeInterval s_q220SubmittedAt = 0;
+            static NSTimeInterval s_q220SpotArrivedAt = 0;
+            static int s_q220SubmittedQuestIdx = -1;
+            static int s_q220PendingAcceptIdx = -1;
+            static bool s_q220TalkOpened = false;
+            static int s_q220TownSearchIdx = 0;
+            static int s_q220TownsChecked = 0;
+            static int s_q220VaultSubStage = 0;
+            static uint32_t s_q220NeedVaultZen = 0;
+            static NSTimeInterval s_q220VaultSentAt = 0;
+
+            auto resetQ220LocalState = ^{
+                s_q220StartTime = 0;
+                s_q220TalkOpened = false;
+                s_q220NpcTalkSentAt = 0;
+                s_q220WaitAcceptUntil = 0;
+                s_q220WaitVerifyUntil = 0;
+                s_q220WaitCloseUntil = 0;
+                s_q220SubmittedAt = 0;
+                s_q220SpotArrivedAt = 0;
+                s_q220SubmittedQuestIdx = -1;
+                s_q220PendingAcceptIdx = -1;
+                s_q220TownsChecked = 0;
+                s_q220VaultSubStage = 0;
+                s_q220NeedVaultZen = 0;
+                s_q220VaultSentAt = 0;
+            };
+
+            if (s_q220StartTime == 0) {
+                resetQ220LocalState();
+                s_q220StartTime = now;
+                s_q220TownSearchIdx = (curMapIdx == 3) ? 1 : ((curMapIdx == 0) ? 2 : 0);
+            }
+
+            syncQuest220CompletionFromClient(self, cfg);
+
+            bool isBK220 = isHeroDarkKnightClass(cfg);
+            if (s_q220SubmittedAt > 0 && (now - s_q220SubmittedAt >= 0.70)) {
+                if (s_q220SubmittedQuestIdx == 2 && !heroHasInventoryItemWithLevel(14, 23, 1)) {
+                    s_q220Phase = isBK220 ? 2 : 3;
+                    persistQ220PhaseForCharacter(cfg.characterName, s_q220Phase);
+                    if (s_q220Phase >= 3) s_q220ServerConfirmedDone = YES;
+                    else {
+                        s_q220TalkOpened = false;
+                        s_q220SubmittedAt = 0;
+                        s_q220WaitVerifyUntil = 0;
+                        s_q220SubmittedQuestIdx = -1;
+                    }
+                } else if (s_q220SubmittedQuestIdx == 3 && !heroHasInventoryItemWithLevel(14, 24, 1)) {
+                    s_q220Phase = 3;
+                    s_q220ServerConfirmedDone = YES;
+                    persistQ220PhaseForCharacter(cfg.characterName, 3);
+                }
+            }
+
+            // Hoàn tất toàn bộ Q220 (kể cả Dark Stone nếu là BK) -> Khôi phục lootQuest & kích hoạt Trade nếu có đồ!
+            if (isHeroQuest220Completed(self, cfg)) {
+                ROL_Log(@"[ROLQuest220] 🎉 Hoàn thành Nhiệm Vụ 220 Marlon ('%@')! Mở khóa Combo & Trade!", cfg.characterName ?: @"?");
+                recordRolFarmEvent(@"🏅 Hoàn thành Nhiệm Vụ 220 Marlon -> Mở khóa Trade!");
+                resetQ220LocalState();
+                if (s_q220LootOverridden) {
+                    cfg.lootQuest = s_q220SavedLootQuest;
+                    s_q220LootOverridden = NO;
+                }
+                closeSebinaQuestWindowIfOpen(login);
+                s_q220ActiveHuntPreset = -1;
+                if (!rolMaybeStartPostQ150ValuablesTrade(self, login, cfg)) {
+                    int nextP = getPresetIndexForHero(cfg, (int)cfg.heroLevel);
+                    if (cfg.heroLevel > 220 && isPresetAtlansQ150(nextP)) nextP = 12;
+                    if (cfg.activeSavedRouteId.length == 0 && nextP >= 0) {
+                        applyLevelPatrolPreset(cfg, nextP);
+                    } else {
+                        g_botState = ROLBotStateNavigatingToSpot;
+                    }
+                    [cfg save];
+                    g_statusText = [NSString stringWithFormat:@"🏅 Xong NV 220! Lên [%@] farm tiếp...", cfg.targetMapName ?: @"Tarkan 2"];
+                }
+                break;
+            }
+
+            if (now - s_q220StartTime > 120.0) {
+                ROL_Log(@"[ROLQuest220] ⚠️ Timeout 120s khi tìm/làm NV 220 -> Tạm quay lại farm 90s...");
+                resetQ220LocalState();
+                closeSebinaQuestWindowIfOpen(login);
+                s_q220WaitCooldownUntil = now + 90.0;
+                g_corridorStepIdx = -1;
+                g_botState = ROLBotStateNavigatingToSpot;
+                break;
+            }
+
+            if (s_q220WaitVerifyUntil > 0) {
+                if (now >= s_q220WaitVerifyUntil) {
+                    s_q220WaitVerifyUntil = 0;
+                    s_q220SubmittedAt = 0;
+                    s_q220TalkOpened = false;
+                }
+                break;
+            }
+
+            if (s_q220WaitAcceptUntil > 0) {
+                if (now >= s_q220WaitAcceptUntil) {
+                    s_q220WaitAcceptUntil = 0;
+                    if (s_q220PendingAcceptIdx == 3) s_q220Phase = 2;
+                    else s_q220Phase = 1;
+                    persistQ220PhaseForCharacter(cfg.characterName, s_q220Phase);
+                    s_q220HuntStartedAt = now;
+                    s_q220WaitCloseUntil = now + 0.55;
+                }
+                break;
+            }
+
+            if (s_q220WaitCloseUntil > 0) {
+                if (now >= s_q220WaitCloseUntil) {
+                    s_q220WaitCloseUntil = 0;
+                    closeSebinaQuestWindowIfOpen(login);
+                    int huntP = pickQuest220HuntPreset(cfg, (int)cfg.heroLevel);
+                    applyLevelPatrolPreset(cfg, huntP);
+                    [cfg save];
+                    int acceptedPhase = s_q220Phase;
+                    resetQ220LocalState();
+                    g_statusText = (acceptedPhase == 2)
+                        ? [NSString stringWithFormat:@"🪨 Đã nhận Q Dark Stone! Sang [%@] săn đá...", cfg.targetMapName ?: @"Tarkan 1"]
+                        : [NSString stringWithFormat:@"💍 Đã nhận Q Ring of Honor! Sang [%@] săn nhẫn...", cfg.targetMapName ?: @"Tarkan 1"];
+                }
+                break;
+            }
+
+            // Kiểm tra đủ Zen trong túi trước khi chạy tìm Marlon; nếu túi thiếu mà Kho còn đủ -> về Devias rút Zen!
+            bool hasRingItemNow = heroHasInventoryItemWithLevel(14, 23, 1);
+            bool hasStoneItemNow = isBK220 && heroHasInventoryItemWithLevel(14, 24, 1);
+            int q2Now = rolGetQuestStateSafe(self, 2);
+            int reqGold220 = ((q2Now == 2 && isBK220) || s_q220Phase == 2 || hasStoneItemNow) ? 2000000 : 3000000;
+            int pocketGold = (login && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 0;
+            uint32_t vaultGold = (login && MuLoginClient_get_VaultGold) ? MuLoginClient_get_VaultGold(login) : 0;
+            if (s_q220VaultSubStage == 0 && pocketGold < reqGold220 && ((uint64_t)pocketGold + (uint64_t)vaultGold >= (uint64_t)reqGold220)) {
+                s_q220NeedVaultZen = (uint32_t)MIN((uint64_t)(reqGold220 + 200000 - pocketGold), (uint64_t)vaultGold);
+                s_q220VaultSubStage = 1;
+            }
+
+            if (s_q220VaultSubStage > 0) {
+                if (curMapIdx != 2) {
+                    if (now - s_q220LastWarpTry >= 5.0) {
+                        s_q220LastWarpTry = now;
+                        executeWarp(self, 4); // Warp Devias để rút Zen Vault
+                        s_lastWarpTime = now;
+                    }
+                    g_statusText = @"🏦 Đang về Devias rút Zen làm Nhiệm Vụ 220...";
+                    break;
+                }
+                TileCoord dvCoord = { 218, 63 };
+                int dvIdx = resolveVaultNpcIndex(self, &dvCoord);
+                if (s_q220VaultSubStage == 1) {
+                    float dV = hypotf((float)(cfg.currentCoord.x - dvCoord.x), (float)(cfg.currentCoord.y - dvCoord.y));
+                    if (dV > 3.3f) {
+                        stepTowardsTarget(self, cfg.currentCoord, dvCoord);
+                        g_statusText = @"🏦 Đang ra Thợ Rương Devias rút Zen (NV 220)...";
+                        break;
+                    }
+                    releaseVirtualJoystick(self);
+                    if (player && PlayerController_Halt) PlayerController_Halt(player);
+                    if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
+                    if (dvIdx < 0) dvIdx = 240;
+                    syncServerPosition(self, cfg.currentCoord, dvCoord);
+                    if (login && MuLoginClient_SendNpcTalk) MuLoginClient_SendNpcTalk(login, dvIdx);
+                    s_q220VaultSentAt = now;
+                    s_q220VaultSubStage = 2;
+                    break;
+                }
+                if (s_q220VaultSubStage == 2) {
+                    if (isVaultOpenNow(login)) {
+                        uint32_t vG = (login && MuLoginClient_get_VaultGold) ? MuLoginClient_get_VaultGold(login) : 0;
+                        uint32_t amt = MIN(s_q220NeedVaultZen, vG);
+                        if (amt > 0 && MuLoginClient_SendVaultMoney) {
+                            ROL_Log(@"[ROLQuest220] 💰 Rút %u Zen từ Kho Devias làm Nhiệm Vụ 220 Marlon!", amt);
+                            MuLoginClient_SendVaultMoney(login, 1, amt);
+                        }
+                        s_q220VaultSentAt = now;
+                        s_q220VaultSubStage = 3;
+                    } else if (now - s_q220VaultSentAt >= 2.0) {
+                        if (now - s_q220VaultSentAt >= 6.0) s_q220VaultSubStage = 0;
+                        else {
+                            if (dvIdx < 0) dvIdx = 240;
+                            if (login && MuLoginClient_SendNpcTalk) MuLoginClient_SendNpcTalk(login, dvIdx);
+                            s_q220VaultSentAt = now;
+                        }
+                    }
+                    break;
+                }
+                if (s_q220VaultSubStage == 3) {
+                    if (now - s_q220VaultSentAt >= 0.45) {
+                        if (MuLoginClient_SendVaultClose) MuLoginClient_SendVaultClose(login);
+                        if (MuLoginClient_SendNpcTalkClose) MuLoginClient_SendNpcTalkClose(login);
+                        s_q220VaultSubStage = 0;
+                        s_q220NeedVaultZen = 0;
+                    }
+                    break;
+                }
+            }
+
+            // Danh sách các thành Marlon có thể đứng: Devias (198,47), Noria (169,89), Lorencia (137,87), Atlans (17,25 chỉ khi <=220)
+            struct { int mapIdx; int moveIdx; TileCoord coord; const char *name; } kMarlonTowns[4] = {
+                { 2,  4,  {198, 47}, "Devias"   },
+                { 3,  3,  {169, 89}, "Noria"    },
+                { 0,  2,  {137, 87}, "Lorencia" },
+                { 7,  11, {17, 25},  "Atlans"   }
+            };
+            int townCount = (cfg.heroLevel <= 220) ? 4 : 3; // movereq_eng.bmd chặn Atlans ở Lv > 220!
+            int tIdx = ((s_q220TownSearchIdx % townCount) + townCount) % townCount;
+
+            if (curMapIdx != kMarlonTowns[tIdx].mapIdx) {
+                s_q220SpotArrivedAt = 0;
+                s_q220TalkOpened = false;
+                if (now - s_q220LastWarpTry >= 5.0) {
+                    s_q220LastWarpTry = now;
+                    ROL_Log(@"[ROLQuest220] 🚀 Warp sang %s (moveIndex=%d) tìm Marlon (Lv%ld)...",
+                            kMarlonTowns[tIdx].name, kMarlonTowns[tIdx].moveIdx, (long)cfg.heroLevel);
+                    executeWarp(self, kMarlonTowns[tIdx].moveIdx);
+                    s_lastWarpTime = now;
+                }
+                g_statusText = [NSString stringWithFormat:@"🏅 Đang sang %s tìm NPC Marlon (NV 220)...",
+                                [NSString stringWithUTF8String:kMarlonTowns[tIdx].name]];
+                break;
+            }
+
+            TileCoord marlonSpot = kMarlonTowns[tIdx].coord;
+            int marlonIdx = resolveMarlonNpcIndex(self);
+            float distToMarlon = hypotf((float)(cfg.currentCoord.x - marlonSpot.x), (float)(cfg.currentCoord.y - marlonSpot.y));
+
+            if (distToMarlon > 3.5f && (marlonIdx < 0 || distToMarlon > 4.2f)) {
+                stepTowardsTarget(self, cfg.currentCoord, marlonSpot);
+                g_statusText = [NSString stringWithFormat:@"🏅 Đang chạy tới điểm Marlon %s (%d, %d)...",
+                                [NSString stringWithUTF8String:kMarlonTowns[tIdx].name], marlonSpot.x, marlonSpot.y];
+                break;
+            }
+
+            if (s_q220SpotArrivedAt == 0) s_q220SpotArrivedAt = now;
+            if (marlonIdx < 0) {
+                if (now - s_q220SpotArrivedAt >= 2.2) {
+                    s_q220TownsChecked++;
+                    ROL_Log(@"[ROLQuest220] 🔎 Marlon không có mặt ở %s (%d/%d thành đã kiểm) -> Chuyển sang thành tiếp theo...",
+                            kMarlonTowns[tIdx].name, s_q220TownsChecked, townCount);
+                    s_q220SpotArrivedAt = 0;
+                    s_q220TalkOpened = false;
+                    if (s_q220TownsChecked >= townCount) {
+                        ROL_Log(@"[ROLQuest220] ⏳ Đã kiểm %d/%d thành chưa gặp Marlon (có thể Marlon đang ở Atlans trong chu kỳ 20-30p) -> Quay lại farm 240s rồi tìm tiếp!", townCount, townCount);
+                        resetQ220LocalState();
+                        closeSebinaQuestWindowIfOpen(login);
+                        s_q220WaitCooldownUntil = now + 240.0;
+                        g_corridorStepIdx = -1;
+                        g_botState = ROLBotStateNavigatingToSpot;
+                    } else {
+                        s_q220TownSearchIdx = (tIdx + 1) % townCount;
+                    }
+                }
+                break;
+            }
+
+            releaseVirtualJoystick(self);
+            if (player && PlayerController_Halt) PlayerController_Halt(player);
+            if (GameBootstrap_HaltWalkOnTile) GameBootstrap_HaltWalkOnTile(self);
+
+            if (!s_q220TalkOpened) {
+                if (now - s_q220LastTalkTry >= 2.0) {
+                    s_q220LastTalkTry = now;
+                    syncServerPosition(self, cfg.currentCoord, marlonSpot);
+                    ROL_Log(@"[ROLQuest220] 💬 Gặp Marlon tại %s (%d, %d). Gửi SendNpcTalk(%d)...",
+                            kMarlonTowns[tIdx].name, cfg.currentCoord.x, cfg.currentCoord.y, marlonIdx);
+                    if (login && MuLoginClient_SendNpcTalk) MuLoginClient_SendNpcTalk(login, marlonIdx);
+                    s_q220NpcTalkSentAt = now;
+                    s_q220TalkOpened = true;
+                }
+                break;
+            }
+            if (now - s_q220NpcTalkSentAt < 0.85) break;
+
+            if (now - s_q220LastTalkTry >= 2.0) {
+                s_q220LastTalkTry = now;
+                if (!cfg.lootQuest) {
+                    if (!s_q220LootOverridden) { s_q220SavedLootQuest = NO; s_q220LootOverridden = YES; }
+                    cfg.lootQuest = YES;
+                    [cfg save];
+                }
+                bool needQ3Now = (isBK220 && q2Now == 2);
+                int reqQIdx = needQ3Now ? 3 : 2;
+                bool hasItemForReq = needQ3Now ? hasStoneItemNow : hasRingItemNow;
+                int curGoldNow = (login && MuLoginClient_get_Gold) ? MuLoginClient_get_Gold(login) : 0;
+                int needGoldNow = needQ3Now ? 2000000 : 3000000;
+
+                if (curGoldNow < needGoldNow) {
+                    ROL_Log(@"[ROLQuest220] ⚠️ Chưa đủ %d Zen tại túi (%d) để làm Q[%d] -> Về farm Zen!", needGoldNow, curGoldNow, reqQIdx);
+                    cfg.lootZen = YES;
+                    [cfg save];
+                    resetQ220LocalState();
+                    closeSebinaQuestWindowIfOpen(login);
+                    s_q220WaitCooldownUntil = now + 180.0;
+                    g_corridorStepIdx = -1;
+                    g_botState = ROLBotStateNavigatingToSpot;
+                    break;
+                }
+
+                ROL_Log(@"[ROLQuest220] 🏅 Gửi SendQuestStateRequest(%d, 1) (hasItem=%d, Gold=%d)...",
+                        reqQIdx, (int)hasItemForReq, curGoldNow);
+                if (login && MuLoginClient_SendQuestStateRequest) {
+                    MuLoginClient_SendQuestStateRequest(login, reqQIdx, 1);
+                }
+                if (hasItemForReq) {
+                    s_q220SubmittedAt = now;
+                    s_q220SubmittedQuestIdx = reqQIdx;
+                    s_q220WaitVerifyUntil = now + 2.6;
+                    g_statusText = needQ3Now
+                        ? @"🪨 Đang nộp Dark Stone hoàn tất Q3 (Combo BK)..."
+                        : @"💍 Đang nộp Ring of Honor hoàn tất NV 220...";
+                } else {
+                    s_q220PendingAcceptIdx = reqQIdx;
+                    s_q220WaitAcceptUntil = now + 0.90;
+                    g_statusText = needQ3Now
+                        ? @"🪨 Đang nhận nhiệm vụ Dark Stone từ Marlon..."
+                        : @"💍 Đang nhận nhiệm vụ Ring of Honor từ Marlon...";
+                }
+            }
+            break;
+        }
+
+        // ==============================================================================
+        // GOM TOÀN BỘ ĐỒ EX + NGỌC + ZEN (TỪ THÙNG ĐỒ & BALO) KHI ĐẠT LV >= 220 & XONG NV 220
         // ==============================================================================
         case ROLBotStateDoingPostQuestTrade: {
             void *login = getLoginClient(self);
@@ -46903,8 +47622,8 @@ run_main_fsm:
                 g_autoTradeActive = false;
             };
 
-            if (cfg.heroLevel < 150 || !isHeroClassEvolved(s_lastKnownHeroClass)) {
-                ROL_Log(@"[ROLTrade150] ⚠️ Chưa hoàn tất Q150 / chưa đủ Lv 150 -> Khôi phục trạng thái cũ!");
+            if (!isHeroReadyForTrade(self, cfg)) {
+                ROL_Log(@"[ROLTrade220] ⚠️ Chưa hoàn tất NV 220 / chưa đủ Lv 220 -> Khôi phục trạng thái cũ!");
                 rolRestorePostTradeState(self, player, cfg, now, "prereq_fail");
                 resetPqTradeState();
                 break;

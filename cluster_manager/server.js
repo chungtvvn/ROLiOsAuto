@@ -1416,16 +1416,23 @@ async function pollActiveDevicesInner() {
   maybeAutoRecoveryScan(offlineClusterIps);
 }
 
+function isDeviceTradeReady(dev) {
+  if (!dev || !dev.data) return false;
+  const lvl = Number(dev.data.level || 0);
+  const qt = dev.data.quest_trade || {};
+  return lvl >= 220 && (qt.trade_eligible === true || qt.q220_completed === true);
+}
+
 async function syncQ150TargetAndAutoSummons() {
   const now = Date.now();
   let target = clusterConfig.q150TradeTarget;
   if (!target || !target.name) {
-    // Tự nhận diện nếu đang có 1 máy đặt daily_trade_is_receiver = true (và đã xong Q150)
+    // Tự nhận diện nếu đang có 1 máy đặt daily_trade_is_receiver = true (và đã đủ Lv220 + xong NV220)
     let detected = null;
     for (const [ip, dev] of knownDevices) {
       if (!dev || !dev.online || !dev.data) continue;
       const qt = dev.data.quest_trade || {};
-      if (qt.daily_trade_is_receiver && (dev.data.level || 0) >= 150 && qt.q150_evolved && dev.data.character_name && dev.data.character_name !== 'Đang cập nhật...') {
+      if (qt.daily_trade_is_receiver && isDeviceTradeReady(dev) && dev.data.character_name && dev.data.character_name !== 'Đang cập nhật...') {
         if (!detected || (dev.data.level || 0) > (detected.data.level || 0)) detected = dev;
       }
     }
@@ -1543,7 +1550,7 @@ async function syncQ150TargetAndAutoSummons() {
     }
     if (!recDev || !recDev.data) continue;
     const recQt = recDev.data.quest_trade || {};
-    if ((recDev.data.level || 0) < 150 || !recQt.q150_evolved) continue;
+    if (!isDeviceTradeReady(recDev)) continue;
 
     const mS = String(recDev.data.server || 'Realm 1').match(/(\d+)/);
     const liveRecSrv = mS ? parseInt(mS[1], 10) : 1;
@@ -2710,15 +2717,15 @@ app.post('/api/cluster/consolidate_loot', async (req, res) => {
     const excCount = inv.excellent_items || 0;
     const ancCount = inv.ancient_items || 0;
 
-    if (lvl < 150 || !qt.q150_evolved) {
-      skipped.push({ ip, charName, level: lvl, reason: 'Chưa xong Q150 / chưa đủ Lv150' });
+    if (!isDeviceTradeReady(dev)) {
+      skipped.push({ ip, charName, level: lvl, reason: 'Chưa đủ Lv220 / chưa xong NV 220' });
       continue;
     }
     eligibleSenders.push({ ip, dev, charName, jewelCount, excCount, ancCount });
   }
 
   // Đưa nhân vật Bank/Mule về Noria (175, 110) trực nhận trọn 1 chuyến (xong tự cất sạch Ngọc + Đồ vào Thùng đồ rồi trở lại trạng thái cũ)
-  if (eligibleSenders.length > 0 && (muleDev.data.level || 0) >= 150 && muleDev.data.quest_trade && muleDev.data.quest_trade.q150_evolved) {
+  if (eligibleSenders.length > 0 && isDeviceTradeReady(muleDev)) {
     activeValuableTransferSession = {
       receiverIp: muleDev.ip,
       receiverName: muleDev.data.character_name,
@@ -2784,11 +2791,10 @@ app.post('/api/cluster/set_q150_target', async (req, res) => {
     return res.status(400).json({ success: false, error: 'Nhân vật được chọn hiện đang offline hoặc không hợp lệ!' });
   }
   const recLvl = receiverDev.data.level || 0;
-  const recQt = receiverDev.data.quest_trade || {};
-  if (recLvl < 150 || !recQt.q150_evolved) {
+  if (!isDeviceTradeReady(receiverDev)) {
     return res.status(400).json({
       success: false,
-      error: `Nhân vật [${receiverDev.data.character_name}] (Lv.${recLvl}) chưa hoàn thành Q150 / chưa đủ Lv150 để nhận đồ Trade!`
+      error: `Nhân vật [${receiverDev.data.character_name}] (Lv.${recLvl}) chưa hoàn thành NV 220 / chưa đủ Lv220 để nhận đồ Trade!`
     });
   }
   const receiverName = receiverDev.data.character_name;
@@ -2847,11 +2853,10 @@ app.post('/api/cluster/transfer_valuables', async (req, res) => {
     return res.status(400).json({ success: false, error: 'Nhân vật đích hiện đang offline hoặc không hợp lệ!' });
   }
   const recLvl = receiverDev.data.level || 0;
-  const recQt = receiverDev.data.quest_trade || {};
-  if (recLvl < 150 || !recQt.q150_evolved) {
+  if (!isDeviceTradeReady(receiverDev)) {
     return res.status(400).json({
       success: false,
-      error: `Nhân vật đích [${receiverDev.data.character_name}] (Lv.${recLvl}) chưa hoàn thành Q150 / chưa đủ Lv150 nên không thể giao dịch!`
+      error: `Nhân vật đích [${receiverDev.data.character_name}] (Lv.${recLvl}) chưa hoàn thành NV 220 / chưa đủ Lv220 nên không thể giao dịch!`
     });
   }
 
@@ -2892,8 +2897,8 @@ app.post('/api/cluster/transfer_valuables', async (req, res) => {
     }
     const lvl = dev.data.level || 0;
     const qt = dev.data.quest_trade || {};
-    if (lvl < 150 || !qt.q150_evolved) {
-      skipped.push({ ip, charName, level: lvl, reason: 'Chưa xong Q150 / chưa đủ Lv150' });
+    if (!isDeviceTradeReady(dev)) {
+      skipped.push({ ip, charName, level: lvl, reason: 'Chưa đủ Lv220 / chưa xong NV 220' });
       continue;
     }
     const inv = dev.data.inventory || {};
@@ -3216,7 +3221,7 @@ app.get('/api/reports/daily', (req, res) => {
           charName,
           ip,
           level: dt.level || 1,
-          evolved: !!qt.q150_evolved,
+          evolved: !!(qt.q220_completed || qt.trade_eligible),
           isBlocked: !!blk,
           blockedReason: blk ? (blk.reason || 'Bị block') : '',
           dailyTradeReceiver: !!qt.daily_trade_is_receiver,
@@ -3255,7 +3260,7 @@ app.get('/api/reports/daily', (req, res) => {
   });
 });
 
-// Đồng bộ chế độ gom đồ quý hàng ngày cho toàn bộ máy CÙNG NHÓM IP/SOCKS (Lv >= 150 đã xong Q150 mới trade được)
+// Đồng bộ chế độ gom đồ quý hàng ngày cho toàn bộ máy CÙNG NHÓM IP/SOCKS (Lv >= 220 đã xong NV 220 mới trade được)
 app.post('/api/cluster/sync_daily_trade', async (req, res) => {
   const { clusterId, receiverName, hour = 23, minute = 0, triggerNow = false } = req.body || {};
   const cluster = clusterConfig.clusters.find(c => c.id === clusterId);
@@ -3269,10 +3274,10 @@ app.post('/api/cluster/sync_daily_trade', async (req, res) => {
     ? groupDevs.find(d => d.data.character_name && d.data.character_name.toLowerCase() === chosenReceiver.toLowerCase())
     : null;
 
-  // Tự động chọn nhân vật Lv >= 150 đã xong Q150 cấp cao nhất TRONG CÙNG NHÓM IP nếu chưa chỉ định
+  // Tự động chọn nhân vật Lv >= 220 đã xong NV 220 cấp cao nhất TRONG CÙNG NHÓM IP nếu chưa chỉ định
   if (!receiverDev) {
     const evolvedDevs = groupDevs
-      .filter(d => (d.data.level || 0) >= 150 && d.data.quest_trade && d.data.quest_trade.q150_evolved)
+      .filter(d => isDeviceTradeReady(d))
       .sort((a, b) => (b.data.level || 0) - (a.data.level || 0));
     receiverDev = evolvedDevs[0] || groupDevs.slice().sort((a, b) => (b.data.level || 0) - (a.data.level || 0))[0] || null;
   }
@@ -3296,7 +3301,7 @@ app.post('/api/cluster/sync_daily_trade', async (req, res) => {
   const eligibleTrigIps = (cluster.devices || []).filter(ip => {
     if (ip === receiverDev.ip) return false;
     const d = knownDevices.get(ip);
-    return d && d.online && d.data && (d.data.level || 0) >= 150 && d.data.quest_trade && d.data.quest_trade.q150_evolved;
+    return d && d.online && isDeviceTradeReady(d);
   });
   const eligibleTrigCount = eligibleTrigIps.length;
   if (triggerNow && eligibleTrigCount > 0) {
@@ -3332,7 +3337,7 @@ app.post('/api/cluster/sync_daily_trade', async (req, res) => {
     }).toString();
     const rSync = await fetchDevice(ip, `/cmd?${syncQs}`, 2500);
     let rTrig = null;
-    if (triggerNow && dev && dev.data && (dev.data.level || 0) >= 150 && dev.data.quest_trade && dev.data.quest_trade.q150_evolved && (isBank ? eligibleTrigCount > 0 : true)) {
+    if (triggerNow && dev && isDeviceTradeReady(dev) && (isBank ? eligibleTrigCount > 0 : true)) {
       const trigPath = isBank
         ? `/cmd?action=trigger_daily_trade&expected_senders=${eligibleTrigCount}&active_senders=${eligibleTrigCount}`
         : `/cmd?action=trigger_daily_trade&relogin_random_free=0`;
@@ -3344,7 +3349,7 @@ app.post('/api/cluster/sync_daily_trade', async (req, res) => {
   await pollActiveDevices();
   res.json({
     success: true,
-    receiver: { name: chosenReceiver, ip: receiverDev.ip, server: receiverServer, level: receiverDev.data.level, evolved: !!(receiverDev.data.quest_trade && receiverDev.data.quest_trade.q150_evolved) },
+    receiver: { name: chosenReceiver, ip: receiverDev.ip, server: receiverServer, level: receiverDev.data.level, evolved: isDeviceTradeReady(receiverDev) },
     message: `Đã cấu hình gom đồ hàng ngày lúc ${String(hInt).padStart(2,'0')}:${String(mInt).padStart(2,'0')} về '${chosenReceiver}' (SV${receiverServer}) cho ${results.length} máy cùng nhóm IP!`,
     results
   });
