@@ -1759,10 +1759,17 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     self.arrowType = [defaults objectForKey:@"ROL_ArrowType"] ? [defaults integerForKey:@"ROL_ArrowType"] : 0; // Arrow +3
     
     int loadedRadius = (int)[defaults integerForKey:@"ROL_FarmRadius"];
-    if (loadedRadius == 3 || loadedRadius == 6 || loadedRadius == 9 || loadedRadius == 12) {
+    if (loadedRadius >= 3 && loadedRadius <= 15) {
         self.farmRadius = loadedRadius;
     } else {
-        self.farmRadius = 6; // Mặc định 6 ô theo yêu cầu đồng bộ server
+        self.farmRadius = 12; // Mặc định tối đa 12 ô để mở rộng vùng quét quái & loot ngọc
+    }
+    if (![defaults boolForKey:@"ROL_FarmRadiusMaxMigratedV158"]) {
+        if (self.farmRadius < 12) {
+            self.farmRadius = 12;
+            [defaults setInteger:12 forKey:@"ROL_FarmRadius"];
+        }
+        [defaults setBool:YES forKey:@"ROL_FarmRadiusMaxMigratedV158"];
     }
     self.attackRange = [defaults objectForKey:@"ROL_AttackRange"] ? [defaults floatForKey:@"ROL_AttackRange"] : 0.0f;
     self.autoReturnOnDeath = [defaults objectForKey:@"ROL_AutoReturn"] ? [defaults boolForKey:@"ROL_AutoReturn"] : YES;
@@ -7242,14 +7249,15 @@ static void markHotspotCrowded(int mapId, TileCoord coord, NSTimeInterval until)
     pthread_mutex_unlock(&s_hotspotsMutex);
 }
 
-static bool rolHasVerifiedContinuousHotspotNear(int mapId, TileCoord coord, NSTimeInterval now) {
+static bool rolHasDenseHotspotNear(int mapId, TileCoord coord, NSTimeInterval now, float minScore, int minWaves) {
     loadLearnedHotspotsIfNeeded();
     pthread_mutex_lock(&s_hotspotsMutex);
     bool found = false;
     for (int i = 0; i < s_learnedHotspotCount; i++) {
         if (s_learnedHotspots[i].mapId == mapId && now >= s_learnedHotspots[i].crowdedUntil) {
             float d = hypotf((float)(s_learnedHotspots[i].coord.x - coord.x), (float)(s_learnedHotspots[i].coord.y - coord.y));
-            if (d <= 8.5f && (s_learnedHotspots[i].waveCount >= 2 || s_learnedHotspots[i].densityScore >= 3.3f)) {
+            if (d <= 9.0f && (s_learnedHotspots[i].densityScore >= minScore ||
+                              (s_learnedHotspots[i].waveCount >= minWaves && s_learnedHotspots[i].peakDensity >= minScore))) {
                 found = true;
                 break;
             }
@@ -7257,6 +7265,10 @@ static bool rolHasVerifiedContinuousHotspotNear(int mapId, TileCoord coord, NSTi
     }
     pthread_mutex_unlock(&s_hotspotsMutex);
     return found;
+}
+
+static bool rolHasVerifiedContinuousHotspotNear(int mapId, TileCoord coord, NSTimeInterval now) {
+    return rolHasDenseHotspotNear(mapId, coord, now, 3.3f, 2);
 }
 
 static NSArray *snapshotLearnedHotspotsForStatus(int maxItems) {
@@ -8252,17 +8264,37 @@ static inline int getEquippedBowWeaponType(void *self) {
 }
 
 
+static int (*GameBootstrap_HelperMonstersNear)(void *self) = NULL;
+static int (*GameBootstrap_HelperAttackersNear)(void *self) = NULL;
 static void (*GameBootstrap_HelperReturnToAnchor)(void *self) = NULL;
 static void (*orig_GameBootstrap_HelperReturnToAnchor)(void *self, const void *method) = NULL;
 static void hook_GameBootstrap_HelperReturnToAnchor(void *self, const void *method) {
     if (!self) return;
     ROLSettings *cfg = [ROLSettings shared];
     // Chế độ 1/2 (Tuần tra bán kính / Đa điểm): Chặn lệnh kéo ngược của Helper gốc để không giằng co bước chân tuần tra.
-    // Chế độ 0 (Cắm bãi Helper tại chỗ): CHO PHÉP Helper gốc tự quản lý vị trí bãi mượt mà khi không đang chạy ra bãi khác!
     if (cfg.isBotRunning && (cfg.combatMode != 0 || g_botState != ROLBotStateFarming)) {
         if (g_offset_helperReturning > 0) *(uint8_t *)((uintptr_t)self + g_offset_helperReturning) = 0;
         if (g_offset_helperAnchorDriftSince > 0) *(float *)((uintptr_t)self + g_offset_helperAnchorDriftSince) = 0.0f;
         return;
+    }
+    // Chế độ 0 (Cắm bãi MU Helper tại chỗ): KHÔNG kéo giật nhân vật quay về tâm bãi giữa chừng khi đang dọn dở bầy quái hoặc đang nhặt đồ/Ngọc trong bán kính bãi (<= 15.5 ô)!
+    // Chỉ cho phép quay về tâm khi đã dọn sạch đợt quái & nhặt xong đồ, hoặc khi bị quái dụ lệch quá xa (> 15.5 ô).
+    if (cfg.isBotRunning && cfg.combatMode == 0 && g_botState == ROLBotStateFarming && cfg.targetSpot.x > 0 && cfg.targetSpot.y > 0) {
+        TileCoord curHero = getHeroCurrentCoord(self);
+        float dAnchor = (curHero.x > 0 && curHero.y > 0)
+            ? hypotf((float)(curHero.x - cfg.targetSpot.x), (float)(curHero.y - cfg.targetSpot.y))
+            : 0.0f;
+        int hlpPend = (g_offset_pendingPickup > 0) ? *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) : -1;
+        int mNear = 0, aNear = 0;
+        @try {
+            if (GameBootstrap_HelperMonstersNear) mNear = GameBootstrap_HelperMonstersNear(self);
+            if (GameBootstrap_HelperAttackersNear) aNear = GameBootstrap_HelperAttackersNear(self);
+        } @catch (id ex) {}
+        if (dAnchor <= 15.5f && (hlpPend >= 0 || mNear > 0 || aNear > 0)) {
+            if (g_offset_helperReturning > 0) *(uint8_t *)((uintptr_t)self + g_offset_helperReturning) = 0;
+            if (g_offset_helperAnchorDriftSince > 0) *(float *)((uintptr_t)self + g_offset_helperAnchorDriftSince) = 0.0f;
+            return;
+        }
     }
     if (orig_GameBootstrap_HelperReturnToAnchor) {
         @try {
@@ -8277,8 +8309,6 @@ static bool (*GameBootstrap_TryDrinkManaPotion)(void *self) = NULL;
 static void (*GameBootstrap_HelperDrinkHpPotion)(void *self) = NULL;
 static void (*GameBootstrap_HelperDrinkMpPotion)(void *self, int slot) = NULL;
 static void (*GameBootstrap_UpdateMuHelper)(void *self) = NULL;
-static int (*GameBootstrap_HelperMonstersNear)(void *self) = NULL;
-static int (*GameBootstrap_HelperAttackersNear)(void *self) = NULL;
 static void (*GameBootstrap_HelperRotateSkill)(void *self) = NULL;
 static bool (*GameBootstrap_TryRightClickEngage)(void *self) = NULL;
 static void (*GameBootstrap_HelperEngage)(void *self, int targetKey) = NULL;
@@ -14611,11 +14641,12 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
         }
 
         // 8. Tầm nhìn thẳng (Line of Sight) né cây/đá/tường chắn tại map phức tạp (Lost Tower, Dungeon, Atlans)
-        bool hasLos = (dist <= 1.5f || isHeroUnderAtk) ? true : rolHasLineOfSight(self, heroCoord, (TileCoord){tx, ty});
-        if (!hasLos && dist > 7.0f) continue;
-        // Trong mê cung Lost Tower / Dungeon khi đang tuần tra: bỏ qua quái sau tường (không LOS) để không dừng bước chạy đâm tường!
         int scanMapIdx = getCurrentMapIndex(self);
-        if (!hasLos && !isHeroUnderAtk && dist > 2.2f && scanCfg && scanCfg.combatMode != 0 && (scanMapIdx == 4 || scanMapIdx == 1)) {
+        bool isMazeScanMap = (scanMapIdx == 4 || scanMapIdx == 1);
+        bool hasLos = (dist <= 1.5f || isHeroUnderAtk) ? true : rolHasLineOfSight(self, heroCoord, (TileCoord){tx, ty});
+        if (!hasLos && dist > (isMazeScanMap ? 7.0f : 11.0f)) continue;
+        // Trong mê cung Lost Tower / Dungeon khi đang tuần tra: bỏ qua quái sau tường (không LOS) để không dừng bước chạy đâm tường!
+        if (!hasLos && !isHeroUnderAtk && dist > 2.2f && scanCfg && scanCfg.combatMode != 0 && isMazeScanMap) {
             continue;
         }
 
@@ -14632,15 +14663,15 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
         } else if (isCurrentAimTgt) {
             score -= 2.6f; // Hysteresis giữ mục tiêu đang đánh / đang Hit-and-Run dứt điểm
         }
-        if (scanCfg && scanCfg.combatMode != 0 && scanCfg.heroLevel > 0 && scanCfg.heroLevel < 120 && curCandMonLvl > 0) {
+        if (scanCfg && scanCfg.heroLevel > 0 && curCandMonLvl > 0) {
             int diffExp = curCandMonLvl - (int)scanCfg.heroLevel;
             if (enforceLowLvlSafety && curCandMonLvl > maxSafeMonLvl) {
                 // Ưu tiên dọn gọn quái ngang cấp đứng sát trước rồi Hit-and-Run quái vượt cấp ngay sau đó
                 if (!isCurrentAimTgt && dist > 2.8f) score += 2.0f;
-            } else if (diffExp >= -4 && diffExp <= 6) {
-                score -= 1.6f;
-            } else if (diffExp < -10) {
-                score += 3.0f;
+            } else if (diffExp >= -6 && diffExp <= 10) {
+                score -= 2.2f; // Ưu tiên tối đa quái cho nhiều EXP & tỷ lệ rớt ngọc tốt theo cấp hiện tại
+            } else if (diffExp < -14) {
+                score += 3.5f; // Hạ ưu tiên quái quá thấp cấp ít EXP
             }
         }
         if (dist <= 3.5f) score -= 300.0f;
@@ -14666,6 +14697,7 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
         float finalScore = cands[a].baseScore;
         if (cands[a].hasLos) {
             int packNeighbors = 0;
+            int tightAoENeighbors = 0;
             int bowConeHits = 0;
             float ax = (float)(cands[a].tx - heroCoord.x);
             float ay = (float)(cands[a].ty - heroCoord.y);
@@ -14677,7 +14709,8 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
             for (int b = 0; b < candCount; b++) {
                 if (a == b) continue;
                 float dPack = hypotf((float)(cands[a].tx - cands[b].tx), (float)(cands[a].ty - cands[b].ty));
-                if (dPack <= 5.5f) packNeighbors++;
+                if (dPack <= 6.0f) packNeighbors++;
+                if (dPack <= 3.2f) tightAoENeighbors++;
                 if (scanUsingBow && aLen > 0.25f && cands[b].hasLos && cands[b].dist <= 6.2f) {
                     float bx = (float)(cands[b].tx - heroCoord.x);
                     float by = (float)(cands[b].ty - heroCoord.y);
@@ -14690,10 +14723,13 @@ static int scanMonstersNearHero(void *self, TileCoord heroCoord, float scanRadiu
                     }
                 }
             }
-            // Ưu tiên bắn vào cụm nhiều quái tụ + trục quạt tên xuyên nhiều mục tiêu để tối ưu tốc độ dọn bãi & KS!
-            finalScore -= (float)MIN(packNeighbors, 4) * 1.15f;
+            // Ưu tiên lao thẳng vào tâm bầy quái đông (AoE Twisting Slash DK chém trúng cả cụm 3-5 con cùng lúc) & quạt tên xuyên tâm cho Elf!
+            finalScore -= (float)MIN(packNeighbors, 5) * 1.25f;
+            if (!scanUsingBow && tightAoENeighbors > 0) {
+                finalScore -= (float)MIN(tightAoENeighbors, 5) * 1.45f;
+            }
             if (scanUsingBow && bowConeHits > 0) {
-                finalScore -= (float)MIN(bowConeHits, 4) * 1.75f;
+                finalScore -= (float)MIN(bowConeHits, 5) * 1.85f;
             }
         }
         if (finalScore < bestScore) {
@@ -14783,7 +14819,11 @@ static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
     static NSTimeInterval s_lastHelperServerSaveAt = 0;
     static uint64_t s_lastHelperCfgSig = 0;
     static uint64_t s_lastLootSyncSig = 0;
-    int curSpotRange = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (int)cfg.farmRadius : 6;
+    int curMapForHelper = getCurrentMapIndex(self);
+    bool isMazeMapForHelper = (curMapForHelper == 1 || curMapForHelper == 4);
+    int userRad = (cfg.farmRadius >= 3 && cfg.farmRadius <= 15) ? (int)cfg.farmRadius : 12;
+    int curSpotRange = isMazeMapForHelper ? MIN(MAX(userRad, 9), 10) : MAX(userRad, (cfg.isFarmer ? 13 : userRad));
+    int curObtainRange = isMazeMapForHelper ? 12 : 13;
     uint64_t kwHash = (cfg.lootCustomKeywords.length > 0) ? (uint64_t)[cfg.lootCustomKeywords hash] : 0ULL;
     uint64_t lootSig = ((uint64_t)(cfg.lootMode & 0xF)) |
                        ((uint64_t)(cfg.lootZen ? 1 : 0) << 4) |
@@ -14807,17 +14847,19 @@ static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
     s_lastConfiguredHelper = helperObj;
     s_lastHelperCfgSig = cfgSig;
     s_lastHelperConfigTime = now;
-    
-    // ĐỂ NGUYÊN TẦM SĂN VÀ TẦM SKILL MẶC ĐỊNH CỦA GAME (KHÔNG GHI ĐÈ huntingRange hay _cfgAutoRange)
+
+    if (g_offset_cfgAutoRange > 0) {
+        *(int32_t *)((uintptr_t)self + g_offset_cfgAutoRange) = 6; // Tầm auto-target native tối đa [1..6]
+    }
+    // Mở tối đa tầm tìm quái & tầm nhặt đồ/Ngọc trên client (MuHelperConfig.ToPacket tự động clamp gói C2 AE gửi server ở [1..6] & [1..8] an toàn 100%!)
     if (helperObj && (uintptr_t)helperObj > 0x100000000) {
         if (g_off_hlp_attackOn > 0) {
             *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_attackOn) = 1;
         }
         if (cfg.combatMode == 0 || (cfg.combatMode == 1 && !patrolSelectiveMode)) {
-            // CHẾ ĐỘ 0/1 (MU Helper tại bãi): Đánh & nhặt đồ hoàn toàn bằng Helper quanh targetSpot!
-            int spotRange = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (int)cfg.farmRadius : 6;
+            // CHẾ ĐỘ 0/1 (MU Helper tại bãi đông quái): Tầm tìm quái & nhặt ngọc rộng tối đa (13 ô map mở / 10-12 ô map mê cung) + DistanceMin=15s không giật ngược giữa chừng!
             if (g_off_hlp_huntingRange > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_huntingRange) = spotRange;
+                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_huntingRange) = curSpotRange;
             }
             if (g_off_hlp_distanceReturnOn > 0) {
                 *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceReturnOn) = 1;
@@ -14826,7 +14868,7 @@ static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
                 *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceLongOn) = 0;
             }
             if (g_off_hlp_distanceMin > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_distanceMin) = 0;
+                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_distanceMin) = 15;
             }
             if (cfg.targetSpot.x > 0 && cfg.targetSpot.y > 0) {
                 if (g_off_hlp_mapPosX > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_mapPosX) = cfg.targetSpot.x;
@@ -14845,10 +14887,10 @@ static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
                 *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_obtainRepairOn) = (cfg.autoRepairEnabled ? 1 : 0);
             }
             if (g_off_hlp_maxObtainRange > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_maxObtainRange) = spotRange;
+                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_maxObtainRange) = curObtainRange;
             }
             if (g_off_hlp_obtainRange > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_obtainRange) = spotRange;
+                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_obtainRange) = curObtainRange;
             }
         } else {
             if (g_off_hlp_distanceLongOn > 0) {
@@ -14856,8 +14898,10 @@ static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
                 *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceLongOn) = 0;
             }
             if (cfg.combatMode == 2 && s_helperCampAnchor.x > 0 && s_helperCampAnchor.y > 0) {
-                if (g_off_hlp_huntingRange > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_huntingRange) = 6;
+                int burstHuntRng = isMazeMapForHelper ? 9 : 11;
+                if (g_off_hlp_huntingRange > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_huntingRange) = burstHuntRng;
                 if (g_off_hlp_distanceReturnOn > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceReturnOn) = 1;
+                if (g_off_hlp_distanceMin > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_distanceMin) = 15;
                 if (g_off_hlp_mapPosX > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_mapPosX) = s_helperCampAnchor.x;
                 if (g_off_hlp_mapPosY > 0) *(int32_t *)((uintptr_t)helperObj + g_off_hlp_mapPosY) = s_helperCampAnchor.y;
                 if (g_off_hlp_recPotOn > 0) *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_recPotOn) = 1;
@@ -14868,10 +14912,10 @@ static void configureHelperLootMode(void *self, bool patrolSelectiveMode) {
                 *(uint8_t *)((uintptr_t)helperObj + g_off_hlp_distanceReturnOn) = 0;
             }
             if (g_off_hlp_maxObtainRange > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_maxObtainRange) = 6;
+                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_maxObtainRange) = 12;
             }
             if (g_off_hlp_obtainRange > 0) {
-                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_obtainRange) = 6;
+                *(int32_t *)((uintptr_t)helperObj + g_off_hlp_obtainRange) = 12;
             }
         }
         
@@ -15187,9 +15231,17 @@ static int scanGroundDrops(
         }
     }
 
-    // Khi MU Helper đang chạy native, để HelperTryLoot tự nhặt các món gần chân; scanGroundDrops chỉ quét tọa độ/tier để tránh gửi đúp SendItemGet!
+    // Khi MU Helper đang chạy native, để HelperTryLoot tự nhặt các món thường/Zen;
+    // NHƯNG nếu có Ngọc (Tier 4) hoặc Đồ quý / Orb chưa học / Đồ Q150 / Imp-Horn (<5) / Đồ tốt hơn (Tier 3) nằm sát chân (>= 0.65s) mà Helper gốc bỏ sót (_pendingPickup != key),
+    // cho phép nhặt tức thì ngay để tuyệt đối không bỏ lọt ngọc hay đồ quý!
     if (isHelperActive(self)) {
-        bestImmKey = -1;
+        int hlpPendNow = (g_offset_pendingPickup > 0) ? *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) : -1;
+        ROLDropAttempt *immAtt = (bestImmKey >= 0) ? getDropAttemptSlot(bestImmKey, false) : NULL;
+        bool helperMissedValuable = (!bestImmIsMoney && bestImmTier >= 3 && bestImmKey >= 0 &&
+                                     hlpPendNow != bestImmKey && immAtt && (now - immAtt->firstSeenAt >= 0.65));
+        if (!helperMissedValuable) {
+            bestImmKey = -1;
+        }
     }
     // Gửi lệnh nhặt tức thì (rút ngắn gap xuống 60-140ms khi trong Party để gom kịp đồ PT!)
     if (bestImmKey >= 0 && !bestImmIsMoney && s_bagFullPickupCooldownUntil > now) {
@@ -15510,9 +15562,10 @@ static void rolUpdateDynamicHelperTolerances(bool nightSleepMode) {
         s_hybridDynEmptyTolSec = rolNextUniqueShortRange(82.0, 128.0, &s_hybridDynEmptyTolSec, 6.0);
         s_hybridDynSparseTolSec = rolNextUniqueShortRange(185.0, 270.0, &s_hybridDynSparseTolSec, 14.0);
     } else {
-        s_hybridDynKsTolSec = rolNextUniqueShortRange(14.5, 25.0, &s_hybridDynKsTolSec, 2.0);
-        s_hybridDynEmptyTolSec = rolNextUniqueShortRange(46.0, 74.0, &s_hybridDynEmptyTolSec, 4.0);
-        s_hybridDynSparseTolSec = rolNextUniqueShortRange(115.0, 178.0, &s_hybridDynSparseTolSec, 9.0);
+        // Ban ngày & giờ hoạt động: rút nhanh khỏi bãi bị KS / vắng quái / ít quái (<3 con) để lập tức đảo sang ổ quái đông hơn!
+        s_hybridDynKsTolSec = rolNextUniqueShortRange(11.5, 19.0, &s_hybridDynKsTolSec, 1.8);
+        s_hybridDynEmptyTolSec = rolNextUniqueShortRange(24.0, 38.0, &s_hybridDynEmptyTolSec, 3.0);
+        s_hybridDynSparseTolSec = rolNextUniqueShortRange(50.0, 76.0, &s_hybridDynSparseTolSec, 6.0);
     }
 }
 
@@ -27573,7 +27626,9 @@ static void observeLiveDenseClustersInAoi(
     void *lComp = getLoginClient(bootstrap);
     int heroIdx = (lComp && MuLoginClient_get_HeroIndex) ? MuLoginClient_get_HeroIndex(lComp) : -1;
 
-    struct { int x; int y; } mons[128];
+    int maxSafeClusterLvl = 999, clusterArmorPcs = 5;
+    bool enforceLowLvlCluster = getLowLevelFarmerMaxSafeMonLevel(bootstrap, cfg, &maxSafeClusterLvl, &clusterArmorPcs);
+    struct { int x; int y; int lvl; } mons[128];
     int nMons = 0;
     struct { int x; int y; } plrs[64];
     int nPlrs = 0;
@@ -27601,7 +27656,7 @@ static void observeLiveDenseClustersInAoi(
             if (k == heroIdx) continue;
             if (GameBootstrap_InHeroParty && GameBootstrap_InHeroParty(bootstrap, k)) continue;
             if (nPlrs < 64) { plrs[nPlrs].x = tx; plrs[nPlrs].y = ty; nPlrs++; }
-            if (hypotf((float)(tx - cfg.currentCoord.x), (float)(ty - cfg.currentCoord.y)) <= 11.5f) {
+            if (hypotf((float)(tx - cfg.currentCoord.x), (float)(ty - cfg.currentCoord.y)) <= 12.0f) {
                 nearHeroComp++;
             }
             rolMarkHybridSpotCrowdedOrSparse(curMapIdx, (TileCoord){tx, ty}, true, now + rolHumanRand(240.0, 480.0));
@@ -27611,23 +27666,27 @@ static void observeLiveDenseClustersInAoi(
                 if (presetIdx == 2 && (tx < 122 || ty < 75)) continue;
                 if (presetIdx == 3 && (tx > 122 || ty < 60)) continue;
             }
-            if (nMons < 128) { mons[nMons].x = tx; mons[nMons].y = ty; nMons++; }
+            int mType = NpcManager_MonTypeOf ? NpcManager_MonTypeOf(npcMgr, k) : *(int *)((uintptr_t)npc + 0xd4);
+            int mLvl = (mType >= 0) ? getMonsterLevelByType(mType) : 0;
+            if (nMons < 128) { mons[nMons].x = tx; mons[nMons].y = ty; mons[nMons].lvl = mLvl; nMons++; }
         }
     }
     if (outNearHeroCompetitors) *outNearHeroCompetitors = nearHeroComp;
     if (nMons < 2) return;
 
-    float spotRad = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (float)cfg.farmRadius : 6.0f;
+    bool isMazeCluster = (curMapIdx == 1 || curMapIdx == 4);
+    float coreRad = isMazeCluster ? 8.0f : 9.0f;
+    float pullRad = isMazeCluster ? 10.0f : 12.5f;
     TileCoord bestAnchor = {0, 0};
     int bestCnt = 0;
     double bestSc = -1.0;
 
     for (int m = 0; m < nMons; m++) {
-        // Thử tâm cụm quái quanh con quái m để tìm đúng ô đứng bao trọn nhiều quái nhất trong bán kính Helper R=6!
+        // Thử tâm cụm quái quanh con quái m để tìm đúng ô đứng bao trọn nhiều quái nhất trong bán kính săn mở rộng (core 9 ô, pull 12.5 ô)!
         int sumX = 0, sumY = 0, grpN = 0;
         for (int j = 0; j < nMons; j++) {
             float d = hypotf((float)(mons[m].x - mons[j].x), (float)(mons[m].y - mons[j].y));
-            if (d <= spotRad + 1.5f) { sumX += mons[j].x; sumY += mons[j].y; grpN++; }
+            if (d <= coreRad + 1.5f) { sumX += mons[j].x; sumY += mons[j].y; grpN++; }
         }
         if (grpN < 2) continue;
         TileCoord trials[2] = {
@@ -27643,25 +27702,45 @@ static void observeLiveDenseClustersInAoi(
             if (isWall) continue;
             bool hasComp = false;
             for (int p = 0; p < nPlrs; p++) {
-                if (hypotf((float)(c.x - plrs[p].x), (float)(c.y - plrs[p].y)) <= 12.0f) { hasComp = true; break; }
+                if (hypotf((float)(c.x - plrs[p].x), (float)(c.y - plrs[p].y)) <= 12.5f) { hasComp = true; break; }
             }
             if (hasComp) continue;
 
-            int inRad = 0, inTight = 0;
+            int inCore = 0, inPull = 0, inTight = 0;
+            double expWeight = 0.0;
+            bool lethalOverLvlNear = false;
             for (int j = 0; j < nMons; j++) {
                 float dm = hypotf((float)(c.x - mons[j].x), (float)(c.y - mons[j].y));
-                if (dm <= spotRad + 0.5f) inRad++;
-                if (dm <= 3.8f) inTight++;
-            }
-            if (inRad >= 2) {
-                rolRecordHybridSpotSample(curMapIdx, c, inRad, now);
-                if (inRad >= 3) {
-                    recordDenseMonsterObservation(curMapIdx, c, inRad, now);
+                if (dm <= pullRad) {
+                    if (enforceLowLvlCluster && mons[j].lvl > maxSafeClusterLvl + 4 && dm <= 8.5f) {
+                        lethalOverLvlNear = true;
+                        break;
+                    }
+                    inPull++;
+                    if (dm <= coreRad) inCore++;
+                    if (dm <= 4.2f) inTight++;
+                    if (cfg.heroLevel > 0 && mons[j].lvl > 0) {
+                        int diffL = mons[j].lvl - (int)cfg.heroLevel;
+                        if (diffL >= -8 && diffL <= 12) expWeight += 1.35;
+                        else if (diffL >= -18) expWeight += 1.00;
+                        else expWeight += 0.45; // Quái quá yếu ít EXP -> giảm trọng số để không cắm nhầm rìa quái nhỏ
+                    } else {
+                        expWeight += 1.0;
+                    }
                 }
-                double sc = (double)inRad * 100.0 + (double)inTight * 25.0 - (double)wallPen * 4.0;
+            }
+            if (lethalOverLvlNear) continue;
+
+            int effPackCnt = MAX(inCore, MIN(inPull, inCore + ((inPull >= inCore + 2 && inCore >= 3) ? 1 : 0)));
+            if (effPackCnt >= 2) {
+                rolRecordHybridSpotSample(curMapIdx, c, effPackCnt, now);
+                if (inCore >= 4 || inPull >= 5) {
+                    recordDenseMonsterObservation(curMapIdx, c, effPackCnt, now);
+                }
+                double sc = (double)inCore * 135.0 + (double)inPull * 55.0 + expWeight * 65.0 + (double)inTight * 28.0 - (double)wallPen * 5.0;
                 if (sc > bestSc) {
                     bestSc = sc;
-                    bestCnt = inRad;
+                    bestCnt = effPackCnt;
                     bestAnchor = c;
                 }
             }
@@ -27722,8 +27801,10 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
     }
     bool useDevias3Zones = isDk || (effPreset == 2);
 
-    // 1. Thu thập quái sống & người chơi khác từ NpcManager (trong AOI hiện tại)
-    struct { int x; int y; } liveMons[128];
+    // 1. Thu thập quái sống (kèm level quái để ưu tiên ổ nhiều EXP/ngọc) & người chơi khác từ NpcManager (trong AOI hiện tại)
+    int maxSafePickLvl = 999, pickArmorPcs = 5;
+    bool enforceLowLvlPick = (bootstrap != NULL) && getLowLevelFarmerMaxSafeMonLevel(bootstrap, cfg, &maxSafePickLvl, &pickArmorPcs);
+    struct { int x; int y; int lvl; } liveMons[128];
     int nMons = 0;
     struct { int x; int y; } otherPlayers[64];
     int nPlrs = 0;
@@ -27769,18 +27850,16 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
                             if (effPreset == 14 && (tx < 124 || ty > 132)) continue;
                             if (effPreset == 15 && (tx > 132 || ty > 132)) continue;
                         }
-                        if (nMons < 128) { liveMons[nMons].x = tx; liveMons[nMons].y = ty; nMons++; }
+                        int mType = NpcManager_MonTypeOf ? NpcManager_MonTypeOf(npcMgr, k) : *(int *)((uintptr_t)npc + 0xd4);
+                        int mLvl = (mType >= 0) ? getMonsterLevelByType(mType) : 0;
+                        if (nMons < 128) { liveMons[nMons].x = tx; liveMons[nMons].y = ty; liveMons[nMons].lvl = mLvl; nMons++; }
                     }
                 }
             }
         }
     }
 
-    // 2. Gom ứng viên chất lượng cao:
-    // (a) Tâm cụm quái sống thực tế trong AOI (>= 2-6 con trong bán kính Helper)
-    // (b) Các bãi đông quái đã quan sát thực địa trong lúc đi tuần tra (s_hybridObservedSpots)
-    // (c) Lịch sử hotspot mật độ cao (s_learnedHotspots >= 3.0)
-    // (d) Waypoints chuẩn của toàn bộ phân khu
+    // 2. Gom ứng viên chất lượng cao (ưu tiên tuyệt đối các ổ quái dày >= 4-9 con trong tầm săn mở rộng):
     TileCoord cands[160];
     int nCands = 0;
     auto pushUniqueCand = [&](TileCoord pt) {
@@ -27798,20 +27877,22 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
         cands[nCands++] = pt;
     };
 
-    float spotRadius = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (float)cfg.farmRadius : 6.0f;
+    bool isMazePick = (targetMapIdx == 1 || targetMapIdx == 4);
+    float coreRadius = isMazePick ? 8.0f : 9.0f;
+    float pullRadius = isMazePick ? 10.0f : 12.5f;
 
-    // (a) Cụm quái sống trong AOI (lấy cả trọng tâm cụm & vị trí sát từng con quái đông kề nhau)
+    // (a) Cụm quái sống trong AOI (lấy trọng tâm các bầy đông >= 3 con)
     for (int m = 0; m < nMons; m++) {
         int nearCnt = 0, sumX = 0, sumY = 0;
         for (int j = 0; j < nMons; j++) {
             float dm = hypotf((float)(liveMons[m].x - liveMons[j].x), (float)(liveMons[m].y - liveMons[j].y));
-            if (dm <= spotRadius + 1.2f) { nearCnt++; sumX += liveMons[j].x; sumY += liveMons[j].y; }
+            if (dm <= coreRadius + 1.5f) { nearCnt++; sumX += liveMons[j].x; sumY += liveMons[j].y; }
         }
-        if (nearCnt >= 2) {
+        if (nearCnt >= 3) {
             TileCoord cen = { sumX / nearCnt, sumY / nearCnt };
             if (bootstrap) cen = SafeAStar::snapToWalkable(bootstrap, cen);
             pushUniqueCand(cen);
-            if (nearCnt >= 3) {
+            if (nearCnt >= 4) {
                 TileCoord mTile = { liveMons[m].x, liveMons[m].y };
                 if (bootstrap) mTile = SafeAStar::snapToWalkable(bootstrap, mTile);
                 pushUniqueCand(mTile);
@@ -27819,10 +27900,10 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
         }
     }
 
-    // (b) Bãi quái đông đã ghi nhận thực tế trong lúc tuần tra
+    // (b) Bãi quái đông đã ghi nhận thực tế trong lúc tuần tra (ưu tiên bãi peak >= 4 hoặc EMA >= 3.2)
     for (int i = 0; i < s_hybridObservedCount; i++) {
         if (s_hybridObservedSpots[i].mapIdx == targetMapIdx &&
-            s_hybridObservedSpots[i].peakMons >= 3 &&
+            (s_hybridObservedSpots[i].peakMons >= 4 || s_hybridObservedSpots[i].emaMons >= 3.2f) &&
             now >= s_hybridObservedSpots[i].crowdedUntil &&
             (now - s_hybridObservedSpots[i].lastSeenAt <= 1800.0)) {
             pushUniqueCand(s_hybridObservedSpots[i].coord);
@@ -27834,7 +27915,8 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
     pthread_mutex_lock(&s_hotspotsMutex);
     for (int h = 0; h < s_learnedHotspotCount; h++) {
         if (s_learnedHotspots[h].mapId == targetMapIdx &&
-            (s_learnedHotspots[h].densityScore >= 2.8f || s_learnedHotspots[h].waveCount >= 2) &&
+            (s_learnedHotspots[h].densityScore >= 3.4f ||
+             (s_learnedHotspots[h].waveCount >= 3 && s_learnedHotspots[h].peakDensity >= 3.8f)) &&
             now >= s_learnedHotspots[h].crowdedUntil) {
             pushUniqueCand(s_learnedHotspots[h].coord);
         }
@@ -27902,13 +27984,30 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
         }
         if (competitorsNear > 0) continue;
 
-        int monNear = 0;
+        int coreMons = 0;
+        int pullMons = 0;
         int closeMon = 0;
+        double expFitBonus = 0.0;
+        bool hasLethalBoss = false;
         for (int m = 0; m < nMons; m++) {
             float dm = hypotf((float)(c.x - liveMons[m].x), (float)(c.y - liveMons[m].y));
-            if (dm <= spotRadius + 0.6f) monNear++;
-            if (dm <= 3.8f) closeMon++;
+            if (dm <= pullRadius) {
+                if (enforceLowLvlPick && liveMons[m].lvl > maxSafePickLvl + 4 && dm <= 8.5f) {
+                    hasLethalBoss = true;
+                    break;
+                }
+                pullMons++;
+                if (dm <= coreRadius + 0.5f) coreMons++;
+                if (dm <= 4.2f) closeMon++;
+                if (cfg.heroLevel > 0 && liveMons[m].lvl > 0) {
+                    int diffL = liveMons[m].lvl - (int)cfg.heroLevel;
+                    if (diffL >= -8 && diffL <= 12) expFitBonus += 95.0;
+                    else if (diffL < -18) expFitBonus -= 55.0;
+                }
+            }
         }
+        if (hasLethalBoss) continue;
+        int monNear = MAX(coreMons, MIN(pullMons, coreMons + ((pullMons >= coreMons + 2 && coreMons >= 3) ? 1 : 0)));
 
         // Tra cứu mật độ quái đã quan sát khi tuần tra & lịch sử hotspot tại điểm này
         int obsPeak = 0;
@@ -27917,7 +28016,7 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
         for (int o = 0; o < s_hybridObservedCount; o++) {
             if (s_hybridObservedSpots[o].mapIdx != targetMapIdx) continue;
             float dObs = hypotf((float)(c.x - s_hybridObservedSpots[o].coord.x), (float)(c.y - s_hybridObservedSpots[o].coord.y));
-            if (dObs <= 7.0f) {
+            if (dObs <= 8.5f) {
                 if (now < s_hybridObservedSpots[o].crowdedUntil) { obsCrowded = true; break; }
                 if (now - s_hybridObservedSpots[o].lastSeenAt <= 1800.0) {
                     if (s_hybridObservedSpots[o].peakMons > obsPeak) obsPeak = s_hybridObservedSpots[o].peakMons;
@@ -27934,7 +28033,7 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
         for (int h = 0; h < s_learnedHotspotCount; h++) {
             if (s_learnedHotspots[h].mapId != targetMapIdx) continue;
             float dh = hypotf((float)(c.x - s_learnedHotspots[h].coord.x), (float)(c.y - s_learnedHotspots[h].coord.y));
-            if (dh <= 7.5f) {
+            if (dh <= 8.5f) {
                 if (now < s_learnedHotspots[h].crowdedUntil) { histCrowded = true; break; }
                 if (s_learnedHotspots[h].densityScore > histScore) histScore = s_learnedHotspots[h].densityScore;
                 if (s_learnedHotspots[h].peakDensity > histPeak) histPeak = s_learnedHotspots[h].peakDensity;
@@ -27946,40 +28045,47 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
         float dHero = (curMap == targetMapIdx && cfg.currentCoord.x > 0)
             ? hypotf((float)(c.x - cfg.currentCoord.x), (float)(c.y - cfg.currentCoord.y))
             : 999.0f;
-        bool insideLiveAoi = (curMap == targetMapIdx && dHero <= 19.5f);
+        bool insideLiveAoi = (curMap == targetMapIdx && dHero <= 18.5f);
         int estDensity = insideLiveAoi ? monNear : MAX(monNear, MAX(obsPeak, (int)lroundf(fmaxf(histScore, histPeak * 0.85f))));
 
-        if (requireLiveMonsters && estDensity < 2) {
+        if (requireLiveMonsters && estDensity < 3) {
             continue;
         }
 
-        double sc = (double)arc4random_uniform(110);
-        if (monNear >= 5) {
-            sc += 3650.0 + (double)MIN(monNear, 8) * 240.0 + (double)closeMon * 90.0;
+        double sc = (double)arc4random_uniform(110) + expFitBonus;
+        if (monNear >= 6) {
+            sc += 5400.0 + (double)MIN(monNear, 10) * 260.0 + (double)closeMon * 95.0;
+        } else if (monNear == 5) {
+            sc += 4550.0 + (double)closeMon * 90.0;
         } else if (monNear == 4) {
-            sc += 3100.0 + (double)closeMon * 85.0;
+            sc += 3700.0 + (double)closeMon * 85.0;
         } else if (monNear == 3) {
-            sc += 2450.0 + (double)closeMon * 75.0;
+            sc += 2100.0 + (double)closeMon * 70.0;
         } else if (monNear == 2) {
-            sc += 920.0 + (double)closeMon * 45.0;
+            // Bãi trong tầm nhìn chỉ lác đác 2 con quái -> phạt điểm để không đứng cắm lì lãng phí thời gian!
+            sc += insideLiveAoi ? -650.0 : 520.0;
         } else if (insideLiveAoi) {
             // Đang nhìn thấy trực tiếp trong AOI mà chỉ có 0-1 con quái -> loại trừ bãi vắng quái!
-            sc -= 1600.0;
+            sc -= 2400.0;
         }
 
         if (!insideLiveAoi) {
             // Điểm ngoài tầm nhìn AOI hiện tại: chấm theo mật độ & tần suất hồi quái liên tục nhiều đợt đã nghiên cứu!
-            if (obsPeak >= 4) {
-                sc += 2450.0 + (double)MIN(obsPeak, 8) * 210.0 + (double)obsEma * 150.0;
+            if (obsPeak >= 5) {
+                sc += 3250.0 + (double)MIN(obsPeak, 10) * 230.0 + (double)obsEma * 185.0;
+            } else if (obsPeak == 4) {
+                sc += 2600.0 + (double)obsEma * 165.0;
             } else if (obsPeak == 3) {
-                sc += 1920.0 + (double)obsEma * 140.0;
+                sc += 1650.0 + (double)obsEma * 130.0;
+            } else if (histScore >= 3.8f) {
+                sc += 2150.0 + (double)MIN(histScore, 8.5f) * 185.0;
             } else if (histScore >= 3.2f) {
-                sc += 1560.0 + (double)MIN(histScore, 7.5f) * 165.0;
+                sc += 1450.0 + (double)MIN(histScore, 7.5f) * 150.0;
             }
-            sc += (double)MIN(histWaves, 12) * 145.0 + (double)fminf(histPeak, 8.0f) * 85.0;
+            sc += (double)MIN(histWaves, 14) * 155.0 + (double)fminf(histPeak, 9.0f) * 90.0;
         } else {
             // Cộng thêm điểm ổn định nếu bãi hiện tại vừa đông quái vừa có lịch sử hồi quái dày liên tục!
-            sc += (double)obsEma * 125.0 + (double)MIN(histScore, 7.0f) * 85.0 + (double)MIN(histWaves, 10) * 110.0;
+            sc += (double)obsEma * 135.0 + (double)MIN(histScore, 8.0f) * 95.0 + (double)MIN(histWaves, 12) * 120.0;
         }
 
         // Tránh ngủ trùng lại đúng bãi của đêm hôm trước (mỗi đêm đổi ổ quái đông khác)
@@ -28281,7 +28387,8 @@ static void populateLevelPatrolPreset(ROLSettings *cfg, int presetIndex) {
     cfg.selectedLevelPreset = idx;
     cfg.usePingPongPatrol = NO;
     cfg.patrolMicroRadius = 0;
-    int rad = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (int)cfg.farmRadius : 6;
+    int rad = (cfg.farmRadius >= 3 && cfg.farmRadius <= 15) ? (int)cfg.farmRadius : 12;
+    if (cfg.isFarmer && rad < 12) rad = 12;
     cfg.farmRadius = rad;
     cfg.enableMuHelper = YES;
     cfg.recentMarkedSpot = cfg.targetSpot;
@@ -37806,7 +37913,7 @@ static void hook_GameBootstrap_Update(void *self) {
     if (now - s_lastTelemetrySnapshot >= 1.0) {
         s_lastTelemetrySnapshot = now;
         ROLSettings *sCfg = [ROLSettings shared];
-        s_cachedMonstersNear = (self ? MAX((GameBootstrap_HelperMonstersNear ? GameBootstrap_HelperMonstersNear(self) : 0), scanMonstersNearHero(self, sCfg.currentCoord, 8.0f, NULL, NULL)) : 0);
+        s_cachedMonstersNear = (self ? MAX((GameBootstrap_HelperMonstersNear ? GameBootstrap_HelperMonstersNear(self) : 0), scanMonstersNearHero(self, sCfg.currentCoord, 13.0f, NULL, NULL)) : 0);
         s_cachedAttackersNear = (self && GameBootstrap_HelperAttackersNear ? GameBootstrap_HelperAttackersNear(self) : 0);
         s_cachedMonsterDesc = getTargetMonsterDescription(self);
         s_cachedBatterySaverActive = (BatterySaver_get_Active ? BatterySaver_get_Active() : false);
@@ -40743,27 +40850,27 @@ run_main_fsm:
             float distToFinalDest = hypotf((float)(cfg.currentCoord.x - effectiveSpot.x), (float)(cfg.currentCoord.y - effectiveSpot.y));
             float arriveEuclid = (cfg.combatMode == 0) ? 2.5f : 4.5f;
 
-            // Khi đang chạy tới bãi để cắm MU Helper: nếu đến gần (<= 28 ô) mà thấy cụm quái đông hơn (>= 3 con, trống người) ngay cạnh thì ghim luôn tâm cụm quái đó!
+            // Khi đang chạy tới bãi để cắm MU Helper: nếu đến gần (<= 30 ô) mà thấy cụm quái đông thực sự (>= 4 con, trống người) ngay cạnh thì ghim luôn tâm cụm quái đó!
             static TileCoord s_refinedForAnchor = {0, 0};
             static NSTimeInterval s_refinedAt = 0;
             if (!s_manualGotoActive && cfg.isFarmer && cfg.combatMode == 0 && samePhysicalMap && !inTownSafe && !inSafeZone &&
-                distToFinalDest <= 28.0f &&
-                ((s_refinedForAnchor.x != effectiveSpot.x || s_refinedForAnchor.y != effectiveSpot.y) || (now - s_refinedAt >= 14.0))) {
+                distToFinalDest <= 30.0f &&
+                ((s_refinedForAnchor.x != effectiveSpot.x || s_refinedForAnchor.y != effectiveSpot.y) || (now - s_refinedAt >= 12.0))) {
                 s_refinedForAnchor = effectiveSpot;
                 s_refinedAt = now;
                 TileCoord aoiAnchor = {0, 0};
                 int aoiMons = 0, aoiComp = 0;
                 observeLiveDenseClustersInAoi(self, cfg, curMapIdx, (int)cfg.selectedLevelPreset, now, &aoiAnchor, &aoiMons, &aoiComp);
-                int curAnchorMonCnt = scanMonstersNearHero(self, effectiveSpot, MAX((float)cfg.farmRadius + 0.8f, 6.8f), NULL, NULL);
-                if (aoiAnchor.x > 0 && aoiMons >= 3 && aoiMons > curAnchorMonCnt) {
+                int curAnchorMonCnt = scanMonstersNearHero(self, effectiveSpot, 9.5f, NULL, NULL);
+                if (aoiAnchor.x > 0 && aoiMons >= 4 && aoiMons > curAnchorMonCnt) {
                     float dNew = hypotf((float)(aoiAnchor.x - effectiveSpot.x), (float)(aoiAnchor.y - effectiveSpot.y));
-                    if (dNew >= 2.0f && dNew <= 32.0f) {
+                    if (dNew >= 2.0f && dNew <= 34.0f) {
                         cfg.targetSpot = aoiAnchor;
                         cfg.recentMarkedSpot = aoiAnchor;
                         effectiveSpot = aoiAnchor;
                         distToFinalDest = hypotf((float)(cfg.currentCoord.x - effectiveSpot.x), (float)(cfg.currentCoord.y - effectiveSpot.y));
                         [cfg save];
-                        ROL_Log(@"[ROLAuto SpotScan] 🔎 Thấy ngay ổ %d quái trống người tại (%d, %d) (điểm cũ %d) -> Chốt luôn tâm cắm MU Helper!",
+                        ROL_Log(@"[ROLAuto SpotScan] 🔎 Thấy ngay ổ %d quái đông trống người tại (%d, %d) (điểm cũ %d) -> Chốt luôn tâm cắm MU Helper!",
                                 aoiMons, aoiAnchor.x, aoiAnchor.y, curAnchorMonCnt);
                     }
                 }
@@ -41050,7 +41157,7 @@ run_main_fsm:
                 initDropCandidate(&navBestItem);
                 initDropCandidate(&navBestMoney);
                 int navImmPicked = 0;
-                scanGroundDrops(self, cfg.currentCoord, 14.0f, &navBestItem, &navBestMoney, &navImmPicked);
+                scanGroundDrops(self, cfg.currentCoord, 18.5f, &navBestItem, &navBestMoney, &navImmPicked);
                 if (rolExecutePriorityDropWalk(self, cfg, now, &navBestItem, &navBestMoney, (TileCoord){0, 0}, 999.0f, navCriticalDanger)) {
                     s_navCoordChangeTime = now;
                     setAutoAttackTarget(self, -1, false);
@@ -41086,11 +41193,11 @@ run_main_fsm:
                 // Farmer chạy từ bãi này sang bãi kia: chủ động quét rộng quái trên đường để vừa đi vừa đánh!
                 float navScanRadius = 0.0f;
                 if (heroNavUnderAtk || attackersNear > 0) {
-                    navScanRadius = isHeroUsingBow(self) ? 8.5f : 6.0f;
+                    navScanRadius = isHeroUsingBow(self) ? 12.0f : 8.5f;
                 } else if (!chainStridePause && cfg.isFarmer && !s_manualGotoActive) {
-                    navScanRadius = isHeroUsingBow(self) ? 8.0f : 6.0f;
+                    navScanRadius = isHeroUsingBow(self) ? 11.5f : 8.5f;
                 } else if (!chainStridePause && cfg.heroLevel > 0 && cfg.heroLevel < 35) {
-                    navScanRadius = 2.5f;
+                    navScanRadius = 3.5f;
                 }
 
                 int maxSafeNavLvl = 999, navArmorPcs = 5;
@@ -41414,6 +41521,7 @@ run_main_fsm:
                             cfg.targetMapName, s_postSettleBatteryDelaySec);
                 }
             }
+            static int s_activeCampPeakMons = 0;
             if (isIpBeaconActiveNow()) {
                 if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
                     BatterySaver_Exit();
@@ -41508,8 +41616,10 @@ run_main_fsm:
                     ROL_Log(@"[ROLAuto HumanSim] ✨ Thao tác ngẫu nhiên sau khi ổn định bãi [%d/%d] tại (%d, %d)!",
                             s_postSettleActionsDone, s_postSettleActionsTarget, cfg.currentCoord.x, cfg.currentCoord.y);
                 }
-                // CHỈ BẬT SCREEN SAVER KHI MU HELPER ĐÃ CHẠY ỔN ĐỊNH LIÊN TỤC >= 5.0 GIÂY TẠI BÃI NGOÀI SAFEZONE!
-                bool helperStableReady = (hlpActiveNow && !inSafeZone && !inTownSafe &&
+                // CHỈ BẬT SCREEN SAVER KHI MU HELPER ĐÃ CHẠY ỔN ĐỊNH LIÊN TỤC >= 5.0 GIÂY TẠI BÃI ĐÔNG QUÁI (>= 3 CON) NGOÀI SAFEZONE!
+                bool spotDensityReadyForBs = (!cfg.isFarmer || isStationaryHighLevelFarmer(cfg) ||
+                                              s_nightSleepSpotLocked || s_activeCampPeakMons >= 3 || s_cachedMonstersNear >= 3);
+                bool helperStableReady = (hlpActiveNow && !inSafeZone && !inTownSafe && spotDensityReadyForBs &&
                                           s_helperContinuouslyActiveSince > 0 &&
                                           (now - s_helperContinuouslyActiveSince >= 5.0));
                 if (helperStableReady &&
@@ -41633,11 +41743,9 @@ run_main_fsm:
                                        ? hypotf((float)(cfg.currentCoord.x - validAnchor.x), (float)(cfg.currentCoord.y - validAnchor.y))
                                        : 999.0f;
                 
-                // MỞ RỘNG BÁN KÍNH CHO PHÉP BƯỚC RA NHẶT ĐỒ / ZEN XA:
-                // Cho phép bước ra xa đến (farmRadius + 16.0 ô, tối thiểu 28.0 ô) để nhặt đồ quý và Zen ở xa!
-                // Sau khi nhặt xong, bot sẽ tự động lùi về tâm bãi cắm (targetSpot).
-                // Chỉ reset khi thực sự bị lệch map hoặc bị đẩy văng quá xa (> 28.0 ô)
-                float maxAllowAnchorDrift = MAX((float)cfg.farmRadius + 16.0f, 28.0f);
+                // MỞ RỘNG BÁN KÍNH CHO PHÉP BƯỚC RA NHẶT NGỌC / ĐỒ QUÝ / ZEN TOÀN TẦM NHÌN:
+                // Cho phép bước ra xa đến (farmRadius + 20.0 ô, tối thiểu 34.0 ô) để nhặt sạch Ngọc & Đồ quý ở xa rồi quay về tâm bãi!
+                float maxAllowAnchorDrift = MAX((float)cfg.farmRadius + 20.0f, 34.0f);
                 if (distFromAnchor > maxAllowAnchorDrift) {
                     ensureHelperStopped(self);
                     releaseVirtualJoystick(self);
@@ -41682,6 +41790,8 @@ run_main_fsm:
                     static int s_curAnchorSampleCnt = 0;
                     static int s_curAnchorMonSum = 0;
                     static int s_curAnchorPeakMon = 0;
+                    static NSTimeInterval s_curAnchorArrivedAt = 0;
+                    static bool s_curAnchorDayVerified = false;
                     if (s_pureHelperLastMonSeen == 0 || s_lastPureSpotAnchor.x != validAnchor.x || s_lastPureSpotAnchor.y != validAnchor.y) {
                         s_pureHelperLastMonSeen = now;
                         s_pureHelperLastMultiMonSeen = now;
@@ -41692,24 +41802,34 @@ run_main_fsm:
                         s_curAnchorSampleCnt = 0;
                         s_curAnchorMonSum = 0;
                         s_curAnchorPeakMon = 0;
+                        s_activeCampPeakMons = 0;
+                        s_curAnchorArrivedAt = 0;
+                        s_curAnchorDayVerified = false;
                     }
 
-                    // Kiểm tra mật độ quái liên tục quanh bãi (phân biệt bãi 2-3+ quái ra đều với góc cụt chỉ 0-1 con!)
+                    // Kiểm tra mật độ quái liên tục quanh bãi trong bán kính săn mở rộng tối đa (13 ô map mở / 10.5 ô map mê cung):
                     int spotMonNear = 0;
                     int spotAtkNear = 0;
                     @try {
                         if (GameBootstrap_HelperMonstersNear) spotMonNear = GameBootstrap_HelperMonstersNear(self);
                         if (GameBootstrap_HelperAttackersNear) spotAtkNear = GameBootstrap_HelperAttackersNear(self);
                     } @catch (id ex) {}
-                    float checkMonRng = MAX((float)cfg.farmRadius + 1.5f, 8.5f);
-                    if (now - s_lastPureDensityScan >= 1.5 || spotMonNear == 0) {
+                    bool isMazePureMap = (curMapIdx == 1 || curMapIdx == 4);
+                    float checkMonRng = isMazePureMap ? 10.5f : 13.0f;
+                    if (now - s_lastPureDensityScan >= 1.2 || spotMonNear == 0) {
                         s_lastPureDensityScan = now;
                         s_cachedAnchorMonCount = scanMonstersNearHero(self, validAnchor, checkMonRng, NULL, NULL);
                     }
                     int effectiveMonCnt = MAX(s_cachedAnchorMonCount, MAX(spotMonNear, spotAtkNear));
+                    if (distFromAnchor <= 8.5f) {
+                        if (s_curAnchorArrivedAt == 0) s_curAnchorArrivedAt = now;
+                        if (effectiveMonCnt > s_curAnchorPeakMon) s_curAnchorPeakMon = effectiveMonCnt;
+                        s_activeCampPeakMons = s_curAnchorPeakMon;
+                    }
                     bool isPlrAtk = (player && PlayerController_get_IsAttacking ? PlayerController_get_IsAttacking(player) : false);
                     bool hasMonNow = (effectiveMonCnt > 0 || isPlrAtk || isHeroActivelyTakingDamage());
-                    bool hasDenseMonNow = (effectiveMonCnt >= 2);
+                    // Ban ngày chỉ coi là bãi đông quái khi có >= 3 quái cùng lúc (chế độ ngủ đêm giữ >= 2 để ngủ liền mạch)
+                    bool hasDenseMonNow = (canNightSleepSpot || s_nightSleepSpotLocked) ? (effectiveMonCnt >= 2) : (effectiveMonCnt >= 3);
                     if (hasMonNow) {
                         s_pureHelperLastMonSeen = now;
                     }
@@ -41746,12 +41866,27 @@ run_main_fsm:
                         static int s_cachedSpotCompCount = 0;
                         bool verifyFailedLeave = false;
                         bool verifyCrowdedFail = false;
+                        // Kiểm định nhanh 20s ngay khi vừa tới bãi cắm ban ngày: nếu bãi thực tế chỉ có < 3 quái (0-2 con lác đác) thì RỜI NGAY đi tìm ổ quái đông >= 4-8 con!
+                        if (!canNightSleepSpot && !s_nightSleepSpotLocked && !s_nightSleepVerifyPending &&
+                            !s_curAnchorDayVerified && s_curAnchorArrivedAt > 0 && (now - s_curAnchorArrivedAt >= 20.0)) {
+                            s_curAnchorDayVerified = true;
+                            if (s_curAnchorPeakMon < 3) {
+                                verifyFailedLeave = true;
+                                ROL_Log(@"[ROLAuto SpotVerify] ⚡ Kiểm tra 20s đầu tại (%d,%d) chỉ thấy tối đa %d quái (< 3 con) -> Không đứng cắm tại bãi thưa, chuyển đi săn ổ quái đông!",
+                                        validAnchor.x, validAnchor.y, s_curAnchorPeakMon);
+                            } else {
+                                ROL_Log(@"[ROLAuto SpotVerify] ✅ Xác nhận bãi (%d,%d) đông quái (peak=%d con trong 20s đầu) -> Giữ MU Helper cày EXP & săn Ngọc!",
+                                        validAnchor.x, validAnchor.y, s_curAnchorPeakMon);
+                            }
+                        }
                         if (now - s_lastSpotCompScan >= 2.0) {
                             s_lastSpotCompScan = now;
                             s_cachedSpotCompCount = countCompetingPlayersInArea(self, 10, false, NULL, NULL);
-                            if (s_cachedSpotCompCount == 0 && effectiveMonCnt >= 2) {
+                            if (s_cachedSpotCompCount == 0 && effectiveMonCnt >= 3) {
                                 rolRecordHybridSpotSample(curMapIdx, validAnchor, effectiveMonCnt, now);
-                                recordDenseMonsterObservation(curMapIdx, validAnchor, effectiveMonCnt, now);
+                                if (effectiveMonCnt >= 4) {
+                                    recordDenseMonsterObservation(curMapIdx, validAnchor, effectiveMonCnt, now);
+                                }
                             }
                             if (canNightSleepSpot && !s_nightSleepSpotLocked && s_nightSleepVerifyPending && distFromAnchor <= 6.5f) {
                                 if (s_nightSleepVerifyAnchor.x != validAnchor.x || s_nightSleepVerifyAnchor.y != validAnchor.y) {
@@ -41872,9 +42007,9 @@ run_main_fsm:
 
                             const char *switchWhy = helperTimerDone ? "hết phiên cắm Helper" :
                                                     (verifyCrowdedFail ? "kiểm tra bãi bị KS" :
-                                                    (verifyFailedLeave ? "kiểm tra bãi thưa quái" :
+                                                    (verifyFailedLeave ? "bãi chưa đủ đông (<3 quái)" :
                                                     (crowdedTooLong ? "có người KS" :
-                                                    (emptyTooLong ? "bãi vắng quái" : "bãi ít quái <2 con"))));
+                                                    (emptyTooLong ? "bãi vắng quái" : "bãi thưa <3 quái"))));
                             g_statusText = [NSString stringWithFormat:@"🗺️ Tuần tra dạo bãi (%s, ~%.1fp)...", rolCircadianPhaseName(bioToPatrol.phase), s_hybridPhaseDurationSec / 60.0];
                             ROL_Log(@"[ROLAuto HybridCycle] 🔄 Rời bãi (%d,%d) [%s | %s] -> Chuyển sang pha TUẦN TRA %.2f phút (%.1fs, dir=%d, màn hình giảm sáng tối đa)!",
                                     validAnchor.x, validAnchor.y, switchWhy, rolCircadianPhaseName(bioToPatrol.phase),
@@ -41885,18 +42020,18 @@ run_main_fsm:
                     }
 
                     bool walkingForDrop = false;
-                    // Khi MU Helper đang bật: trong tầm ObtainRange (<= spotRange) để HelperTryLoot gốc tự nhặt 100%;
-                    // Nếu có Ngọc / Đồ quý / Orb chưa học / Đồ Q150 / Imp-Horn (<5) / Đồ tốt hơn (Tier >= 3) rớt NGOÀI tầm ObtainRange (6.3..13.0 ô),
-                    // chờ 1.1..1.8s phản xạ tự nhiên rồi tạm ngắt Helper bước ra nhặt để tuyệt đối không bỏ sót!
+                    // Khi MU Helper đang bật: ObtainRange đã mở rộng tối đa 12..13 ô để HelperTryLoot gốc tự gom đồ/Zen mượt mà;
+                    // Đồng thời quét toàn bộ tầm nhìn 18.5 ô cho Ngọc (Tier 4) & Đồ quý / Orb / Q150 / Imp-Horn / Đồ nâng cấp (Tier 3):
+                    // - Nếu rớt ngoài ObtainRange (12.5..18.5 ô): phản xạ nhanh 0.42..0.78s (Ngọc) bước ra nhặt sạch rồi bật lại Helper ngay!
+                    // - Nếu rớt trong ObtainRange (2.15..12.5 ô) nhưng quá 1.1..1.6s mà Helper gốc chưa khoá nhặt (_pendingPickup != key): chủ động bước tới nhặt luôn, 0% bỏ sót!
                     bool helperOnNow = isHelperActive(self);
                     if (cfg.lootMode != 2 && !(cfg.highLevelGrassAuto && cfg.heroLevel >= 80)) {
                         ROLDropCandidate bestItem, bestMoney;
                         initDropCandidate(&bestItem);
                         initDropCandidate(&bestMoney);
                         int immPicked = 0;
-                        int *pImmOut = helperOnNow ? NULL : &immPicked;
-                        float hlpObtainRng = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (float)cfg.farmRadius : 6.0f;
-                        scanGroundDrops(self, cfg.currentCoord, 13.0f, &bestItem, &bestMoney, pImmOut);
+                        float hlpObtainRng = isMazePureMap ? 12.0f : 13.0f;
+                        scanGroundDrops(self, cfg.currentCoord, 18.5f, &bestItem, &bestMoney, &immPicked);
 
                         ROLDropCandidate *farDrop = NULL;
                         bool itemInBound = (bestItem.key >= 0 &&
@@ -41906,7 +42041,7 @@ run_main_fsm:
 
                         if (helperOnNow) {
                             int hlpPendKey = (g_offset_pendingPickup > 0) ? *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) : -1;
-                            if (itemInBound && bestItem.tier >= 3 && bestItem.dist > hlpObtainRng + 0.35f && hlpPendKey != bestItem.key) {
+                            if (itemInBound && bestItem.tier >= 3 && hlpPendKey != bestItem.key) {
                                 farDrop = &bestItem;
                             }
                         } else {
@@ -41926,11 +42061,14 @@ run_main_fsm:
                                 s_spotLootWalkSince = 0;
                                 s_spotLootMinDist = farDrop->dist;
                             }
+                            bool outsideHelperObtain = (farDrop->dist > hlpObtainRng + 0.35f);
                             double graceDelay = helperOnNow
-                                ? rolHumanRand(1.10, 1.85)
+                                ? (outsideHelperObtain
+                                    ? ((farDrop->tier >= 4) ? rolHumanRand(0.42, 0.78) : rolHumanRand(0.70, 1.15))
+                                    : ((farDrop->tier >= 4) ? rolHumanRand(1.10, 1.55) : rolHumanRand(1.45, 2.05)))
                                 : (s_cachedInParty
                                     ? ((farDrop->tier >= 2) ? 0.08 : 0.16)
-                                    : ((farDrop->tier >= 2) ? 0.12 : 0.22));
+                                    : ((farDrop->tier >= 2) ? 0.10 : 0.20));
                             if (now - s_spotLootSeenAt >= graceDelay) {
                                 if (s_spotLootWalkSince == 0) {
                                     s_spotLootWalkSince = now;
@@ -41973,11 +42111,11 @@ run_main_fsm:
                         // Tuyệt đối không kéo nhân vật về tâm bãi khi MU Helper đang chủ động bước ra nhặt đồ/Zen (_pendingPickup >= 0)!
                         int helperPendingPickup = (g_offset_pendingPickup > 0) ? *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) : -1;
                         bool helperPickingDrop = (isHelperActive(self) && helperPendingPickup >= 0);
-                        float spotRad = (cfg.farmRadius >= 3 && cfg.farmRadius <= 10) ? (float)cfg.farmRadius : 6.0f;
+                        float spotRad = isMazePureMap ? 10.0f : MAX(((cfg.farmRadius >= 3 && cfg.farmRadius <= 15) ? (float)cfg.farmRadius : 12.0f), 12.0f);
                         double returnWaitSec = (!cfg.isFarmer || isSuperVipAccount(cfg)) ? 8.0 : 10.0;
                         float returnDriftMin = (!cfg.isFarmer || isSuperVipAccount(cfg)) ? 4.0f : (spotRad + 1.5f);
                         bool noMonForWait = (s_pureHelperLastMonSeen > 0 && (now - s_pureHelperLastMonSeen >= returnWaitSec));
-                        float gentleReturnDist = MAX(spotRad + 6.0f, 14.0f);
+                        float gentleReturnDist = MAX(spotRad + 5.0f, 17.5f);
                         if (!helperPickingDrop && ((noMonForWait && distFromAnchor > returnDriftMin) || distFromAnchor > gentleReturnDist)) {
                             stopHelperOnlyIfActive(self);
                             stepTowardsTarget(self, cfg.currentCoord, validAnchor);
@@ -42034,7 +42172,7 @@ run_main_fsm:
                 // ==============================================================================
                 // CHẾ ĐỘ 1: TUẦN TRA & CHIẾN ĐẤU TRONG BÁN KÍNH QUANH BÃI (3, 6, 9, 12 Ô)
                 // ==============================================================================
-                int radius = (cfg.farmRadius > 0) ? (int)cfg.farmRadius : 6;
+                int radius = (cfg.farmRadius >= 3 && cfg.farmRadius <= 15) ? (int)cfg.farmRadius : 12;
                 float dxCenter = (float)(cfg.currentCoord.x - cfg.targetSpot.x);
                 float dyCenter = (float)(cfg.currentCoord.y - cfg.targetSpot.y);
                 float distFromCenter = sqrtf(dxCenter * dxCenter + dyCenter * dyCenter);
@@ -42070,8 +42208,8 @@ run_main_fsm:
                 static int s_radiusTrackedKey = -1;
                 static NSTimeInterval s_radiusTrackedSince = 0;
 
-                float scanRange = MAX((float)radius + 4.0f, isHeroUsingBow(self) ? 14.5f : 12.0f);
-                float lootWalkRange = 15.0f;
+                float scanRange = MAX((float)radius + 4.5f, isHeroUsingBow(self) ? 16.5f : 15.0f);
+                float lootWalkRange = 18.5f;
                 NSString *radLabel = [NSString stringWithFormat:@"Diệt quái bán kính %d ô", radius];
 
                 if (tryRunPatrolCombatOrLoot(self, player, cfg, now, scanRange, lootWalkRange, radLabel,
@@ -42090,7 +42228,7 @@ run_main_fsm:
                     static float s_lastRadiusAngleRad = 0.0f;
                     static NSTimeInterval s_radiusStationStartTime = 0;
                     static double s_radiusNextTimeoutSec = 3.2;
-                    int r = MAX(2, MIN((int)cfg.farmRadius - 1, 8));
+                    int r = MAX(2, MIN((int)cfg.farmRadius - 1, 11));
                     auto pickRandomRadiusPoint = ^TileCoord(void) {
                         for (int tr = 0; tr < 6; tr++) {
                             // Đổi hướng ít nhất ±75 độ so với điểm vừa đi, kết hợp bán kính ngẫu nhiên 0.45r..1.0r -> không bao giờ đi hình chữ thập cố định!
@@ -42169,12 +42307,17 @@ run_main_fsm:
                                                       &s_lastAoiBestAnchor, &s_lastAoiBestMons, &s_lastAoiNearComp);
                     }
                     double patrolElapsed = now - s_hybridPhaseStart;
-                    double minSettleElapsed = canNightSleepPatrol ? fmin(16.0, s_hybridPhaseDurationSec * 0.35) : fmin(22.0, s_hybridPhaseDurationSec * 0.38);
-                    bool nearClusterVerifiedHotspot = (s_lastAoiBestAnchor.x > 0 && rolHasVerifiedContinuousHotspotNear(curMapPatrolH, s_lastAoiBestAnchor, now));
+                    double minSettleElapsed = canNightSleepPatrol ? fmin(16.0, s_hybridPhaseDurationSec * 0.35) : fmin(18.0, s_hybridPhaseDurationSec * 0.32);
+                    bool nearDenseVerifiedHotspot = (s_lastAoiBestAnchor.x > 0 &&
+                        rolHasDenseHotspotNear(curMapPatrolH, s_lastAoiBestAnchor, now,
+                                               canNightSleepPatrol ? 3.3f : 4.0f,
+                                               canNightSleepPatrol ? 2 : 3));
+                    // CHỈ DỪNG LẠI CẮM MU HELPER TẠI CHỖ KHI BẮT GẶP BÃI THỰC SỰ ĐÔNG QUÁI (>= 5 con sống, hoặc >= 4 con tại ổ hồi quái liên tục nhiều đợt, 0 người KS)!
+                    int reqOppSettleMons = canNightSleepPatrol ? (nearDenseVerifiedHotspot ? 3 : 4) : (nearDenseVerifiedHotspot ? 4 : 5);
                     bool opportunisticallySettleHere = (patrolElapsed >= minSettleElapsed &&
                                                         s_lastAoiBestAnchor.x > 0 && s_lastAoiNearComp == 0 &&
-                                                        s_lastAoiBestMons >= 2 &&
-                                                        hypotf((float)(s_lastAoiBestAnchor.x - cfg.currentCoord.x), (float)(s_lastAoiBestAnchor.y - cfg.currentCoord.y)) <= 10.5f);
+                                                        s_lastAoiBestMons >= reqOppSettleMons &&
+                                                        hypotf((float)(s_lastAoiBestAnchor.x - cfg.currentCoord.x), (float)(s_lastAoiBestAnchor.y - cfg.currentCoord.y)) <= 13.5f);
                     if (opportunisticallySettleHere || patrolElapsed >= s_hybridPhaseDurationSec) {
                         ROLCircadianBioProfile bioNow = getCircadianBioProfile(cfg);
                         // Ban ngày & tối cao điểm: thỉnh thoảng người chơi hứng thú dạo săn tiếp sang phân khu khác trước khi bật Helper (tắt hẳn khi tới giờ ngủ đêm VN)!
@@ -42198,15 +42341,29 @@ run_main_fsm:
                         } else {
                             s_spontaneousDayRoamStreak = 0;
                             int pickedMons = 0;
-                            bool allowCuratedFallback = (canNightSleepPatrol && s_hybridPatrolExtendCount >= 1);
+                            bool allowCuratedFallback = (canNightSleepPatrol && s_hybridPatrolExtendCount >= 2);
                             TileCoord pickedSpot = opportunisticallySettleHere
                                 ? rolHumanizeCampAnchorOffset(self, curMapPatrolH, s_lastAoiBestAnchor)
                                 : pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapPatrolH, (int)cfg.selectedLevelPreset, (TileCoord){0, 0}, 0.0f, !allowCuratedFallback, &pickedMons);
                             if (opportunisticallySettleHere) pickedMons = s_lastAoiBestMons;
 
-                            bool verifiedClusterSpot = (pickedSpot.x > 0 && rolHasVerifiedContinuousHotspotNear(curMapPatrolH, pickedSpot, now));
-                            int minReqMons = (verifiedClusterSpot || s_hybridPatrolExtendCount >= 2 || bioNow.phase == ROLCircDeepSleep || allowCuratedFallback) ? 2 : 3;
+                            bool isNightModeNow = (canNightSleepPatrol || bioNow.phase == ROLCircDeepSleep);
+                            bool verifiedClusterSpot = (pickedSpot.x > 0 &&
+                                rolHasDenseHotspotNear(curMapPatrolH, pickedSpot, now,
+                                                       isNightModeNow ? 3.3f : 3.9f,
+                                                       isNightModeNow ? 2 : 3));
+                            int minReqMons = 4;
+                            if (isNightModeNow) {
+                                minReqMons = (verifiedClusterSpot || s_hybridPatrolExtendCount >= 1 || allowCuratedFallback) ? 2 : 3;
+                            } else if (s_hybridPatrolExtendCount == 0) {
+                                minReqMons = 4; // Lượt đầu bắt buộc bãi >= 4 quái mới đứng cắm MU Helper!
+                            } else if (s_hybridPatrolExtendCount == 1) {
+                                minReqMons = verifiedClusterSpot ? 3 : 4;
+                            } else {
+                                minReqMons = (s_hybridPatrolExtendCount >= 4) ? 2 : 3;
+                            }
                             if (pickedSpot.x > 0 && pickedSpot.y > 0 && (pickedMons >= minReqMons || allowCuratedFallback)) {
+                                s_activeCampPeakMons = pickedMons;
                                 ROLHumanPersona hpCamp = getHumanPersona(cfg);
                                 rolRecordRecentCampedHelperSpot(curMapPatrolH, pickedSpot);
                                 s_hybridInHelperPhase = true;
@@ -42381,16 +42538,17 @@ run_main_fsm:
                     int stMaxSafeLvl = 0, stArmorPcs = 0;
                     bool stHitRun = getLowLevelFarmerMaxSafeMonLevel(self, cfg, &stMaxSafeLvl, &stArmorPcs);
                     bool stDanger = (stHitRun && s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5));
-                    int stMonsNear = scanMonstersNearHero(self, cfg.currentCoord, 6.8f, NULL, NULL);
+                    int stMonsNear = scanMonstersNearHero(self, cfg.currentCoord, 9.5f, NULL, NULL);
                     static NSTimeInterval s_cm2LastHelperMonAt = 0;
                     if (stMonsNear > 0 || hlpPicking) s_cm2LastHelperMonAt = now;
-                    bool keepHelperCamp = (isHelperActive(self) && (stMonsNear >= 1 || hlpPicking || (s_cm2LastHelperMonAt > 0 && now - s_cm2LastHelperMonAt < 1.8)));
-                    bool startHelperCamp = (distToCamp <= 5.2f && stMonsNear >= 2);
-                    if (!stDanger && (startHelperCamp || (distToCamp <= 7.2f && keepHelperCamp))) {
+                    bool keepHelperCamp = (isHelperActive(self) && (stMonsNear >= 1 || hlpPicking || (s_cm2LastHelperMonAt > 0 && now - s_cm2LastHelperMonAt < 1.5)));
+                    // Khi đi tuần tra: chỉ dừng chân bật MU Helper dọn cụm khi thực sự gặp bầy đông >= 4 con quái (1-3 con thì vừa lướt vừa giết cực nhanh không dừng chân!)
+                    bool startHelperCamp = (distToCamp <= 6.5f && stMonsNear >= 4);
+                    if (!stDanger && (startHelperCamp || (distToCamp <= 9.0f && keepHelperCamp))) {
                         s_helperCampAnchor = (s_humanActiveTarget.x > 0) ? s_humanActiveTarget : cfg.currentCoord;
                         configureHelperLootMode(self, true);
                         ensureHelperRunning(self);
-                        g_statusText = [NSString stringWithFormat:@"MU Helper dọn bãi Trạm [%d/%d] (%d quái)", s_patrolStationIdx + 1, numWps, stMonsNear];
+                        g_statusText = [NSString stringWithFormat:@"MU Helper dọn bầy đông Trạm [%d/%d] (%d quái)", s_patrolStationIdx + 1, numWps, stMonsNear];
                         s_humanProgressTime = now;
                         break;
                     } else if (isHelperActive(self)) {
@@ -42399,9 +42557,9 @@ run_main_fsm:
                 } else if (isHelperActive(self)) {
                     stopHelperOnlyIfActive(self);
                 }
-                // Với DK cận chiến cấp thấp ở Lorencia: giữ tầm quét gọn 10.2 ô để đánh gọn cụm quái trước mặt và lướt liên tục, không chạy ngược xa!
-                float patrolScanRange = cruisingForward ? 4.2f : (isFastMazeSweep ? (isHeroUsingBow(self) ? 11.5f : 9.5f) : (isHeroUsingBow(self) ? 16.0f : (isLowLvlLorDkSweep ? 10.2f : 12.0f)));
-                float patrolLootRange = cruisingForward ? 6.5f : (isFastMazeSweep ? 10.5f : (isLowLvlLorDkSweep ? 11.0f : MAX(patrolScanRange, 13.0f)));
+                // Mở tối đa tầm tìm quái (16.5 ô cung/phép, 15.0 ô cận chiến) & tầm quét nhặt Ngọc (18.5 ô toàn tầm nhìn AOI)!
+                float patrolScanRange = cruisingForward ? 4.5f : (isFastMazeSweep ? (isHeroUsingBow(self) ? 13.0f : 11.5f) : (isHeroUsingBow(self) ? 16.5f : (isLowLvlLorDkSweep ? 12.8f : 15.0f)));
+                float patrolLootRange = cruisingForward ? 8.5f : (isFastMazeSweep ? 14.5f : 18.5f);
                 bool inCombatOrLoot = tryRunPatrolCombatOrLoot(self, player, cfg, now, patrolScanRange, patrolLootRange, patrolLabel,
                                                              &s_lastPatrolMonsterSeen, &s_wasInPatrolCombat, &s_lastPatrolEngagePoll,
                                                              &s_patrolTrackedKey, &s_patrolTrackedSince);
@@ -42645,16 +42803,21 @@ run_main_fsm:
                     TileCoord nextWp;
                     [cfg.customPatrolWaypoints[s_patrolStationIdx % numWps] getValue:&nextWp];
                     if (!isFastMazeSweep) {
-                        // Ngoài map thoáng: đôi khi ghé trực tiếp hotspot đông quái ở gần trạm
+                        // Ngoài map thoáng: ưu tiên lái bước tuần tra xuyên thẳng qua các ổ đông quái đã học ở gần trạm (<= 15.0 ô) để tăng tối đa EXP/h & rớt Ngọc!
                         int curMHot = getCurrentMapIndex(self);
+                        float bestHotScore = 3.55f;
+                        TileCoord bestHotPt = {0, 0};
                         for (int h = 0; h < s_learnedHotspotCount; h++) {
-                            if (s_learnedHotspots[h].mapId == curMHot && s_learnedHotspots[h].densityScore >= 4.0f &&
+                            if (s_learnedHotspots[h].mapId == curMHot && s_learnedHotspots[h].densityScore > bestHotScore &&
                                 now >= s_learnedHotspots[h].crowdedUntil &&
-                                hypotf((float)(s_learnedHotspots[h].coord.x - nextWp.x), (float)(s_learnedHotspots[h].coord.y - nextWp.y)) <= 10.0f &&
+                                hypotf((float)(s_learnedHotspots[h].coord.x - nextWp.x), (float)(s_learnedHotspots[h].coord.y - nextWp.y)) <= 15.0f &&
                                 SafeAStar::hasLineOfSight(self, nextWp, s_learnedHotspots[h].coord, false)) {
-                                nextWp = s_learnedHotspots[h].coord;
-                                break;
+                                bestHotScore = s_learnedHotspots[h].densityScore;
+                                bestHotPt = s_learnedHotspots[h].coord;
                             }
+                        }
+                        if (bestHotPt.x > 0 && bestHotPt.y > 0) {
+                            nextWp = bestHotPt;
                         }
                     }
                     if (isNarrowBridgeTile(nextWp)) {
