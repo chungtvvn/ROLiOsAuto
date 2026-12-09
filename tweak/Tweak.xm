@@ -1512,31 +1512,17 @@ static BOOL loadPersistentAutoRelogin() {
 }
 
 static ROLSettings *s_globalSettings = nil;
+static inline void writeAutoDimDaemonFlag(BOOL active);
 
 static inline bool isStationaryHighLevelFarmer(ROLSettings *cfg) {
-    if (!cfg) cfg = s_globalSettings;
-    if (!cfg) return false;
-    // CHỈ khóa / bảo vệ kiểu VIP đứng cố định khi KHÔNG PHẢI tài khoản Farmer (cần tránh khóa SmartServer/Progression/Trade của Farmer Devias 3+ dùng combatMode=0).
-    if (!cfg.isFarmer && cfg.highLevelGrassAuto && cfg.combatMode == 0) return true;
+    (void)cfg;
+    // v1.5.9: Tất cả các máy đều là Farmer theo lộ trình + nhịp sinh học (không còn máy đứng cố định bỏ qua lộ trình/ngủ đêm)
     return false;
 }
 
-// Kiểm tra xem tài khoản có phải SuperVip hoặc cắm cố định đặc biệt hay không
+// v1.5.9: Tất cả các máy đều vận hành thống nhất theo cơ chế Route Farmer + Giờ sinh học
 static inline bool isSuperVipAccount(ROLSettings *cfg) {
-    if (!cfg) cfg = s_globalSettings;
-    if (!cfg) return false;
-    NSArray<NSString *> *namesToCheck = @[
-        cfg.characterName ?: @"",
-        s_lastKnownHeroName ?: @"",
-        [[NSUserDefaults standardUserDefaults] stringForKey:@"ROL_CharacterName"] ?: @"",
-        [[NSUserDefaults standardUserDefaults] stringForKey:@"wom.auth.current"] ?: @""
-    ];
-    for (NSString *n in namesToCheck) {
-        if (n.length > 0 && [n localizedCaseInsensitiveContainsString:@"supervip"]) {
-            return true;
-        }
-    }
-    if (isStationaryHighLevelFarmer(cfg)) return true;
+    (void)cfg;
     return false;
 }
 
@@ -1773,7 +1759,14 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
     }
     self.attackRange = [defaults objectForKey:@"ROL_AttackRange"] ? [defaults floatForKey:@"ROL_AttackRange"] : 0.0f;
     self.autoReturnOnDeath = [defaults objectForKey:@"ROL_AutoReturn"] ? [defaults boolForKey:@"ROL_AutoReturn"] : YES;
-    self.autoBatterySaver = [defaults objectForKey:@"ROL_AutoBatterySaver"] ? [defaults boolForKey:@"ROL_AutoBatterySaver"] : YES;
+    // v1.5.9: Tạm thời TẮT chế độ Battery Save trên toàn bộ máy để theo dõi trực quan!
+    self.autoBatterySaver = [defaults objectForKey:@"ROL_AutoBatterySaver"] ? [defaults boolForKey:@"ROL_AutoBatterySaver"] : NO;
+    if (![defaults boolForKey:@"ROL_DisableBatterySaveMonitorV159"]) {
+        self.autoBatterySaver = NO;
+        [defaults setBool:NO forKey:@"ROL_AutoBatterySaver"];
+        [defaults setBool:YES forKey:@"ROL_DisableBatterySaveMonitorV159"];
+        writeAutoDimDaemonFlag(NO);
+    }
     self.ultraSmoothMode = [defaults objectForKey:@"ROL_UltraSmoothMode"] ? [defaults boolForKey:@"ROL_UltraSmoothMode"] : YES;
     writeUltraSmoothDaemonFlag(self.ultraSmoothMode);
     self.autoRepairEnabled = [defaults objectForKey:@"ROL_AutoRepairEnabled"] ? [defaults boolForKey:@"ROL_AutoRepairEnabled"] : YES;
@@ -1862,9 +1855,39 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
             if (ld[@"highLevelGrassAuto"]) self.highLevelGrassAuto = [ld[@"highLevelGrassAuto"] boolValue];
         }
     }
-    if (self.highLevelGrassAuto && self.heroLevel >= 80) {
-        self.lootMode = 2;
-        self.lootZen = NO;
+    // v1.5.9: Đồng bộ 100% tất cả các máy là Farmer theo lộ trình + tự nhặt đồ + tự đeo đồ tốt hơn + giờ sinh học!
+    self.isFarmer = YES;
+    self.highLevelGrassAuto = NO;
+    self.autoUpgradeGear = YES;
+    self.autoBuyShopGearEnabled = YES;
+    self.autoEquipPetEnabled = YES;
+    self.smartFreeServerEnabled = YES;
+    if (self.lootMode == 2) {
+        self.lootMode = 0;
+    }
+    self.lootJewels = YES;
+    self.lootExcellent = YES;
+    self.lootAncient = YES;
+    if (![defaults boolForKey:@"ROL_UnifiedRouteFarmerV159"]) {
+        self.autoLevelProgression = YES;
+        self.enableMuHelper = YES;
+        self.autoBatterySaver = NO;
+        [defaults setBool:YES forKey:@"ROL_IsFarmer"];
+        [defaults setBool:NO forKey:@"ROL_HighLevelGrassAuto"];
+        [defaults setBool:YES forKey:@"ROL_AutoProgression"];
+        [defaults setBool:YES forKey:@"ROL_EnableMuHelper"];
+        [defaults setBool:YES forKey:@"ROL_AutoUpgradeGear"];
+        [defaults setBool:YES forKey:@"ROL_AutoBuyShopGear"];
+        [defaults setBool:YES forKey:@"ROL_AutoEquipPet"];
+        [defaults setBool:YES forKey:@"ROL_SmartFreeServer"];
+        [defaults setBool:NO forKey:@"ROL_AutoBatterySaver"];
+        [defaults setInteger:0 forKey:@"ROL_LootMode"];
+        [defaults setBool:YES forKey:@"ROL_LootJewels"];
+        [defaults setBool:YES forKey:@"ROL_LootExcellent"];
+        [defaults setBool:YES forKey:@"ROL_LootAncient"];
+        [defaults setBool:YES forKey:@"ROL_UnifiedRouteFarmerV159"];
+        unlink("/private/var/tmp/rol_stationary_protect");
+        writeAutoDimDaemonFlag(NO);
     }
     
 
@@ -2059,6 +2082,16 @@ static void savePersistentServerNames(NSArray<NSString *> *names) {
         }
     }
 
+    // Khi khởi động lại vào ban ngày (ngoài giờ ngủ đêm VN): luôn xuất phát bằng chế độ Tuần Tra Lộ Trình (combatMode = 2)
+    // để khảo sát thực địa mật độ quái trên server hiện tại rồi mới dừng cắm MU Helper tại bãi đông quái sinh liên tục!
+    {
+        ROLNightSleepStatus bootNightSt = getVietnamNightSleepStatus(self);
+        if (!bootNightSt.inSleepHelperWindow) {
+            self.combatMode = 2;
+        }
+        self.enableMuHelper = YES;
+        self.autoLevelProgression = YES;
+    }
     // Đồng bộ PlayerPrefs WoM_AutoAcceptParty chuẩn xác theo cấu hình người chơi
     [defaults setInteger:(self.autoPartyAccept ? 1 : 0) forKey:@"WoM_AutoAcceptParty"];
     [defaults synchronize];
@@ -15562,10 +15595,10 @@ static void rolUpdateDynamicHelperTolerances(bool nightSleepMode) {
         s_hybridDynEmptyTolSec = rolNextUniqueShortRange(82.0, 128.0, &s_hybridDynEmptyTolSec, 6.0);
         s_hybridDynSparseTolSec = rolNextUniqueShortRange(185.0, 270.0, &s_hybridDynSparseTolSec, 14.0);
     } else {
-        // Ban ngày & giờ hoạt động: rút nhanh khỏi bãi bị KS / vắng quái / ít quái (<3 con) để lập tức đảo sang ổ quái đông hơn!
-        s_hybridDynKsTolSec = rolNextUniqueShortRange(11.5, 19.0, &s_hybridDynKsTolSec, 1.8);
-        s_hybridDynEmptyTolSec = rolNextUniqueShortRange(24.0, 38.0, &s_hybridDynEmptyTolSec, 3.0);
-        s_hybridDynSparseTolSec = rolNextUniqueShortRange(50.0, 76.0, &s_hybridDynSparseTolSec, 6.0);
+        // Ban ngày & giờ hoạt động: chỉ cắm MU Helper ở bãi đông quái sinh liên tục; rút nhanh nếu bị KS hoặc bãi tụt < 3 quái!
+        s_hybridDynKsTolSec = rolNextUniqueShortRange(10.5, 17.5, &s_hybridDynKsTolSec, 1.6);
+        s_hybridDynEmptyTolSec = rolNextUniqueShortRange(20.0, 32.0, &s_hybridDynEmptyTolSec, 2.5);
+        s_hybridDynSparseTolSec = rolNextUniqueShortRange(38.0, 58.0, &s_hybridDynSparseTolSec, 5.0);
     }
 }
 
@@ -26646,7 +26679,14 @@ static void hook_BatterySaver_Enter(void *ghost) {
     if (isIpBeaconActiveNow()) return;
     if (!s_allowRemoteBatterySaverOverride) {
         ROLSettings *cfg = [ROLSettings shared];
-        if (cfg && cfg.isBotRunning) {
+        // Khi tắt autoBatterySaver (để theo dõi trực quan): chặn tuyệt đối cả coroutine tự bật Screen Saver ngầm của game!
+        if (!cfg || !cfg.autoBatterySaver) {
+            if (g_bootstrapInstance && (uintptr_t)g_bootstrapInstance > 0x100000000 && g_offset_cfgBatterySaver > 0) {
+                *(uint8_t *)((uintptr_t)g_bootstrapInstance + g_offset_cfgBatterySaver) = 0;
+            }
+            return;
+        }
+        if (cfg.isBotRunning) {
             void *bsSelf = g_bootstrapInstance;
             int curMapBs = (bsSelf && (uintptr_t)bsSelf > 0x100000000) ? getCurrentMapIndex(bsSelf) : -1;
             TileCoord curPosBs = (bsSelf && (uintptr_t)bsSelf > 0x100000000) ? getHeroCurrentCoord(bsSelf) : cfg.currentCoord;
@@ -28089,7 +28129,12 @@ static TileCoord pickBestUncrowdedMonsterSpotInMap(
         }
 
         // Tránh ngủ trùng lại đúng bãi của đêm hôm trước (mỗi đêm đổi ổ quái đông khác)
+        // Đồng thời khi đến giờ ngủ đêm (inSleepHelperWindow): ưu tiên CỰC MẠNH bãi có tần suất quái sinh ra liên tục nhiều đợt nhất & đông nhất trên bản đồ!
         ROLNightSleepStatus nightCur = getVietnamNightSleepStatus(cfg);
+        if (nightCur.inSleepHelperWindow && !nightCur.sleepCompleted) {
+            sc += (double)MIN(histWaves, 20) * 240.0 + (double)fminf(histScore, 9.0f) * 290.0 +
+                  (double)obsEma * 260.0 + (double)monNear * 340.0;
+        }
         if (nightCur.lastNightSpot.x > 0 &&
             hypotf((float)(c.x - nightCur.lastNightSpot.x), (float)(c.y - nightCur.lastNightSpot.y)) <= 11.0f) {
             sc -= 720.0;
@@ -37701,11 +37746,21 @@ static void updateSmartPatrolAndHelperScreenBrightness(ROLSettings *cfg, NSTimeI
     bool remoteViewing = (g_lastRemoteScreenReqTime > 0 && (now - g_lastRemoteScreenReqTime < 15.0));
     bool beaconActive = isIpBeaconActiveNow();
 
-    if (beaconActive || !cfg || !cfg.isBotRunning || panelVisible || userTouchWake || remoteViewing) {
+    if (beaconActive || !cfg || !cfg.isBotRunning || !cfg.autoBatterySaver || panelVisible || userTouchWake || remoteViewing) {
+        if (cfg && cfg.isBotRunning) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (![UIApplication sharedApplication].idleTimerDisabled) {
+                    [UIApplication sharedApplication].idleTimerDisabled = YES;
+                }
+            });
+        }
         if (s_patrolMinBrightnessActive || s_multiPointBrightnessDimmed) {
             s_patrolMinBrightnessActive = false;
             s_multiPointBrightnessDimmed = false;
             setScreenDimmed(false);
+            g_forceWake3dCameraNow = true;
+        } else if (cfg && !cfg.autoBatterySaver) {
+            writeAutoDimDaemonFlag(NO);
             g_forceWake3dCameraNow = true;
         }
         return;
@@ -38362,38 +38417,35 @@ static void hook_GameBootstrap_Update(void *self) {
             }
         }
 
-        // TÔN TRỌNG LỰA CHỌN MUA MÁU/MANA CỦA NGƯỜI DÙNG (KHÔNG TỰ BẬT MUA MANA Ở LEVEL THẤP ĐỂ TIẾT KIỆM ZEN MUA ĐỒ SILK & VŨ KHÍ):
-        if (cfg.isBotRunning && cfg.heroLevel > 0) {
-            // Chế độ Auto Cỏ Level Cao (>= 80): Tự động tắt nhặt đồ + Zen để farm mượt không dừng bước
-            // NGOẠI TRỪ khi đang làm Nhiệm Vụ 150 chưa tiến hóa Class 2 -> giữ lootQuest & cho phép nhặt Zen nếu chưa đủ 2M!
-            bool q150ActiveNeedLoot = (cfg.autoQuest150Enabled && cfg.heroLevel >= 150 && !isHeroClassEvolved(s_lastKnownHeroClass) && s_q150Phase < 3);
-            if (cfg.highLevelGrassAuto && cfg.heroLevel >= 80 && !q150ActiveNeedLoot) {
-                if (cfg.lootMode != 2 || cfg.lootZen) {
-                    cfg.lootMode = 2;
-                    cfg.lootZen = NO;
-                    [cfg save];
-                    ROL_Log(@"[ROLAuto Grass] 🌿 Auto Cỏ Level %ld >= 80 -> Tự động TẮT nhặt đồ & Zen!", (long)cfg.heroLevel);
-                }
-            }
-            // Chỉ tắt Helper nếu người dùng chủ động tắt trong cài đặt
-            if (!cfg.enableMuHelper) {
-                if (g_offset_helperActive > 0 && *(uint8_t *)((uintptr_t)self + g_offset_helperActive) != 0) {
-                    *(uint8_t *)((uintptr_t)self + g_offset_helperActive) = 0;
-                    if (GameBootstrap_StopHelper) GameBootstrap_StopHelper(self, 0);
-                    if (GameBootstrap_set_HelperActive) GameBootstrap_set_HelperActive(self, false);
-                }
+        // v1.5.9: MỌI MÁY ĐỀU LÀ FARMER THEO LỘ TRÌNH -> LUÔN BẬT NHẶT ĐỒ + TỰ ĐEO ĐỒ TỐT HƠN + MU HELPER!
+        if (cfg.isBotRunning && cfg.heroLevel >= 0) {
+            bool dirtyFarmerCfg = false;
+            if (!cfg.isFarmer) { cfg.isFarmer = YES; dirtyFarmerCfg = true; }
+            if (cfg.highLevelGrassAuto) { cfg.highLevelGrassAuto = NO; dirtyFarmerCfg = true; }
+            if (!cfg.autoLevelProgression) { cfg.autoLevelProgression = YES; dirtyFarmerCfg = true; }
+            if (!cfg.autoUpgradeGear) { cfg.autoUpgradeGear = YES; dirtyFarmerCfg = true; }
+            if (!cfg.autoBuyShopGearEnabled) { cfg.autoBuyShopGearEnabled = YES; dirtyFarmerCfg = true; }
+            if (!cfg.autoEquipPetEnabled) { cfg.autoEquipPetEnabled = YES; dirtyFarmerCfg = true; }
+            if (!cfg.enableMuHelper) { cfg.enableMuHelper = YES; dirtyFarmerCfg = true; }
+            if (cfg.lootMode == 2) { cfg.lootMode = 0; dirtyFarmerCfg = true; }
+            if (!cfg.lootJewels) { cfg.lootJewels = YES; dirtyFarmerCfg = true; }
+            if (!cfg.lootExcellent) { cfg.lootExcellent = YES; dirtyFarmerCfg = true; }
+            if (!cfg.lootAncient) { cfg.lootAncient = YES; dirtyFarmerCfg = true; }
+            if (dirtyFarmerCfg) {
+                [cfg save];
+                ROL_Log(@"[ROLAuto Farmer] 🌾 Đồng bộ cấu hình Route Farmer chuẩn (Loot=ON, AutoUpgradeGear=ON, Helper=ON, Progression=ON)!");
             }
         }
 
-        // LỘ TRÌNH TỰ ĐỘNG THĂNG TIẾN BÃI QUÁI TỐC ĐỘ CAO (LEVEL SPEED ROADMAP):
-        // Elf: Lv 1-19 Noria -> Lv 20-24 Devias 1 -> ...
-        // DK:  Lv 1-19 Lorencia -> Lv 20-24 Devias 1 -> Lv 25-34 Devias 2 -> Lv 35-149 Devias 3+4 -> Lv 150+
+        // LỘ TRÌNH TỰ ĐỘNG THĂNG TIẾN BÃI QUÁI TỐC ĐỘ CAO (LEVEL SPEED ROADMAP CHO TOÀN BỘ MÁY):
+        // Elf: Lv 1-19 Noria -> Lv 20-27 Devias 1 -> Lv 28-47 Devias 2 -> Lv 48-64 Devias 3 -> Lv 65-149 Devias 4 -> Lv 150+ Q150 / Bãi cấp cao
+        // DK:  Lv 1-19 Lorencia -> Lv 20-27 Devias 1 -> Lv 28-44 Devias 2 -> Lv 45-149 Devias 3 -> Lv 150+ Q150 / Bãi cấp cao
         bool busyWithNpcOrVaultProg = (g_botState == ROLBotStateGoingToNPC || g_botState == ROLBotStateBuyingSupplies ||
                                        g_botState == ROLBotStateGoingToGearShop || g_botState == ROLBotStateBuyingGear ||
                                        g_botState == ROLBotStateGoingToVault || g_botState == ROLBotStateStashingVault ||
                                        g_botState == ROLBotStateDoingPostQuestTrade || g_botState == ROLBotStateBrowsingLorenciaPShops);
         bool manualMapHoldActive = (s_manualMapHoldUntil > 0 && now < s_manualMapHoldUntil);
-        if (!manualMapHoldActive && !s_farmingZenForWarp && !busyWithNpcOrVaultProg && g_botState != ROLBotStateDoingQuest150 && cfg.isFarmer && !isStationaryHighLevelFarmer(cfg) && (cfg.combatMode == 2 || cfg.farmerModeEnabled || (cfg.heroLevel > 0 && cfg.heroLevel <= 149)) && cfg.autoLevelProgression && cfg.isBotRunning && cfg.heroLevel > 0) {
+        if (!manualMapHoldActive && !s_farmingZenForWarp && !busyWithNpcOrVaultProg && g_botState != ROLBotStateDoingQuest150 && cfg.isFarmer && cfg.autoLevelProgression && cfg.isBotRunning && cfg.heroLevel > 0) {
             static int s_lastProgressionPreset = -1;
             static int s_lastAppliedStarterTier = -1;
             int targetPreset = -1;
@@ -41521,6 +41573,43 @@ run_main_fsm:
                             cfg.targetMapName, s_postSettleBatteryDelaySec);
                 }
             }
+            // BẢO VỆ CẮM BÃI MU HELPER (combatMode == 0) LUÔN CHẠY ĐỘC LẬP VỚI BATTERY SAVER:
+            // Đảm bảo luôn bật enableMuHelper, tự đóng cửa sổ UI che Helper và tự dời khỏi ô mép SafeZone kể cả khi tắt Battery Saver!
+            if (cfg.combatMode == 0) {
+                static NSTimeInterval s_spotSafeZoneStuckSinceAll = 0;
+                if ((cfg.heroLevel >= 20 || cfg.heroLevel == 0) && !cfg.enableMuHelper) {
+                    cfg.enableMuHelper = YES;
+                    [cfg save];
+                    ROL_Log(@"[ROLAuto Helper] 🔧 Cắm bãi tại chỗ (combatMode=0, Lv%d) -> Tự động bật MU Helper!", cfg.heroLevel);
+                }
+                if (inSafeZone || inTownSafe) {
+                    if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
+                        BatterySaver_Exit();
+                        s_batterySaverAutoEntered = false;
+                    }
+                    if (s_spotSafeZoneStuckSinceAll == 0) s_spotSafeZoneStuckSinceAll = now;
+                    if (now - s_spotSafeZoneStuckSinceAll >= 2.0) {
+                        s_spotSafeZoneStuckSinceAll = 0;
+                        int curMapReloc = getCurrentMapIndex(self);
+                        int relocMons = 0;
+                        TileCoord relocSpot = pickBestUncrowdedMonsterSpotInMap(self, cfg, curMapReloc, (int)cfg.selectedLevelPreset, cfg.currentCoord, 8.0f, false, &relocMons);
+                        if (relocSpot.x > 0 && relocSpot.y > 0 && !isInsideTownSafezone(curMapReloc, relocSpot)) {
+                            cfg.targetSpot = relocSpot;
+                            cfg.recentMarkedSpot = relocSpot;
+                            [cfg save];
+                            g_corridorStepIdx = -1;
+                            g_botState = ROLBotStateNavigatingToSpot;
+                            ROL_Log(@"[ROLAuto Spot] ⚠️ Tọa độ cắm (%d,%d) nằm trên ô SafeZone -> Dời ngay ra bãi quái (%d,%d) để bật MU Helper!",
+                                    cfg.currentCoord.x, cfg.currentCoord.y, relocSpot.x, relocSpot.y);
+                            break;
+                        }
+                    }
+                } else {
+                    s_spotSafeZoneStuckSinceAll = 0;
+                    rolCloseBlockingHelperUiWindows(self);
+                }
+            }
+
             static int s_activeCampPeakMons = 0;
             if (isIpBeaconActiveNow()) {
                 if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
@@ -41638,11 +41727,15 @@ run_main_fsm:
                     }
                 }
             } else {
-                // KHI ĐI TUẦN TRA ĐA ĐIỂM (combatMode != 0) HOẶC KHI TẮT AUTO BATTERY SAVER:
-                // Tắt lớp phủ BatterySaver để giữ nguyên khung hình 3D không bị đen xì, đồng thời hạ đèn nền màn hình xuống mức tối đa (0%) ngay sau 3.5s tới bãi train!
+                // KHI TẮT AUTO BATTERY SAVER (THEO DÕI TRỰC QUAN) HOẶC KHI ĐI TUẦN TRA ĐA ĐIỂM:
+                // Thoát hoàn toàn lớp phủ BatterySaver và giữ màn hình 3D sáng rõ khi !cfg.autoBatterySaver!
+                if (g_offset_cfgBatterySaver > 0) {
+                    *(uint8_t *)((uintptr_t)self + g_offset_cfgBatterySaver) = 0;
+                }
                 if (BatterySaver_get_Active && BatterySaver_get_Active() && BatterySaver_Exit) {
                     BatterySaver_Exit();
                     s_batterySaverAutoEntered = false;
+                    setScreenDimmed(false);
                 }
                 g_forceWake3dCameraNow = true;
                 updateSmartPatrolAndHelperScreenBrightness(cfg, now);
@@ -41790,8 +41883,11 @@ run_main_fsm:
                     static int s_curAnchorSampleCnt = 0;
                     static int s_curAnchorMonSum = 0;
                     static int s_curAnchorPeakMon = 0;
+                    static int s_curAnchorDenseSamples = 0;
+                    static NSTimeInterval s_curAnchorLastDenseSampleAt = 0;
                     static NSTimeInterval s_curAnchorArrivedAt = 0;
                     static bool s_curAnchorDayVerified = false;
+                    static NSTimeInterval s_helperFailedStartSince = 0;
                     if (s_pureHelperLastMonSeen == 0 || s_lastPureSpotAnchor.x != validAnchor.x || s_lastPureSpotAnchor.y != validAnchor.y) {
                         s_pureHelperLastMonSeen = now;
                         s_pureHelperLastMultiMonSeen = now;
@@ -41802,9 +41898,12 @@ run_main_fsm:
                         s_curAnchorSampleCnt = 0;
                         s_curAnchorMonSum = 0;
                         s_curAnchorPeakMon = 0;
+                        s_curAnchorDenseSamples = 0;
+                        s_curAnchorLastDenseSampleAt = 0;
                         s_activeCampPeakMons = 0;
                         s_curAnchorArrivedAt = 0;
                         s_curAnchorDayVerified = false;
+                        s_helperFailedStartSince = 0;
                     }
 
                     // Kiểm tra mật độ quái liên tục quanh bãi trong bán kính săn mở rộng tối đa (13 ô map mở / 10.5 ô map mê cung):
@@ -41825,6 +41924,10 @@ run_main_fsm:
                         if (s_curAnchorArrivedAt == 0) s_curAnchorArrivedAt = now;
                         if (effectiveMonCnt > s_curAnchorPeakMon) s_curAnchorPeakMon = effectiveMonCnt;
                         s_activeCampPeakMons = s_curAnchorPeakMon;
+                        if (effectiveMonCnt >= 3 && (now - s_curAnchorLastDenseSampleAt >= 3.0)) {
+                            s_curAnchorLastDenseSampleAt = now;
+                            s_curAnchorDenseSamples++;
+                        }
                     }
                     bool isPlrAtk = (player && PlayerController_get_IsAttacking ? PlayerController_get_IsAttacking(player) : false);
                     bool hasMonNow = (effectiveMonCnt > 0 || isPlrAtk || isHeroActivelyTakingDamage());
@@ -41864,56 +41967,74 @@ run_main_fsm:
 
                         static NSTimeInterval s_lastSpotCompScan = 0;
                         static int s_cachedSpotCompCount = 0;
+                        static bool s_cachedSpotCompIsFriendly = false;
+                        static NSString *s_cachedSpotCompName = nil;
                         bool verifyFailedLeave = false;
                         bool verifyCrowdedFail = false;
-                        // Kiểm định nhanh 20s ngay khi vừa tới bãi cắm ban ngày: nếu bãi thực tế chỉ có < 3 quái (0-2 con lác đác) thì RỜI NGAY đi tìm ổ quái đông >= 4-8 con!
+                        // Kiểm định nhanh 18s ngay khi vừa tới bãi cắm ban ngày: CHỈ giữ MU Helper nếu bãi thực sự ĐÔNG QUÁI SINH LIÊN TỤC (peak >= 4 hoặc >= 3 quái lặp lại nhiều nhịp)!
                         if (!canNightSleepSpot && !s_nightSleepSpotLocked && !s_nightSleepVerifyPending &&
-                            !s_curAnchorDayVerified && s_curAnchorArrivedAt > 0 && (now - s_curAnchorArrivedAt >= 20.0)) {
+                            !s_curAnchorDayVerified && s_curAnchorArrivedAt > 0 && (now - s_curAnchorArrivedAt >= 18.0)) {
                             s_curAnchorDayVerified = true;
-                            if (s_curAnchorPeakMon < 3) {
+                            bool denseContinuousOk = (s_curAnchorPeakMon >= 4) || (s_curAnchorPeakMon >= 3 && s_curAnchorDenseSamples >= 2);
+                            if (!denseContinuousOk) {
                                 verifyFailedLeave = true;
-                                ROL_Log(@"[ROLAuto SpotVerify] ⚡ Kiểm tra 20s đầu tại (%d,%d) chỉ thấy tối đa %d quái (< 3 con) -> Không đứng cắm tại bãi thưa, chuyển đi săn ổ quái đông!",
-                                        validAnchor.x, validAnchor.y, s_curAnchorPeakMon);
+                                ROL_Log(@"[ROLAuto SpotVerify] ⚡ Ban ngày kiểm tra 18s tại (%d,%d) chưa đủ đông liên tục (peak=%d, denseSamples=%d) -> Tắt Helper, đi tuần tra tìm ổ quái đông!",
+                                        validAnchor.x, validAnchor.y, s_curAnchorPeakMon, s_curAnchorDenseSamples);
                             } else {
-                                ROL_Log(@"[ROLAuto SpotVerify] ✅ Xác nhận bãi (%d,%d) đông quái (peak=%d con trong 20s đầu) -> Giữ MU Helper cày EXP & săn Ngọc!",
-                                        validAnchor.x, validAnchor.y, s_curAnchorPeakMon);
+                                ROL_Log(@"[ROLAuto SpotVerify] ✅ Xác nhận bãi (%d,%d) quái đông sinh liên tục (peak=%d, denseSamples=%d) -> Cắm MU Helper & nhặt đồ!",
+                                        validAnchor.x, validAnchor.y, s_curAnchorPeakMon, s_curAnchorDenseSamples);
                             }
                         }
                         if (now - s_lastSpotCompScan >= 2.0) {
                             s_lastSpotCompScan = now;
-                            s_cachedSpotCompCount = countCompetingPlayersInArea(self, 10, false, NULL, NULL);
+                            bool checkFriendlyKs = (!cfg.partyFollowLeaderEnabled && !cfg.elfPocketBuffEnabled);
+                            NSString *compNameNow = nil;
+                            bool compFriendlyNow = false;
+                            s_cachedSpotCompCount = countCompetingPlayersInArea(self, 11, checkFriendlyKs, &compNameNow, &compFriendlyNow);
+                            s_cachedSpotCompName = compNameNow;
+                            s_cachedSpotCompIsFriendly = compFriendlyNow;
                             if (s_cachedSpotCompCount == 0 && effectiveMonCnt >= 3) {
                                 rolRecordHybridSpotSample(curMapIdx, validAnchor, effectiveMonCnt, now);
                                 if (effectiveMonCnt >= 4) {
                                     recordDenseMonsterObservation(curMapIdx, validAnchor, effectiveMonCnt, now);
                                 }
                             }
-                            if (canNightSleepSpot && !s_nightSleepSpotLocked && s_nightSleepVerifyPending && distFromAnchor <= 6.5f) {
+                            if (canNightSleepSpot && !s_nightSleepSpotLocked && s_nightSleepVerifyPending && distFromAnchor <= 7.0f) {
                                 if (s_nightSleepVerifyAnchor.x != validAnchor.x || s_nightSleepVerifyAnchor.y != validAnchor.y) {
                                     rolResetNightSleepVerification(validAnchor);
                                 }
                                 if (s_nightSleepVerifyStartAt == 0) {
                                     s_nightSleepVerifyStartAt = now;
-                                    ROL_Log(@"[ROLNightSleep] 🔍 Đã tới bãi ứng viên (%d,%d) -> Đứng đánh kiểm tra kỹ mật độ & KS trong %.0fs...",
+                                    ROL_Log(@"[ROLNightSleep] 🔍 Đã tới bãi ứng viên (%d,%d) -> Đứng đánh kiểm tra kỹ mật độ quái sinh liên tục & KS trong %.0fs...",
                                             validAnchor.x, validAnchor.y, s_nightSleepVerifyDurSec);
                                 }
                                 s_nightSleepVerifySamples++;
-                                if (s_cachedSpotCompCount > 0) s_nightSleepVerifyCompHits++;
+                                bool shouldCountKsHit = false;
+                                if (s_cachedSpotCompCount >= 2 || (s_cachedSpotCompCount == 1 && !s_cachedSpotCompIsFriendly)) {
+                                    shouldCountKsHit = true;
+                                } else if (s_cachedSpotCompCount == 1 && s_cachedSpotCompIsFriendly && s_cachedSpotCompName.length > 0) {
+                                    // Nếu trùng bãi với 1 farmer cùng cụm khi chuẩn bị ngủ: người có tên lớn hơn nhường ngay để tuyệt đối không 2 máy ngủ đè lên nhau!
+                                    if (cfg.characterName.length == 0 || [cfg.characterName localizedCaseInsensitiveCompare:s_cachedSpotCompName] > 0) {
+                                        shouldCountKsHit = true;
+                                    }
+                                }
+                                if (shouldCountKsHit) s_nightSleepVerifyCompHits++;
                                 if (effectiveMonCnt > s_nightSleepVerifyPeakMons) s_nightSleepVerifyPeakMons = effectiveMonCnt;
-                                if (effectiveMonCnt >= 2 || isPlrAtk || isHeroActivelyTakingDamage()) {
+                                if (effectiveMonCnt >= 3 || (effectiveMonCnt >= 2 && (isPlrAtk || isHeroActivelyTakingDamage()))) {
                                     s_nightSleepVerifyDenseHits++;
                                 }
                                 if (s_nightSleepVerifyCompHits >= 2) {
                                     verifyFailedLeave = true;
                                     verifyCrowdedFail = true;
-                                    ROL_Log(@"[ROLNightSleep] ❌ Kiểm tra bãi (%d,%d) KHÔNG ĐẠT (có người KS %d lần) -> Đi tìm bãi khác!",
-                                            validAnchor.x, validAnchor.y, s_nightSleepVerifyCompHits);
+                                    ROL_Log(@"[ROLNightSleep] ❌ Kiểm tra bãi (%d,%d) KHÔNG ĐẠT (bị KS bởi '%@' %d lần) -> Đi tìm bãi vắng đông quái nhất!",
+                                            validAnchor.x, validAnchor.y, s_cachedSpotCompName ?: @"Player", s_nightSleepVerifyCompHits);
                                 } else if (s_nightSleepVerifyStartAt > 0 && (now - s_nightSleepVerifyStartAt >= s_nightSleepVerifyDurSec)) {
-                                    int reqPeak = (s_nightSleepVerifyTries < 3) ? 3 : 2;
+                                    int reqPeak = (s_nightSleepVerifyTries < 2) ? 4 : ((s_nightSleepVerifyTries < 4) ? 3 : 2);
                                     bool hasCont = rolHasVerifiedContinuousHotspotNear(curMapIdx, validAnchor, now);
-                                    bool passed = (s_nightSleepVerifyCompHits <= 1) &&
+                                    bool passed = (s_nightSleepVerifyCompHits == 0 || (s_nightSleepVerifyCompHits == 1 && s_cachedSpotCompCount == 0)) &&
                                                   (s_nightSleepVerifyPeakMons >= reqPeak ||
-                                                   (s_nightSleepVerifyPeakMons >= 2 && (s_nightSleepVerifyDenseHits >= 3 || hasCont)));
+                                                   (s_nightSleepVerifyPeakMons >= 3 && s_nightSleepVerifyDenseHits >= 4) ||
+                                                   (s_nightSleepVerifyTries >= 3 && s_nightSleepVerifyPeakMons >= 2 && (s_nightSleepVerifyDenseHits >= 4 || hasCont)));
                                     if (passed) {
                                         s_nightSleepSpotLocked = true;
                                         s_nightSleepVerifyPending = false;
@@ -41922,7 +42043,7 @@ run_main_fsm:
                                         s_hybridPhaseDurationSec = MAX(600.0, nightSpotSt.remainingSec);
                                         rolUpdateDynamicHelperTolerances(true);
                                         recordVietnamNightSleepCampSpot(cfg, validAnchor, curMapIdx);
-                                        ROL_Log(@"[ROLNightSleep] ✅ Bãi (%d,%d) ĐẠT chuẩn (peak=%d quái, dense=%d/%d mẫu, KS=0) -> KHÓA NGỦ HELPER %.2fh [%s..%s VN] (giữ cắm chuột suốt giấc ngủ)!",
+                                        ROL_Log(@"[ROLNightSleep] ✅ Bãi (%d,%d) ĐẠT chuẩn quái sinh liên tục (peak=%d quái, dense=%d/%d mẫu, KS=0) -> KHÓA NGỦ HELPER %.2fh [%s..%s VN] như người thật!",
                                                 validAnchor.x, validAnchor.y, s_nightSleepVerifyPeakMons, s_nightSleepVerifyDenseHits, s_nightSleepVerifySamples,
                                                 s_hybridPhaseDurationSec / 3600.0, nightSpotSt.sleepStartLabel, nightSpotSt.sleepEndLabel);
                                         recordRolFarmEvent([NSString stringWithFormat:@"🌙 Khóa Helper ngủ (%d,%d | peak=%d, %.1fh)",
@@ -41930,7 +42051,7 @@ run_main_fsm:
                                     } else {
                                         verifyFailedLeave = true;
                                         s_nightSleepVerifyTries++;
-                                        ROL_Log(@"[ROLNightSleep] ❌ Kiểm tra bãi (%d,%d) chưa đủ đông (peak=%d < %d, dense=%d/%d) -> Chuyển đi tìm bãi đông hơn (lần #%d)!",
+                                        ROL_Log(@"[ROLNightSleep] ❌ Kiểm tra bãi (%d,%d) chưa đủ đông nhất (peak=%d < %d, dense=%d/%d) -> Chuyển đi tìm ổ quái dày hơn (lần #%d)!",
                                                 validAnchor.x, validAnchor.y, s_nightSleepVerifyPeakMons, reqPeak,
                                                 s_nightSleepVerifyDenseHits, s_nightSleepVerifySamples, s_nightSleepVerifyTries);
                                     }
@@ -41952,8 +42073,16 @@ run_main_fsm:
                                     validAnchor.x, validAnchor.y);
                         }
 
+                        double effKsTolSec = s_hybridDynKsTolSec;
+                        if (s_cachedSpotCompCount == 1 && s_cachedSpotCompIsFriendly && s_cachedSpotCompName.length > 0 && cfg.characterName.length > 0) {
+                            // 2 farmer cùng cụm gặp nhau tại bãi cắm Helper: máy có tên lớn hơn nhường nhanh sau 8.5s; máy tên nhỏ hơn giữ bãi (chỉ rời nếu bị đè > 36s)!
+                            NSComparisonResult fCmp = [cfg.characterName localizedCaseInsensitiveCompare:s_cachedSpotCompName];
+                            effKsTolSec = (fCmp > 0) ? 8.5 : 36.0;
+                        } else if (s_cachedSpotCompCount >= 2) {
+                            effKsTolSec = fmin(effKsTolSec, 8.0);
+                        }
                         bool helperTimerDone = nightWokeUp || (s_hybridPhaseStart > 0 && (now - s_hybridPhaseStart >= s_hybridPhaseDurationSec));
-                        bool crowdedTooLong = verifyCrowdedFail || (s_spotCompetitorPresentSince > 0 && (now - s_spotCompetitorPresentSince >= s_hybridDynKsTolSec));
+                        bool crowdedTooLong = verifyCrowdedFail || (s_spotCompetitorPresentSince > 0 && (now - s_spotCompetitorPresentSince >= effKsTolSec));
                         bool emptyTooLong = (s_pureHelperLastMonSeen > 0 && (now - s_pureHelperLastMonSeen >= s_hybridDynEmptyTolSec));
                         bool sparseTooLong = verifyFailedLeave || (s_pureHelperLastMultiMonSeen > 0 && (now - s_pureHelperLastMultiMonSeen >= s_hybridDynSparseTolSec));
 
@@ -42128,11 +42257,33 @@ run_main_fsm:
                             g_statusText = [NSString stringWithFormat:@"🎯 Quay lại tọa độ (%d, %d, cách %.1f ô)...",
                                             validAnchor.x, validAnchor.y, distFromAnchor];
                         } else {
+                            rolCloseBlockingHelperUiWindows(self);
                             configureHelperLootMode(self, false);
                             ensureHelperRunning(self);
-                            g_statusText = helperPickingDrop
-                                ? [NSString stringWithFormat:@"💎 MU Helper đang bước ra nhặt đồ/Zen (key=%d)...", helperPendingPickup]
-                                : [NSString stringWithFormat:@"🎯 Cắm máy MU Helper đánh liên tục tại (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
+                            if (isHelperActive(self)) {
+                                s_helperFailedStartSince = 0;
+                                g_statusText = helperPickingDrop
+                                    ? [NSString stringWithFormat:@"💎 MU Helper đang bước ra nhặt đồ/Zen (key=%d)...", helperPendingPickup]
+                                    : [NSString stringWithFormat:@"🎯 Cắm máy MU Helper đánh & nhặt đồ tại (%d, %d)", cfg.currentCoord.x, cfg.currentCoord.y];
+                            } else {
+                                // Dự phòng an toàn (vd: tạm cạn Zen trả phí bật Helper): vẫn tự đánh & nhặt Zen/Ngọc ngay tại bãi để không bao giờ đứng không, đủ Zen bật lại Helper tức thì!
+                                if (s_helperFailedStartSince == 0) s_helperFailedStartSince = now;
+                                if (now - s_helperFailedStartSince >= 6.0) {
+                                    if (!cfg.lootZen) { cfg.lootZen = YES; [cfg save]; }
+                                    static NSTimeInterval s_fbMonSeen = 0;
+                                    static bool s_fbInCombat = false;
+                                    static NSTimeInterval s_fbPoll = 0;
+                                    static int s_fbKey = -1;
+                                    static NSTimeInterval s_fbSince = 0;
+                                    if (s_fbMonSeen == 0) s_fbMonSeen = now;
+                                    tryRunPatrolCombatOrLoot(self, player, cfg, now, 13.5f, 18.5f, @"Đánh & gom Zen bật Helper",
+                                                             &s_fbMonSeen, &s_fbInCombat, &s_fbPoll, &s_fbKey, &s_fbSince);
+                                    runSmartLoot(self, false);
+                                    g_statusText = [NSString stringWithFormat:@"⚔️ Tự đánh & nhặt đồ chờ kích hoạt MU Helper (%d, %d)...", cfg.currentCoord.x, cfg.currentCoord.y];
+                                } else {
+                                    g_statusText = [NSString stringWithFormat:@"🎯 Đang kích hoạt MU Helper tại (%d, %d)...", cfg.currentCoord.x, cfg.currentCoord.y];
+                                }
+                            }
                         }
                     }
                     break;
@@ -42307,11 +42458,11 @@ run_main_fsm:
                                                       &s_lastAoiBestAnchor, &s_lastAoiBestMons, &s_lastAoiNearComp);
                     }
                     double patrolElapsed = now - s_hybridPhaseStart;
-                    double minSettleElapsed = canNightSleepPatrol ? fmin(16.0, s_hybridPhaseDurationSec * 0.35) : fmin(18.0, s_hybridPhaseDurationSec * 0.32);
+                    double minSettleElapsed = canNightSleepPatrol ? fmin(12.0, s_hybridPhaseDurationSec * 0.30) : fmin(10.0, s_hybridPhaseDurationSec * 0.25);
                     bool nearDenseVerifiedHotspot = (s_lastAoiBestAnchor.x > 0 &&
                         rolHasDenseHotspotNear(curMapPatrolH, s_lastAoiBestAnchor, now,
-                                               canNightSleepPatrol ? 3.3f : 4.0f,
-                                               canNightSleepPatrol ? 2 : 3));
+                                               canNightSleepPatrol ? 3.3f : 3.8f,
+                                               2));
                     // CHỈ DỪNG LẠI CẮM MU HELPER TẠI CHỖ KHI BẮT GẶP BÃI THỰC SỰ ĐÔNG QUÁI (>= 5 con sống, hoặc >= 4 con tại ổ hồi quái liên tục nhiều đợt, 0 người KS)!
                     int reqOppSettleMons = canNightSleepPatrol ? (nearDenseVerifiedHotspot ? 3 : 4) : (nearDenseVerifiedHotspot ? 4 : 5);
                     bool opportunisticallySettleHere = (patrolElapsed >= minSettleElapsed &&
@@ -42529,32 +42680,9 @@ run_main_fsm:
 
                 bool isLowLvlLorDkSweep = (curMapSweep == 0 && !isHeroUsingBow(self) && cfg.heroLevel > 0 && cfg.heroLevel < 25);
                 bool cruisingForward = (isFastMazeSweep && now < s_mazeForwardCruiseUntil);
-                if (!isFastMazeSweep && !cruisingForward && cfg.enableMuHelper && (cfg.heroLevel >= 12 || cfg.heroLevel == 0)) {
-                    int hlpPending = (g_offset_pendingPickup > 0) ? *(int32_t *)((uintptr_t)self + g_offset_pendingPickup) : -1;
-                    bool hlpPicking = (isHelperActive(self) && hlpPending >= 0);
-                    float distToCamp = (s_humanActiveTarget.x > 0)
-                        ? hypotf((float)(cfg.currentCoord.x - s_humanActiveTarget.x), (float)(cfg.currentCoord.y - s_humanActiveTarget.y))
-                        : 999.0f;
-                    int stMaxSafeLvl = 0, stArmorPcs = 0;
-                    bool stHitRun = getLowLevelFarmerMaxSafeMonLevel(self, cfg, &stMaxSafeLvl, &stArmorPcs);
-                    bool stDanger = (stHitRun && s_lastScanDangerMon.key >= 0 && (now - s_lastScanDangerMon.seenAt <= 1.5));
-                    int stMonsNear = scanMonstersNearHero(self, cfg.currentCoord, 9.5f, NULL, NULL);
-                    static NSTimeInterval s_cm2LastHelperMonAt = 0;
-                    if (stMonsNear > 0 || hlpPicking) s_cm2LastHelperMonAt = now;
-                    bool keepHelperCamp = (isHelperActive(self) && (stMonsNear >= 1 || hlpPicking || (s_cm2LastHelperMonAt > 0 && now - s_cm2LastHelperMonAt < 1.5)));
-                    // Khi đi tuần tra: chỉ dừng chân bật MU Helper dọn cụm khi thực sự gặp bầy đông >= 4 con quái (1-3 con thì vừa lướt vừa giết cực nhanh không dừng chân!)
-                    bool startHelperCamp = (distToCamp <= 6.5f && stMonsNear >= 4);
-                    if (!stDanger && (startHelperCamp || (distToCamp <= 9.0f && keepHelperCamp))) {
-                        s_helperCampAnchor = (s_humanActiveTarget.x > 0) ? s_humanActiveTarget : cfg.currentCoord;
-                        configureHelperLootMode(self, true);
-                        ensureHelperRunning(self);
-                        g_statusText = [NSString stringWithFormat:@"MU Helper dọn bầy đông Trạm [%d/%d] (%d quái)", s_patrolStationIdx + 1, numWps, stMonsNear];
-                        s_humanProgressTime = now;
-                        break;
-                    } else if (isHelperActive(self)) {
-                        stopHelperOnlyIfActive(self);
-                    }
-                } else if (isHelperActive(self)) {
+                // KHI ĐANG ĐI TUẦN TRA LỘ TRÌNH BAN NGÀY (combatMode == 2):
+                // TUYỆT ĐỐI KHÔNG bật MU Helper lắt nhắt ở các trạm thưa quái (chỉ khi chốt bãi đông quái sinh liên tục mới chuyển sang combatMode=0 bật MU Helper)!
+                if (isHelperActive(self)) {
                     stopHelperOnlyIfActive(self);
                 }
                 // Mở tối đa tầm tìm quái (16.5 ô cung/phép, 15.0 ô cận chiến) & tầm quét nhặt Ngọc (18.5 ô toàn tầm nhìn AOI)!
