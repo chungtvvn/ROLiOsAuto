@@ -10380,6 +10380,28 @@ static inline bool isSupportOrBuffSkillId(int sendId) {
             sendId == 220 || sendId == 233 || sendId == 234);
 }
 
+static inline bool isDkUnmountedOnlySkillId(int sendId) {
+    // Twisting Slash (41), Rageful Blow (42), Death Stab (43), Strike of Destruction (232):
+    // Các skill đi bộ của DK (đặc biệt skill xoay) không đánh được ổn định khi đang ngồi trên Horn of Uniria / Dinorant!
+    return (sendId == 41 || sendId == 42 || sendId == 43 || sendId == 232);
+}
+
+static bool isHeroMountedOnHorn(void *login) {
+    if (!login || (uintptr_t)login < 0x100000000 || g_offset_invSlots == 0) return false;
+    void *invSlots = *(void **)((uintptr_t)login + g_offset_invSlots);
+    if (!invSlots || (uintptr_t)invSlots < 0x100000000) return false;
+    uint32_t numSlots = *(uint32_t *)((uintptr_t)invSlots + 0x18);
+    if (numSlots <= 8) return false;
+    void *slot8Obj = ((void **)((uintptr_t)invSlots + 0x20))[8];
+    if (!slot8Obj || (uintptr_t)slot8Obj < 0x100000000) return false;
+    int16_t t8 = getItemTypeFromByteObj(slot8Obj);
+    if (t8 < 0 || (t8 / 512) != 13) return false;
+    int sub8 = t8 % 512;
+    if (sub8 != 2 && sub8 != 3) return false; // 2 = Horn of Uniria, 3 = Dinorant
+    uint8_t *raw = (uint8_t *)((uintptr_t)slot8Obj + 0x20);
+    return ((int)raw[2] > 0);
+}
+
 static TileCoord s_helperCampAnchor = {0, 0};
 
 static void ensureBootstrapAttackSkillSelected(void *bootstrap, ROLSettings *cfg) {
@@ -10424,7 +10446,9 @@ static void sanitizeMuHelperSkillsAndLog(void *self, void *helperObj, ROLSetting
     int bestAtk = findBestOwnedCombatSkillIgnoringMana(self);
 
     int32_t curBasic = (g_off_hlp_skillBasicId > 0) ? *(int32_t *)((uintptr_t)helperObj + g_off_hlp_skillBasicId) : -99;
+    bool dkMountedHornBasicBlock = (isHeroDarkKnightClass(cfg) && isHeroMountedOnHorn(getLoginClient(self)) && isDkUnmountedOnlySkillId(curBasic));
     bool basicOwnedAttack = (curBasic > 0 && curBasic != 65535 && !isSupportOrBuffSkillId(curBasic) &&
+                             !dkMountedHornBasicBlock &&
                              GameBootstrap_SkillIndexOf && GameBootstrap_SkillIndexOf(self, curBasic) >= 0);
     if (g_off_hlp_skillBasicId > 0 && bestAtk > 0 && (!basicOwnedAttack || curBasic != bestAtk)) {
         *(int32_t *)((uintptr_t)helperObj + g_off_hlp_skillBasicId) = bestAtk;
@@ -11051,7 +11075,9 @@ static bool rolCanHeroClassWearStats(const ROLRealItemStats *st, NSString *heroC
     if (clsIdx == 2 && st->cat <= 6 && st->cat != 4) return false;
     if (clsIdx == 0 && st->cat <= 4) return false;
 
-    if (st->cat == 12 || (st->cat == 13 && st->sub == 30)) {
+    bool isWingCat12 = (st->cat == 12 && ((st->sub >= 0 && st->sub <= 6) || (st->sub >= 36 && st->sub <= 43) ||
+                                          (st->sub >= 49 && st->sub <= 53) || (st->sub >= 130 && st->sub <= 135)));
+    if (isWingCat12 || (st->cat == 13 && st->sub == 30)) {
         return isWingItemMatchingHeroClass(st->cat, st->sub, heroClass, enforceCurrentEvoTier ? (evoTier >= 2) : true, NULL);
     }
     if (st->hasAttr && clsIdx >= 0 && clsIdx < 8) {
@@ -11062,6 +11088,9 @@ static bool rolCanHeroClassWearStats(const ROLRealItemStats *st, NSString *heroC
     }
 
     // Fallback khi bảng ItemAttributeTable chưa sẵn sàng ở giây đầu khởi động
+    if (st->cat == 12 && !isWingCat12) {
+        return true; // Orbs/Crystals (đã kiểm tra đúng hệ tại resolveHeroClassOrbInfo)
+    }
     if (clsIdx == 2) {
         if (st->cat == 4) return true;
         if (st->cat >= 7 && st->cat <= 11) return (getElfArmorTier(st->sub) > 0);
@@ -11672,6 +11701,19 @@ static void checkAndAutoEquipPet(void *self, void *login, ROLSettings *cfg, NSTi
             }
         }
     } else {
+        bool isDk = isHeroDarkKnightClass(cfg);
+        bool dkHasWalkSpinSkill = false;
+        if (isDk && self && GameBootstrap_SkillIndexOf) {
+            static const int kDkWalkSkills[] = { 41, 42, 43, 232 };
+            for (size_t i = 0; i < sizeof(kDkWalkSkills) / sizeof(kDkWalkSkills[0]); i++) {
+                int sIdx = -1;
+                @try { sIdx = GameBootstrap_SkillIndexOf(self, kDkWalkSkills[i]); } @catch (id ex) { sIdx = -1; }
+                if (sIdx >= 0) {
+                    dkHasWalkSpinSkill = true;
+                    break;
+                }
+            }
+        }
         int bestRareSlot = -1, bestHornSlot = -1, bestSatanSlot = -1;
         for (uint32_t s = 12; s < numSlots; s++) {
             if (s < 80 && s_petSlotBlacklistUntil[s] > now) continue;
@@ -11687,10 +11729,42 @@ static void checkAndAutoEquipPet(void *self, void *login, ROLSettings *cfg, NSTi
                 else if (k == 0 && bestSatanSlot < 0 && canHeroCurrentlyEquipByteObj(login, cfg, byteObj, NULL, NULL)) bestSatanSlot = (int)s;
             }
         }
-        if (hasActivePet && currentEquippedPetKind == 2 && bestRareSlot < 0) {
-            return;
+        if (isDk) {
+            if (hasActivePet && currentEquippedPetKind == 0 && bestRareSlot < 0) {
+                return; // DK đang đeo Imp -> giữ nguyên, không bao giờ đổi sang Horn!
+            }
+            if (hasActivePet && currentEquippedPetKind == 2) {
+                if (bestRareSlot < 0 && bestSatanSlot < 0 && !dkHasWalkSpinSkill) {
+                    return; // Chỉ giữ Horn tạm khi chưa có Imp/Rare và chưa học skill xoay đi bộ
+                }
+                int emptySlot = findFirstEmptyBagSlotForQuiver(login);
+                if (emptySlot >= 12) {
+                    ROL_Log(@"[ROLAuto Pet] 🦇 DK tháo Horn (Slot 8 -> balo %d) để ưu tiên %@!",
+                            emptySlot, (bestSatanSlot >= 0) ? @"đeo Imp" : @"đi bộ dùng skill xoay");
+                    if (self && isHelperActive(self)) ensureHelperStoppedKeepTarget(self);
+                    emitCorrelatedHumanInput(2, 0.0f, 0.0f);
+                    MuLoginClient_SendItemMove(login, 8, emptySlot);
+                    return;
+                } else if (bestSatanSlot >= 0 || bestRareSlot >= 0) {
+                    int swapSlot = (bestRareSlot >= 0) ? bestRareSlot : bestSatanSlot;
+                    ROL_Log(@"[ROLAuto Pet] 🦇 Balo đầy -> DK đổi trực tiếp Horn sang Imp/Pet (slot %d -> Slot 8)!", swapSlot);
+                    s_lastPetMoveAt = now;
+                    s_lastPetMoveSlot = swapSlot;
+                    if (self && isHelperActive(self)) ensureHelperStoppedKeepTarget(self);
+                    emitCorrelatedHumanInput(2, 0.0f, 0.0f);
+                    MuLoginClient_SendItemMove(login, swapSlot, 8);
+                    return;
+                }
+                return;
+            }
+        } else {
+            if (hasActivePet && currentEquippedPetKind == 2 && bestRareSlot < 0) {
+                return;
+            }
         }
-        int pickPetSlot = (bestRareSlot >= 0) ? bestRareSlot : ((bestHornSlot >= 0) ? bestHornSlot : ((!hasActivePet) ? bestSatanSlot : -1));
+        int pickPetSlot = isDk
+            ? ((bestRareSlot >= 0) ? bestRareSlot : ((bestSatanSlot >= 0) ? bestSatanSlot : ((!hasActivePet && !dkHasWalkSpinSkill) ? bestHornSlot : -1)))
+            : ((bestRareSlot >= 0) ? bestRareSlot : ((bestHornSlot >= 0) ? bestHornSlot : ((!hasActivePet) ? bestSatanSlot : -1)));
         if (pickPetSlot >= 0) {
             if (hasActivePet) {
                 int emptySlot = findFirstEmptyBagSlotForQuiver(login);
@@ -11704,7 +11778,7 @@ static void checkAndAutoEquipPet(void *self, void *login, ROLSettings *cfg, NSTi
                 return;
             }
             ROL_Log(@"[ROLAuto Pet] 🦄 Tự động đeo %s (balo slot %d -> Slot 8)!",
-                    (pickPetSlot == bestRareSlot) ? "Pet Quý Hiếm" : ((pickPetSlot == bestHornSlot) ? "Horn of Uniria" : "Dơi Quỷ (Imp)"), pickPetSlot);
+                    (pickPetSlot == bestRareSlot) ? "Pet Quý Hiếm" : ((pickPetSlot == bestSatanSlot) ? "Dơi Quỷ (Imp)" : "Horn of Uniria"), pickPetSlot);
             s_lastPetMoveAt = now;
             s_lastPetMoveSlot = pickPetSlot;
             if (self && isHelperActive(self)) ensureHelperStoppedKeepTarget(self);
@@ -11933,12 +12007,14 @@ static bool resolveHeroClassOrbInfo(int cat, int sub, NSString *itemName, ROLSet
             skId = 51; reqLvl = 0; reqEne = 0; reqClass2 = true; // Yêu cầu AGI 258 (kiểm tra qua canHeroCurrentlyEquipByteObj)
         } else if (sub == 8 || [nm containsString:@"healing orb"] || [nm containsString:@"hồi máu"] || [nm containsString:@"trị thương"]) {
             skId = 26; reqLvl = 8; reqEne = 52;
-        } else if (sub == 9) {
-            skId = 27; reqLvl = 13; reqEne = 72; // Orb of Greater Fortitude (Elf Greater Defense)
+        } else if (sub == 9 || [nm containsString:@"greater defense"] || [nm containsString:@"tăng thủ"]) {
+            skId = 27; reqLvl = 13; reqEne = 72; // Orb of Greater Defense
         } else if (sub == 10 || [nm containsString:@"greater damage"] || [nm containsString:@"tăng công"] || [nm containsString:@"chiến thần"]) {
             skId = 28; reqLvl = 18; reqEne = 92;
         } else if (sub == 11 && cfg.elfPocketBuffEnabled) {
             skId = 30; reqEne = 30; // Orb of Summoning
+        } else if ([nm containsString:@"infinity"] || [nm containsString:@"vô tận"]) {
+            skId = 77; reqLvl = 220; reqClass2 = true;
         }
         // Elf thuần AGI (ENE = 15, không bật Pocket Buff): không nhặt các Orb thuần ENE không dùng tới
         if (reqEne > 0 && !cfg.elfPocketBuffEnabled && heroEne > 0 && heroEne < reqEne) {
@@ -15077,6 +15153,21 @@ static bool hook_GameBootstrap_HelperWantsDrop(void *self, int dropKey, const vo
     // - Nếu là Zen: kiểm tra ObtainPickMoney (cfg.lootZen)
     // - Nếu là Item: gọi HelperDropPassesFilter(self, item) + kiểm tra còn ô trống trong túi đồ!
     bool want = orig_GameBootstrap_HelperWantsDrop ? orig_GameBootstrap_HelperWantsDrop(self, dropKey, method) : true;
+    if (!want) {
+        void *drop = getDropByKey(self, dropKey);
+        void *dItem = (drop && (uintptr_t)drop > 0x100000000 && g_offset_drop_item > 0) ? *(void **)((uintptr_t)drop + g_offset_drop_item) : NULL;
+        if (dItem && (uintptr_t)dItem > 0x100000000) {
+            int16_t dType = *(int16_t *)((uintptr_t)dItem + 0x10);
+            int dCat = (dType >= 0) ? (dType / 512) : -1;
+            int dSub = (dType >= 0) ? (dType % 512) : -1;
+            if ((dCat == 12 || dCat == 15) && isUnlearnedOrbWantedByHero(self, getLoginClient(self), dCat, dSub, getItemDisplayName(dItem), cfg, -1, NULL)) {
+                void *lgn = getLoginClient(self);
+                if (lgn && findFirstEmptyBagSlotForQuiver(lgn) >= 12) {
+                    want = true;
+                }
+            }
+        }
+    }
     if (want) {
         static NSTimeInterval s_lastHlpWantLog = 0;
         NSTimeInterval nowL = [NSDate timeIntervalSinceReferenceDate];
@@ -35423,6 +35514,8 @@ static int getSmartMpResumeThreshold(int *outMaxMp) {
     return resumeMpThreshold;
 }
 
+static int s_lastSelectedCombatSkillId = -1;
+
 // Tự động tìm skill tấn công tốt nhất mà nhân vật THỰC SỰ ĐÃ CÓ (học hoặc skill vũ khí) VÀ đủ Mana + Stamina (AG/BP) để tung!
 // Nếu chưa có skill nào hoặc hết Mana / hết Stamina -> chuyển NGAY sang bắn thường liền mạch, không đứng đờ chờ hồi!
 static int pickBestOwnedCombatSkillEx(void *bootstrap, int curMp, int *outSkillIdx, const char **outSkillName, bool ignoreResourceCheck) {
@@ -35474,6 +35567,9 @@ static int pickBestOwnedCombatSkillEx(void *bootstrap, int curMp, int *outSkillI
     static int s_hasAnyOwnedSkill = -1; // -1 = chưa rõ, 0 = không có skill, 1 = có skill
     static int s_ownedSkillIndices[sizeof(kCombatSkills) / sizeof(kCombatSkills[0])] = {};
     static NSTimeInterval s_lastSkillOwnershipScan = 0;
+    static bool s_prevDkMountedOnHorn = false;
+    ROLSettings *skillCfg = [ROLSettings shared];
+    bool dkMountedOnHornNow = (skillCfg && isHeroDarkKnightClass(skillCfg) && isHeroMountedOnHorn(getLoginClient(bootstrap)));
     NSTimeInterval nowSkill = [NSDate timeIntervalSinceReferenceDate];
     if (bootstrap != s_lastSkillBootstrap) {
         s_lastSkillBootstrap = bootstrap;
@@ -35482,6 +35578,13 @@ static int pickBestOwnedCombatSkillEx(void *bootstrap, int curMp, int *outSkillI
         s_forceSkillRescan = false;
         s_inNormalAttackMode = true;
         s_lastSkillOwnershipScan = 0;
+        s_prevDkMountedOnHorn = dkMountedOnHornNow;
+    } else if (dkMountedOnHornNow != s_prevDkMountedOnHorn) {
+        s_prevDkMountedOnHorn = dkMountedOnHornNow;
+        s_forceSkillRescan = true;
+        s_lastSelectedCombatSkillId = -1;
+        ROL_Log(@"[ROLAuto Combat] 🦄 Trạng thái cưỡi Horn DK đổi -> %d: làm mới skill %s!",
+                (int)dkMountedOnHornNow, dkMountedOnHornNow ? @"(tránh skill xoay/đi bộ)" : @"(cho phép dùng skill xoay)");
     }
     double rescanInterval = (s_hasAnyOwnedSkill == 0) ? 5.0 : 15.0;
     if (s_hasAnyOwnedSkill == -1 || s_forceSkillRescan || (nowSkill - s_lastSkillOwnershipScan >= rescanInterval)) {
@@ -35495,6 +35598,10 @@ static int pickBestOwnedCombatSkillEx(void *bootstrap, int curMp, int *outSkillI
         NSMutableArray *ownedNames = [NSMutableArray array];
         if (GameBootstrap_SkillIndexOf) {
             for (size_t i = 0; i < sizeof(kCombatSkills) / sizeof(kCombatSkills[0]); i++) {
+                if (dkMountedOnHornNow && isDkUnmountedOnlySkillId(kCombatSkills[i].sendId)) {
+                    s_ownedSkillIndices[i] = -1;
+                    continue;
+                }
                 int idx = -1;
                 @try { idx = GameBootstrap_SkillIndexOf(bootstrap, kCombatSkills[i].sendId); } @catch (id ex) { idx = -1; }
                 s_ownedSkillIndices[i] = idx;
@@ -35650,7 +35757,6 @@ static int findBestOwnedCombatSkillIgnoringMana(void *bootstrap) {
 }
 
 // TỰ ĐỘNG BUFF CHIÊU 220 (INFINITY ARROW - VÔ HẠN TIỄN) CHO FAIRY ELF / MUSE ELF (LEVEL >= 220)
-static int s_lastSelectedCombatSkillId = -1;
 
 static void tryBuffElfSkill220(void *bootstrap) {
     if (!bootstrap) return;
@@ -40820,9 +40926,12 @@ static void hook_GameBootstrap_Update(void *self) {
             !(MuLoginClient_get_PShopBuyOpen && MuLoginClient_get_PShopBuyOpen(loginClient)) &&
             !(MuLoginClient_get_VaultOpen && MuLoginClient_get_VaultOpen(loginClient))) {
             static int s_pendingOrbSlot = -1;
+            static int16_t s_pendingOrbType = -1;
             static NSTimeInterval s_orbReadyToUseAt = 0;
             static NSTimeInterval s_lastOrbUseSentAt = 0;
             static uint8_t s_orbSlotUseFails[128] = {0};
+            static int16_t s_orbSlotLastType[128] = {0};
+            static NSTimeInterval s_orbSlotRetryAfter[128] = {0};
             static int s_orbFailResetLevel = -1;
             static int s_orbFailResetEne = -1;
             static bool s_orbFailResetEvolved = false;
@@ -40834,6 +40943,7 @@ static void hook_GameBootstrap_Update(void *self) {
                 s_orbFailResetEne = curOrbEne;
                 s_orbFailResetEvolved = curEvolved;
                 memset(s_orbSlotUseFails, 0, sizeof(s_orbSlotUseFails));
+                memset(s_orbSlotRetryAfter, 0, sizeof(s_orbSlotRetryAfter));
             }
 
             void *invOrbArr = (g_offset_invSlots > 0) ? *(void **)((uintptr_t)loginClient + g_offset_invSlots) : NULL;
@@ -40841,15 +40951,29 @@ static void hook_GameBootstrap_Update(void *self) {
                 uint32_t nOrbSlots = *(uint32_t *)((uintptr_t)invOrbArr + 0x18);
                 uint32_t maxOrbU = getUnlockedInvSlotLimit(loginClient, nOrbSlots);
                 int candidateOrbSlot = -1;
+                int16_t candidateOrbType = -1;
                 int candidateSkillId = -1;
                 NSString *candidateOrbName = nil;
 
                 for (uint32_t os = 12; os < maxOrbU && os < 128; os++) {
-                    if (s_orbSlotUseFails[os] >= 2) continue;
                     void *orbObj = ((void **)((uintptr_t)invOrbArr + 0x20))[os];
-                    if (!orbObj || (uintptr_t)orbObj < 0x100000000) continue;
+                    if (!orbObj || (uintptr_t)orbObj < 0x100000000) {
+                        s_orbSlotLastType[os] = 0;
+                        s_orbSlotUseFails[os] = 0;
+                        s_orbSlotRetryAfter[os] = 0;
+                        continue;
+                    }
                     int16_t ot = getItemTypeFromByteObj(orbObj);
                     if (ot < 0) continue;
+                    if (s_orbSlotLastType[os] != ot) {
+                        s_orbSlotLastType[os] = ot;
+                        s_orbSlotUseFails[os] = 0;
+                        s_orbSlotRetryAfter[os] = 0;
+                    }
+                    if (s_orbSlotUseFails[os] >= 2) {
+                        if (now < s_orbSlotRetryAfter[os]) continue;
+                        s_orbSlotUseFails[os] = 0;
+                    }
                     int oCat = ot / 512;
                     if (oCat != 12 && oCat != 15) continue;
                     int oSub = ot % 512;
@@ -40863,6 +40987,7 @@ static void hook_GameBootstrap_Update(void *self) {
                     if (reqEne > 0 && curOrbEne > 0 && curOrbEne < reqEne) continue;
                     if (!canHeroCurrentlyEquipByteObj(loginClient, cfg, orbObj, NULL, NULL)) continue;
                     candidateOrbSlot = (int)os;
+                    candidateOrbType = ot;
                     candidateSkillId = skId;
                     candidateOrbName = oName ?: [NSString stringWithFormat:@"Orb/Scroll (%d:%d)", oCat, oSub];
                     break;
@@ -40870,19 +40995,26 @@ static void hook_GameBootstrap_Update(void *self) {
 
                 if (candidateOrbSlot >= 12) {
                     ROLHumanPersona orbPersona = getHumanPersona(cfg);
-                    if (s_pendingOrbSlot != candidateOrbSlot) {
+                    if (s_pendingOrbSlot != candidateOrbSlot || s_pendingOrbType != candidateOrbType) {
                         s_pendingOrbSlot = candidateOrbSlot;
+                        s_pendingOrbType = candidateOrbType;
                         // Chờ 1.8 - 4.4s tự nhiên như người chơi mở túi đồ đọc thông tin viên Ngọc/Sách trước khi bấm học
                         s_orbReadyToUseAt = now + rolHumanAsymRand(1.8, 4.4, orbPersona.seed ^ 0x0B12u) * orbPersona.tempoScale;
-                    } else if (now >= s_orbReadyToUseAt && (now - s_lastOrbUseSentAt >= 3.8)) {
+                    } else if (now >= s_orbReadyToUseAt && (now - s_lastOrbUseSentAt >= 3.8) && rolPktCanAttemptQuick(ROLPktItemUse, now)) {
                         s_lastOrbUseSentAt = now;
-                        s_orbSlotUseFails[candidateOrbSlot]++;
                         if (self && isHelperActive(self)) ensureHelperStoppedKeepTarget(self);
                         s_quiverEquipPauseUntil = MAX(s_quiverEquipPauseUntil, now + rolHumanRand(0.80, 1.35));
                         emitCorrelatedHumanInput(2, 0.0f, 0.0f);
+                        uint64_t preUseSent = s_pktBuckets[ROLPktItemUse].sentTotal;
                         ROL_Log(@"[ROLAuto OrbLearn] ✨ Nhân vật '%@' Lv%ld phát hiện '%@' chưa học tại ô %d -> Tự động học Skill %d & cập nhật MU Helper!",
                                 cfg.characterName ?: @"Hero", (long)cfg.heroLevel, candidateOrbName, candidateOrbSlot, candidateSkillId);
                         MuLoginClient_SendItemUse(loginClient, candidateOrbSlot, 0xFF, 0);
+                        if (s_pktBuckets[ROLPktItemUse].sentTotal > preUseSent) {
+                            s_orbSlotUseFails[candidateOrbSlot]++;
+                            if (s_orbSlotUseFails[candidateOrbSlot] >= 2) {
+                                s_orbSlotRetryAfter[candidateOrbSlot] = now + 45.0;
+                            }
+                        }
                         invalidateOwnedSkillScan();
                         s_lastSelectedCombatSkillId = -1;
                         ensureBootstrapAttackSkillSelected(self, cfg);
@@ -40892,9 +41024,11 @@ static void hook_GameBootstrap_Update(void *self) {
                         }
                         recordRolFarmEvent([NSString stringWithFormat:@"✨ Tự học %@ (Skill %d)", candidateOrbName, candidateSkillId]);
                         s_pendingOrbSlot = -1;
+                        s_pendingOrbType = -1;
                     }
                 } else {
                     s_pendingOrbSlot = -1;
+                    s_pendingOrbType = -1;
                 }
             }
         }
