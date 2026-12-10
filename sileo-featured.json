@@ -1,0 +1,13 @@
+{
+  "class": "FeaturedBannersView",
+  "itemSize": "{296, 148}",
+  "itemCornerRadius": 12,
+  "banners": [
+    {
+      "url": "https://chungtvvn.github.io/ROLiOsAuto/Banner.png",
+      "title": "ROLAutoPlay Pro",
+      "package": "com.blue.rolautoplay",
+      "hideShadow": false
+    }
+  ]
+}

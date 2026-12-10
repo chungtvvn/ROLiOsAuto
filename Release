@@ -1,0 +1,24 @@
+Origin: ROLAutoPlay Official Repo
+Label: ROLAutoPlay
+Suite: stable
+Version: 1.0
+Codename: ios
+Architectures: iphoneos-arm64 iphoneos-arm
+Components: main
+Description: Official Rootless Sileo/Zebra APT Repository for ROLAutoPlay Pro (Realm of Legends iOS 15+)
+Date: Thu, 10 Dec 2026 06:34:19 +0000
+MD5Sum:
+ c73e5d276fcb7e6ce949004c12121a50      726 Packages
+ 0340e7c0befc50c2fd06da2e18a09b82      481 Packages.gz
+ 431b01c59ea930ad7f61e560b61d3ab5      560 Packages.bz2
+ 0058204e862522560615b0a39a36f980      552 Packages.xz
+SHA1:
+ c76e9072317178477f27d7786c21ebff6bb9de4e      726 Packages
+ b65dc55e8ec9f725cdf7c5b9469e8c49583c8e57      481 Packages.gz
+ 72c1b89742a30a7f65ca68ed370ecd639514d677      560 Packages.bz2
+ 11fd2cf5e78635e4025033ee3975dde7dce71c4a      552 Packages.xz
+SHA256:
+ c7e84992e9588cfc69c1b608b6741bbaacf9eaf0abc4a82423f9958bf308bc6a      726 Packages
+ 90d855911199b18d1a8fcdb2a10999c97975a60bf72f61351841320d8591e0c0      481 Packages.gz
+ 64bb64d062bbe70d75af2c38f2bdd2a55d2e9d3c552b87679eb5a186616f6150      560 Packages.bz2
+ b673983374130aa1a5340513d325882a212fbfdbd655b544e28e568d9d816920      552 Packages.xz
